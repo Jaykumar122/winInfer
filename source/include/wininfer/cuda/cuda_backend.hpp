@@ -13,10 +13,23 @@
 
 namespace wininfer::cuda {
 
-constexpr u32 kQ8_0BlockSize = 32;
-constexpr u32 kQ4_KBlockSize = 256;
+inline constexpr u32 kGgmlTypeF32  = 0;
+inline constexpr u32 kGgmlTypeF16  = 1;
+inline constexpr u32 kGgmlTypeQ4_0 = 2;
+inline constexpr u32 kGgmlTypeQ8_0 = 8;
+inline constexpr u32 kGgmlTypeQ4_K = 12;
+inline constexpr u32 kGgmlTypeBF16 = 30;
+
+inline constexpr u32 kQ4_0BlockSize = 32;
+inline constexpr u32 kQ8_0BlockSize = 32;
+inline constexpr u32 kQ4_KBlockSize = 256;
 
 #pragma pack(push, 1)
+struct BlockQ4_0 {
+    u16 d;                     // fp16 scale
+    u8 qs[kQ4_0BlockSize / 2]; // 32 4-bit quants (0..15 low nibbles, 16..31 high nibbles)
+};
+
 struct BlockQ8_0 {
     u16 d;                     // fp16 scale
     i8 qs[kQ8_0BlockSize];     // 32 int8 quants
@@ -30,6 +43,7 @@ struct BlockQ4_K {
 };
 #pragma pack(pop)
 
+static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
 static_assert(sizeof(BlockQ8_0) == 34, "BlockQ8_0 must be 34 bytes");
 static_assert(sizeof(BlockQ4_K) == 144, "BlockQ4_K must be 144 bytes");
 
@@ -43,7 +57,6 @@ inline f32 fp16_to_fp32(u16 h) noexcept {
         if (mant == 0) {
             bits = sign;
         } else {
-            // Subnormal fp16 -> normal fp32
             u32 m = mant;
             u32 e = 127 - 14;
             while ((m & 0x0400u) == 0) {
@@ -89,6 +102,24 @@ inline u16 fp32_to_fp16(f32 f) noexcept {
     return static_cast<u16>(sign | (static_cast<u32>(exp) << 10) | (mant >> 13));
 }
 
+inline f32 bf16_to_fp32(u16 b) noexcept {
+    const u32 bits = static_cast<u32>(b) << 16;
+    f32 out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+inline u16 fp32_to_bf16(f32 f) noexcept {
+    u32 bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u) {
+        return static_cast<u16>((bits >> 16) | 0x0040u);
+    }
+    const u32 lsb = (bits >> 16) & 1u;
+    bits += 0x7FFFu + lsb;
+    return static_cast<u16>(bits >> 16);
+}
+
 struct CudaDeviceInfo {
     int device_id = -1;
     std::string name;
@@ -124,6 +155,10 @@ class CudaBackend {
 public:
     // Cap at 2560 MiB on 4 GB WDDM GPUs (e.g. GTX 1650) so Windows DWM does not OOM.
     static constexpr u64 kDefaultWddmVramCapBytes = 2560ULL * 1024ULL * 1024ULL;
+    static constexpr u64 kWddmSafetyReserveBytes = 256ULL * 1024ULL * 1024ULL;
+    static constexpr u32 kScratchMaxXFloats = 32u * 8192u;   // 1 MiB
+    static constexpr u32 kScratchMaxYFloats = 8u * 262144u;  // 8 MiB
+    static constexpr u32 kMaxBatchGemmM = 8u;
 
     CudaBackend() = default;
     ~CudaBackend();
@@ -160,6 +195,13 @@ public:
     Status synchronize();
 
     Status gemv_f32(const f32* d_weight_rm, const f32* d_x, f32* d_y, u32 rows, u32 cols);
+    Status vec_dot_f16(const u16* d_weight_f16, const f32* d_x, f32* d_y, u32 rows, u32 cols);
+    Status vec_dot_bf16(const u16* d_weight_bf16, const f32* d_x, f32* d_y, u32 rows, u32 cols);
+    Status vec_dot_q4_0(const BlockQ4_0* d_weight_q4_0,
+                        const f32* d_x,
+                        f32* d_y,
+                        u32 rows,
+                        u32 cols);
     Status vec_dot_q8_0(const BlockQ8_0* d_weight_q8,
                         const f32* d_x,
                         f32* d_y,
@@ -176,10 +218,44 @@ public:
                        u32 n,
                        f32 eps = 1e-5f);
 
+    // Persistent resident-weight GEMV: uses preallocated pinned + VRAM scratch buffers.
+    // Supports ggml_type_id: F32(0), F16(1), Q8_0(8), Q4_K(12), BF16(30).
+    Status gemv_resident_async(const VramAllocation& weight_vram,
+                               u32 ggml_type_id,
+                               const f32* host_x,
+                               u32 rows,
+                               u32 cols);
+    Status gemv_resident_finish(f32* host_y, u32 rows);
+    Status gemv_resident_sync(const VramAllocation& weight_vram,
+                              u32 ggml_type_id,
+                              const f32* host_x,
+                              f32* host_y,
+                              u32 rows,
+                              u32 cols);
+
+    // Batched multi-token resident GEMM: X is [batch_m, cols], Y is [batch_m, rows] row-major.
+    // Fast path for batch_m in [2, 8] on Q8_0, BF16, Q4_0 (loads weight rows once per warp).
+    Status gemm_resident_batch_sync(const VramAllocation& weight_vram,
+                                    u32 ggml_type_id,
+                                    const f32* host_X_flat,
+                                    f32* host_Y_flat,
+                                    u32 batch_m,
+                                    u32 rows,
+                                    u32 cols);
+
 private:
+    Status dispatch_resident_kernel(const VramAllocation& weight_vram,
+                                    u32 ggml_type_id,
+                                    u32 rows,
+                                    u32 cols);
+
     bool available_ = false;
     CudaDeviceInfo device_info_{};
     void* stream_ = nullptr;
+    VramAllocation d_x_scratch_{};
+    VramAllocation d_y_scratch_{};
+    PinnedAllocation h_pinned_x_{};
+    PinnedAllocation h_pinned_y_{};
     std::atomic<u64> vram_allocated_bytes_{0};
     mutable std::mutex mutex_;
 };

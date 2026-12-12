@@ -5,6 +5,8 @@
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
+#include "wininfer/cpu/ops_ref.hpp"
+#include "wininfer/cpu/quant_types.hpp"
 #include "wininfer/moe/moe_router.hpp"
 #include "wininfer/qwen4/qwen4_config.hpp"
 #include "wininfer/recurrent/gated_deltanet.hpp"
@@ -473,6 +475,295 @@ void test_real_gguf_shard() {
               << ", encoded_tokens=" << ids.size() << ")\n";
 }
 
+void test_deltanet_mt_parity() {
+    using namespace wininfer;
+    using namespace wininfer::recurrent;
+
+    const u32 n_k_heads = 4;
+    const u32 n_v_heads = 16;  // tests cyclic hk = hv % n_k_heads
+    const u32 k_dim = 16;
+    const u32 v_dim = 16;
+    const u32 conv_k = 4;
+    const u32 conv_dim = 2u * n_k_heads * k_dim + n_v_heads * v_dim;
+    const u32 val_dim = n_v_heads * v_dim;
+
+    std::vector<f32> conv_w(conv_dim * conv_k);
+    for (u32 i = 0; i < conv_dim * conv_k; ++i) {
+        conv_w[i] = 0.1f * static_cast<f32>((i % 7) - 3);
+    }
+    std::vector<f32> a_log(n_v_heads);
+    std::vector<f32> dt_bias(n_v_heads);
+    for (u32 hv = 0; hv < n_v_heads; ++hv) {
+        a_log[hv] = -0.5f - 0.05f * static_cast<f32>(hv);
+        dt_bias[hv] = 0.05f * static_cast<f32>(hv % 5);
+    }
+    std::vector<f32> norm_w(v_dim, 1.1f);
+
+    DeltaNetParams params;
+    params.num_key_heads = n_k_heads;
+    params.num_value_heads = n_v_heads;
+    params.key_head_dim = k_dim;
+    params.value_head_dim = v_dim;
+    params.conv_kernel_dim = conv_k;
+    params.rms_norm_eps = 1e-6f;
+    params.conv1d_weight = conv_w.data();
+    params.a_log = a_log.data();
+    params.dt_bias = dt_bias.data();
+    params.a_is_precomputed_neg_exp = true;
+    params.gate_is_sigmoid = true;
+    params.norm_weight = norm_w.data();
+
+    DeltaNetLayerState state_st;
+    DeltaNetLayerState state_mt;
+    WININFER_CHECK(state_st.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+    WININFER_CHECK(state_mt.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+
+    cpu::ThreadPool pool(4);
+    std::vector<f32> qkv(conv_dim);
+    std::vector<f32> alpha(n_v_heads);
+    std::vector<f32> beta(n_v_heads);
+    std::vector<f32> z_gate(val_dim);
+    std::vector<f32> out_st(val_dim);
+    std::vector<f32> out_mt(val_dim);
+
+    for (u32 step = 0; step < 3; ++step) {
+        for (u32 i = 0; i < conv_dim; ++i) {
+            qkv[i] = 0.05f * static_cast<f32>(((i + step * 3u) % 11u) - 5);
+        }
+        for (u32 hv = 0; hv < n_v_heads; ++hv) {
+            alpha[hv] = 0.1f * static_cast<f32>(hv % 4);
+            beta[hv] = 0.2f * static_cast<f32>((hv + step) % 5);
+        }
+        for (u32 i = 0; i < val_dim; ++i) {
+            z_gate[i] = 0.15f * static_cast<f32>((i % 9) - 4);
+        }
+
+        WININFER_CHECK(deltanet_step(state_st, params, qkv.data(), alpha.data(), beta.data(), z_gate.data(), out_st.data()).is_ok());
+        WININFER_CHECK(deltanet_step_mt(pool, state_mt, params, qkv.data(), alpha.data(), beta.data(), z_gate.data(), out_mt.data()).is_ok());
+
+        for (u32 i = 0; i < val_dim; ++i) {
+            WININFER_CHECK(std::fabs(out_st[i] - out_mt[i]) < 1e-5f);
+        }
+        for (std::size_t i = 0; i < state_st.recurrent_state.size(); ++i) {
+            WININFER_CHECK(std::fabs(state_st.recurrent_state[i] - state_mt.recurrent_state[i]) < 1e-5f);
+        }
+    }
+}
+
+void test_moe_q4k_fused_parity() {
+    using namespace wininfer;
+    using namespace wininfer::moe;
+
+    const u32 num_experts = 4;
+    const u32 top_k = 2;
+    const u32 hidden = 256;
+    const u32 inter = 256;
+
+    std::vector<f32> router_w(num_experts * hidden, 0.0f);
+    router_w[1 * hidden + 0] = 3.0f;
+    router_w[3 * hidden + 0] = 1.5f;
+
+    auto make_q4k_matrix = [](u32 count, u32 rows, u32 cols, u8 seed) {
+        std::vector<cpu::BlockQ4_K> blocks(static_cast<u64>(count) * rows * (cols / cpu::kQK_K));
+        for (std::size_t b = 0; b < blocks.size(); ++b) {
+            blocks[b].d = cpu::fp32_to_fp16(0.0005f);
+            blocks[b].dmin = cpu::fp32_to_fp16(0.0001f);
+            for (u32 s = 0; s < 12; ++s) {
+                blocks[b].scales[s] = static_cast<u8>((s + seed + b) & 0x3Fu);
+            }
+            for (u32 q = 0; q < cpu::kQK_K / 2; ++q) {
+                const u8 lo = static_cast<u8>((q + b + seed) & 0x0Fu);
+                const u8 hi = static_cast<u8>((q * 3u + b + seed) & 0x0Fu);
+                blocks[b].qs[q] = static_cast<u8>(lo | (hi << 4));
+            }
+        }
+        return blocks;
+    };
+
+    auto gate_exps = make_q4k_matrix(num_experts, inter, hidden, 1);
+    auto up_exps = make_q4k_matrix(num_experts, inter, hidden, 5);
+    auto down_exps = make_q4k_matrix(num_experts, hidden, inter, 9);
+
+    std::vector<f32> input(hidden);
+    for (u32 i = 0; i < hidden; ++i) {
+        input[i] = 0.02f * static_cast<f32>((static_cast<int>(i) % 13) - 6);
+    }
+    input[0] = 1.0f;
+
+    MoeLayerWeights mw;
+    mw.num_experts = num_experts;
+    mw.top_k = top_k;
+    mw.hidden_size = hidden;
+    mw.moe_intermediate_size = inter;
+    mw.shared_intermediate_size = 0;
+    mw.norm_topk_prob = true;
+    mw.router_weight = reinterpret_cast<const u8*>(router_w.data());
+    mw.router_ggml_type = cpu::kGGMLTypeF32;
+    mw.gate_exps_data = reinterpret_cast<const u8*>(gate_exps.data());
+    mw.gate_exps_type = cpu::kGGMLTypeQ4_K;
+    mw.up_exps_data = reinterpret_cast<const u8*>(up_exps.data());
+    mw.up_exps_type = cpu::kGGMLTypeQ4_K;
+    mw.down_exps_data = reinterpret_cast<const u8*>(down_exps.data());
+    mw.down_exps_type = cpu::kGGMLTypeQ4_K;
+
+    cpu::ThreadPool pool(4);
+    MoeWorkspace ws;
+    std::vector<f32> out_fast(hidden, 0.0f);
+    WININFER_CHECK(run_moe_layer(pool, mw, input.data(), out_fast.data(), ws).is_ok());
+    WININFER_CHECK(ws.q4k_fast_dispatches == 1);
+
+    // Reference computation using vec_dot_q4_k_f32_ref
+    std::vector<f32> r_logits(num_experts, 0.0f);
+    for (u32 e = 0; e < num_experts; ++e) {
+        for (u32 c = 0; c < hidden; ++c) {
+            r_logits[e] += router_w[e * hidden + c] * input[c];
+        }
+    }
+    u32 ref_idx[2]{};
+    f32 ref_w[2]{};
+    WININFER_CHECK(select_top_k_experts(r_logits.data(), num_experts, top_k, true, ref_idx, ref_w).is_ok());
+
+    std::vector<f32> out_ref(hidden, 0.0f);
+    const u64 blocks_per_row = hidden / cpu::kQK_K;
+    for (u32 k = 0; k < top_k; ++k) {
+        const u32 e = ref_idx[k];
+        std::vector<f32> act(inter);
+        for (u32 r = 0; r < inter; ++r) {
+            const auto* g_row = gate_exps.data() + (static_cast<u64>(e) * inter + r) * blocks_per_row;
+            const auto* u_row = up_exps.data() + (static_cast<u64>(e) * inter + r) * blocks_per_row;
+            const f32 g = cpu::vec_dot_q4_k_f32_ref(g_row, input.data(), hidden);
+            const f32 u = cpu::vec_dot_q4_k_f32_ref(u_row, input.data(), hidden);
+            act[r] = (g / (1.0f + std::exp(-g))) * u;
+        }
+        for (u32 r = 0; r < hidden; ++r) {
+            const auto* d_row = down_exps.data() + (static_cast<u64>(e) * hidden + r) * blocks_per_row;
+            out_ref[r] += ref_w[k] * cpu::vec_dot_q4_k_f32_ref(d_row, act.data(), inter);
+        }
+    }
+
+    f32 max_diff = 0.0f;
+    for (u32 r = 0; r < hidden; ++r) {
+        WININFER_CHECK(std::isfinite(out_fast[r]));
+        const f32 diff = std::fabs(out_fast[r] - out_ref[r]);
+        if (diff > max_diff) {
+            max_diff = diff;
+        }
+    }
+    std::cout << "[INFO] moe_q4k_parity out_fast[0]=" << out_fast[0]
+              << " out_ref[0]=" << out_ref[0] << " max_diff=" << max_diff << "\n";
+    WININFER_CHECK(max_diff < 5e-3f);
+}
+
+void test_moe_batch_parity() {
+    using namespace wininfer;
+    using namespace wininfer::moe;
+
+    const u32 num_experts = 4;
+    const u32 top_k = 2;
+    const u32 hidden = 256;
+    const u32 inter = 256;
+    const u32 sh_inter = 64;
+    const u32 batch_m = 3;
+
+    std::vector<f32> router_w(num_experts * hidden, 0.0f);
+    // Token 0 picks experts 1 & 3, token 1 picks 1 & 2 (overlaps 1!), token 2 picks 3 & 0 (overlaps 3!)
+    router_w[0 * hidden + 2] = 4.0f;
+    router_w[1 * hidden + 0] = 3.0f;
+    router_w[1 * hidden + 1] = 2.0f;
+    router_w[2 * hidden + 1] = 3.5f;
+    router_w[3 * hidden + 0] = 2.0f;
+    router_w[3 * hidden + 2] = 2.5f;
+
+    auto make_q4k_matrix = [](u32 count, u32 rows, u32 cols, u8 seed) {
+        std::vector<cpu::BlockQ4_K> blocks(static_cast<u64>(count) * rows * (cols / cpu::kQK_K));
+        for (std::size_t b = 0; b < blocks.size(); ++b) {
+            blocks[b].d = cpu::fp32_to_fp16(0.0005f);
+            blocks[b].dmin = cpu::fp32_to_fp16(0.0001f);
+            for (u32 s = 0; s < 12; ++s) {
+                blocks[b].scales[s] = static_cast<u8>((s + seed + b) & 0x3Fu);
+            }
+            for (u32 q = 0; q < cpu::kQK_K / 2; ++q) {
+                const u8 lo = static_cast<u8>((q + b + seed) & 0x0Fu);
+                const u8 hi = static_cast<u8>((q * 3u + b + seed) & 0x0Fu);
+                blocks[b].qs[q] = static_cast<u8>(lo | (hi << 4));
+            }
+        }
+        return blocks;
+    };
+
+    auto gate_exps = make_q4k_matrix(num_experts, inter, hidden, 2);
+    auto up_exps = make_q4k_matrix(num_experts, inter, hidden, 6);
+    auto down_exps = make_q4k_matrix(num_experts, hidden, inter, 10);
+
+    std::vector<f32> sh_gate(sh_inter * hidden);
+    std::vector<f32> sh_up(sh_inter * hidden);
+    std::vector<f32> sh_down(hidden * sh_inter);
+    std::vector<f32> sh_out_gate(hidden);
+    for (std::size_t i = 0; i < sh_gate.size(); ++i) sh_gate[i] = 0.01f * static_cast<f32>(static_cast<i32>(i % 7) - 3);
+    for (std::size_t i = 0; i < sh_up.size(); ++i) sh_up[i] = 0.01f * static_cast<f32>(static_cast<i32>(i % 5) - 2);
+    for (std::size_t i = 0; i < sh_down.size(); ++i) sh_down[i] = 0.01f * static_cast<f32>(static_cast<i32>(i % 9) - 4);
+    for (std::size_t i = 0; i < sh_out_gate.size(); ++i) sh_out_gate[i] = 0.02f * static_cast<f32>(static_cast<i32>(i % 3) - 1);
+
+    std::vector<f32> input_batch(static_cast<u64>(batch_m) * hidden);
+    for (u32 m = 0; m < batch_m; ++m) {
+        f32* row = input_batch.data() + static_cast<u64>(m) * hidden;
+        for (u32 i = 0; i < hidden; ++i) {
+            row[i] = 0.02f * static_cast<f32>(static_cast<i32>((i + m * 5u) % 13u) - 6);
+        }
+        row[m] = 1.0f;
+    }
+
+    MoeLayerWeights mw;
+    mw.num_experts = num_experts;
+    mw.top_k = top_k;
+    mw.hidden_size = hidden;
+    mw.moe_intermediate_size = inter;
+    mw.shared_intermediate_size = sh_inter;
+    mw.norm_topk_prob = true;
+    mw.router_weight = reinterpret_cast<const u8*>(router_w.data());
+    mw.router_ggml_type = cpu::kGGMLTypeF32;
+    mw.gate_exps_data = reinterpret_cast<const u8*>(gate_exps.data());
+    mw.gate_exps_type = cpu::kGGMLTypeQ4_K;
+    mw.up_exps_data = reinterpret_cast<const u8*>(up_exps.data());
+    mw.up_exps_type = cpu::kGGMLTypeQ4_K;
+    mw.down_exps_data = reinterpret_cast<const u8*>(down_exps.data());
+    mw.down_exps_type = cpu::kGGMLTypeQ4_K;
+    mw.shared_gate_data = reinterpret_cast<const u8*>(sh_gate.data());
+    mw.shared_gate_type = cpu::kGGMLTypeF32;
+    mw.shared_up_data = reinterpret_cast<const u8*>(sh_up.data());
+    mw.shared_up_type = cpu::kGGMLTypeF32;
+    mw.shared_down_data = reinterpret_cast<const u8*>(sh_down.data());
+    mw.shared_down_type = cpu::kGGMLTypeF32;
+    mw.shared_out_gate_data = reinterpret_cast<const u8*>(sh_out_gate.data());
+    mw.shared_out_gate_type = cpu::kGGMLTypeF32;
+
+    cpu::ThreadPool pool(4);
+    MoeWorkspace ws;
+    std::vector<f32> out_single(static_cast<u64>(batch_m) * hidden, 0.0f);
+    std::vector<f32> out_batch(static_cast<u64>(batch_m) * hidden, 0.0f);
+
+    for (u32 m = 0; m < batch_m; ++m) {
+        WININFER_CHECK(run_moe_layer(
+            pool, mw,
+            input_batch.data() + static_cast<u64>(m) * hidden,
+            out_single.data() + static_cast<u64>(m) * hidden,
+            ws).is_ok());
+    }
+
+    WININFER_CHECK(run_moe_layer_batch(pool, mw, input_batch.data(), out_batch.data(), batch_m, ws).is_ok());
+
+    f32 max_abs = 0.0f;
+    for (std::size_t i = 0; i < out_batch.size(); ++i) {
+        WININFER_CHECK(std::isfinite(out_batch[i]));
+        const f32 d = std::fabs(out_batch[i] - out_single[i]);
+        if (d > max_abs) max_abs = d;
+    }
+    std::cout << "[INFO] moe_batch_parity batch_m=" << batch_m
+              << " unique_experts=" << ws.batch_unique_experts.size()
+              << " max_abs=" << max_abs << "\n";
+    WININFER_CHECK(max_abs < 1e-4f);
+}
+
 }  // namespace
 
 int main() {
@@ -483,6 +774,9 @@ int main() {
     test_bpe_tokenizer();
     test_sampler();
     test_real_gguf_shard();
+    test_deltanet_mt_parity();
+    test_moe_q4k_fused_parity();
+    test_moe_batch_parity();
 
     std::cout << "[PASS] wininfer_test_qwen4_arch\n";
     return 0;

@@ -376,6 +376,106 @@ void test_ple_pager() {
     cleanup_test_dir(dir);
 }
 
+void test_ple_pager_read_rows_batch() {
+    std::cout << "[Test] PlePager read_rows_batch parity, multi-miss & ReadFile fallback...\n";
+    const auto dir = make_test_dir("test_ple_batch");
+    const auto gguf_path = dir / "mock_ple_batch.gguf";
+
+    constexpr u64 kHeaderOffset = 1024;
+    constexpr u64 kPageSize = 4096;
+    constexpr u64 kNumPages = 16;
+    constexpr u64 kTableSize = kPageSize * kNumPages;
+    constexpr u64 kRowBytes = 256;
+
+    std::vector<u8> raw_table(kTableSize);
+    for (u64 i = 0; i < kTableSize; ++i) {
+        raw_table[static_cast<size_t>(i)] = static_cast<u8>((i * 31 + (i >> 8) * 17) & 0xFF);
+    }
+
+    {
+        std::ofstream ofs(gguf_path, std::ios::binary | std::ios::trunc);
+        WININFER_CHECK(ofs.good());
+        std::vector<u8> header(kHeaderOffset, 0xAB);
+        ofs.write(reinterpret_cast<const char*>(header.data()), header.size());
+        ofs.write(reinterpret_cast<const char*>(raw_table.data()), raw_table.size());
+    }
+
+    // Mix of distinct pages, duplicate page hits, and cross-page boundary offsets
+    const std::vector<u64> offsets = {
+        0,
+        kPageSize - 128,        // Crosses page 0 -> 1
+        kPageSize * 3 + 512,
+        kPageSize * 3 + 1024,   // Same page 3
+        kPageSize * 7 + 64,
+        kPageSize * 11 - 64,    // Crosses page 10 -> 11
+        kPageSize * 15 + 3840   // Tail of last page
+    };
+    const u32 count = static_cast<u32>(offsets.size());
+
+    // 1. AsyncIoEngine-backed PlePager with enough budget for all distinct miss pages
+    {
+        AsyncIoEngine aio;
+        WININFER_CHECK(aio.initialize({32, 1}).is_ok());
+
+        PlePager pager;
+        PlePagerConfig cfg;
+        cfg.file_path = gguf_path;
+        cfg.table_offset = kHeaderOffset;
+        cfg.table_size = kTableSize;
+        cfg.page_size = kPageSize;
+        cfg.ram_budget_bytes = kPageSize * 12;
+
+        WININFER_CHECK(pager.open(cfg, &aio).is_ok());
+        WININFER_CHECK(pager.page_size() == kPageSize);
+
+        std::vector<u8> batch_buf(count * kRowBytes, 0);
+        WININFER_CHECK(pager.read_rows_batch(offsets.data(), count, kRowBytes, batch_buf.data()).is_ok());
+
+        for (u32 i = 0; i < count; ++i) {
+            std::vector<u8> single_buf(kRowBytes, 0);
+            WININFER_CHECK(pager.read_bytes(offsets[i], single_buf.data(), kRowBytes).is_ok());
+            WININFER_CHECK(std::memcmp(
+                batch_buf.data() + i * kRowBytes, single_buf.data(), kRowBytes) == 0);
+            WININFER_CHECK(std::memcmp(
+                batch_buf.data() + i * kRowBytes, raw_table.data() + offsets[i], kRowBytes) == 0);
+        }
+
+        // Second call should be 100% cache hits
+        const u64 misses_before = pager.stats().page_misses;
+        WININFER_CHECK(pager.read_rows_batch(offsets.data(), count, kRowBytes, batch_buf.data()).is_ok());
+        WININFER_CHECK(pager.stats().page_misses == misses_before);
+
+        pager.close();
+        aio.shutdown();
+    }
+
+    // 2. ReadFile fallback (async_io == nullptr) + tiny RAM budget (3 pages < 8 distinct pages)
+    {
+        PlePager pager;
+        PlePagerConfig cfg;
+        cfg.file_path = gguf_path;
+        cfg.table_offset = kHeaderOffset;
+        cfg.table_size = kTableSize;
+        cfg.page_size = kPageSize;
+        cfg.ram_budget_bytes = kPageSize * 3;
+
+        WININFER_CHECK(pager.open(cfg, nullptr).is_ok());
+
+        std::vector<u8> batch_buf(count * kRowBytes, 0);
+        WININFER_CHECK(pager.read_rows_batch(offsets.data(), count, kRowBytes, batch_buf.data()).is_ok());
+
+        for (u32 i = 0; i < count; ++i) {
+            WININFER_CHECK(std::memcmp(
+                batch_buf.data() + i * kRowBytes, raw_table.data() + offsets[i], kRowBytes) == 0);
+        }
+        WININFER_CHECK(pager.stats().current_ram_bytes <= cfg.ram_budget_bytes);
+
+        pager.close();
+    }
+
+    cleanup_test_dir(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -384,6 +484,7 @@ int main() {
     test_journal_crash_recovery();
     test_policies_and_prefix_cache();
     test_ple_pager();
+    test_ple_pager_read_rows_batch();
     std::cout << "All HyperCache, Storage, and PLE Pager tests PASSED.\n";
     return 0;
 }

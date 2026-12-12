@@ -5,9 +5,16 @@
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 
+#include <array>
 #include <vector>
 
 namespace wininfer::moe {
+
+struct LocalBlockQ8K {
+    f32 d = 0.0f;
+    std::array<i8, 256> qs{};
+    std::array<i16, 16> bsums{};
+};
 
 struct MoeLayerWeights {
     u32 num_experts = 256;
@@ -52,25 +59,108 @@ struct MoeWorkspace {
     std::vector<f32> router_logits;
     std::vector<u32> selected_indices;
     std::vector<f32> selected_weights;
+
+    // Fused routed intermediate activations: [top_k * moe_intermediate_size]
+    std::vector<f32> routed_act_buf;
+    std::vector<f32> routed_acc;
+
+    // Legacy single-expert scratch (kept for compatibility)
     std::vector<f32> gate_buf;
     std::vector<f32> up_buf;
     std::vector<f32> act_buf;
     std::vector<f32> expert_out;
+
+    // Shared expert scratch
     std::vector<f32> shared_gate_buf;
     std::vector<f32> shared_up_buf;
     std::vector<f32> shared_act_buf;
+
+    // Q8_K activation scratch for fast Q4_K routed GEMVs
+    std::vector<LocalBlockQ8K> q8k_input_blocks;
+    std::vector<LocalBlockQ8K> q8k_act_blocks;
+
+    // Batched MoE scratch (used by run_moe_layer_batch)
+    struct ExpertTokenAssignment {
+        u32 expert_idx = 0;
+        u32 token_idx = 0;
+        f32 weight = 0.0f;
+    };
+    struct UniqueExpertGroup {
+        u32 expert_idx = 0;
+        u32 offset = 0;
+        u32 count = 0;
+    };
+    std::vector<f32> batch_router_logits;
+    std::vector<u32> batch_selected_indices;
+    std::vector<f32> batch_selected_weights;
+    std::vector<f32> batch_shared_gate;
+    std::vector<f32> batch_shared_up;
+    std::vector<f32> batch_shared_act;
+    std::vector<f32> batch_shared_out;
+    std::vector<f32> batch_shared_scale;
+    std::vector<LocalBlockQ8K> batch_q8k_inputs;
+    std::vector<f32> batch_routed_act;
+    std::vector<LocalBlockQ8K> batch_q8k_acts;
+    std::vector<ExpertTokenAssignment> batch_assignments;
+    std::vector<UniqueExpertGroup> batch_unique_experts;
+
+    // Lightweight telemetry counters
+    u64 total_dispatches = 0;
+    u64 q4k_fast_dispatches = 0;
+    bool profile_timing = false;
+    f64 router_ms = 0.0;
+    f64 routed_b1_ms = 0.0;
+    f64 routed_b2_ms = 0.0;
+    f64 shared_ms = 0.0;
+
+    void reset_profile_timers() noexcept {
+        router_ms = 0.0;
+        routed_b1_ms = 0.0;
+        routed_b2_ms = 0.0;
+        shared_ms = 0.0;
+    }
 
     void ensure(u32 num_experts, u32 top_k, u32 hidden_size, u32 moe_inter, u32 shared_inter) {
         if (router_logits.size() < num_experts) router_logits.resize(num_experts);
         if (selected_indices.size() < top_k) selected_indices.resize(top_k);
         if (selected_weights.size() < top_k) selected_weights.resize(top_k);
-        if (gate_buf.size() < moe_inter) gate_buf.resize(moe_inter);
-        if (up_buf.size() < moe_inter) up_buf.resize(moe_inter);
-        if (act_buf.size() < moe_inter) act_buf.resize(moe_inter);
-        if (expert_out.size() < hidden_size) expert_out.resize(hidden_size);
-        if (shared_gate_buf.size() < shared_inter) shared_gate_buf.resize(shared_inter);
-        if (shared_up_buf.size() < shared_inter) shared_up_buf.resize(shared_inter);
+
+        const u64 routed_act_elems = static_cast<u64>(top_k) * moe_inter;
+        if (routed_act_buf.size() < routed_act_elems) routed_act_buf.resize(routed_act_elems);
+        if (routed_acc.size() < hidden_size) routed_acc.resize(hidden_size);
+
         if (shared_act_buf.size() < shared_inter) shared_act_buf.resize(shared_inter);
+
+        const u64 in_blocks = (hidden_size + 255u) / 256u;
+        if (q8k_input_blocks.size() < in_blocks) q8k_input_blocks.resize(in_blocks);
+        const u64 act_blocks = static_cast<u64>(top_k) * ((moe_inter + 255u) / 256u);
+        if (q8k_act_blocks.size() < act_blocks) q8k_act_blocks.resize(act_blocks);
+    }
+
+    void ensure_batch(u32 batch_m, u32 num_experts, u32 top_k, u32 hidden_size, u32 moe_inter, u32 shared_inter) {
+        ensure(num_experts, top_k, hidden_size, moe_inter, shared_inter);
+        const u64 bm = batch_m;
+        const u64 total_assign = bm * top_k;
+        const u64 in_blocks = (hidden_size + 255u) / 256u;
+        const u64 act_blocks = (moe_inter + 255u) / 256u;
+
+        if (batch_router_logits.size() < bm * num_experts) batch_router_logits.resize(bm * num_experts);
+        if (batch_selected_indices.size() < total_assign) batch_selected_indices.resize(total_assign);
+        if (batch_selected_weights.size() < total_assign) batch_selected_weights.resize(total_assign);
+
+        if (shared_inter > 0) {
+            if (batch_shared_gate.size() < bm * shared_inter) batch_shared_gate.resize(bm * shared_inter);
+            if (batch_shared_up.size() < bm * shared_inter) batch_shared_up.resize(bm * shared_inter);
+            if (batch_shared_act.size() < bm * shared_inter) batch_shared_act.resize(bm * shared_inter);
+            if (batch_shared_out.size() < bm * hidden_size) batch_shared_out.resize(bm * hidden_size);
+            if (batch_shared_scale.size() < bm) batch_shared_scale.resize(bm);
+        }
+
+        if (batch_q8k_inputs.size() < bm * in_blocks) batch_q8k_inputs.resize(bm * in_blocks);
+        if (batch_routed_act.size() < total_assign * moe_inter) batch_routed_act.resize(total_assign * moe_inter);
+        if (batch_q8k_acts.size() < total_assign * act_blocks) batch_q8k_acts.resize(total_assign * act_blocks);
+        batch_assignments.reserve(total_assign);
+        batch_unique_experts.reserve(total_assign);
     }
 };
 
@@ -85,12 +175,30 @@ Status select_top_k_experts(
     f32* out_weights);
 
 // Executes MoE routing, top-k routed experts (SwiGLU), optional gated shared expert,
-// and weighted aggregation into output[0..hidden_size).
+// and weighted aggregation into output[0..hidden_size) using a preallocated workspace.
+Status run_moe_layer(
+    cpu::ThreadPool& pool,
+    const MoeLayerWeights& weights,
+    const f32* input,
+    f32* output,
+    MoeWorkspace& workspace);
+
+// Convenience overload (uses thread_local MoeWorkspace when workspace == nullptr).
 Status run_moe_layer(
     cpu::ThreadPool& pool,
     const MoeLayerWeights& weights,
     const f32* input,
     f32* output,
     MoeWorkspace* workspace = nullptr);
+
+// Batched MoE execution across batch_m tokens (input_batch / output_batch: [batch_m, hidden_size]).
+// Executes Router and Shared Expert once per batch and deduplicates routed experts across tokens.
+Status run_moe_layer_batch(
+    cpu::ThreadPool& pool,
+    const MoeLayerWeights& weights,
+    const f32* input_batch,
+    f32* output_batch,
+    u32 batch_m,
+    MoeWorkspace& ws);
 
 }  // namespace wininfer::moe

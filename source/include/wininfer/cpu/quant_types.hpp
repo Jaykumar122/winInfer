@@ -11,15 +11,23 @@ namespace wininfer::cpu {
 // GGML type IDs matching GGUF specification
 inline constexpr u32 kGGMLTypeF32    = 0;
 inline constexpr u32 kGGMLTypeF16    = 1;
+inline constexpr u32 kGGMLTypeQ4_0   = 2;
 inline constexpr u32 kGGMLTypeQ8_0   = 8;
 inline constexpr u32 kGGMLTypeQ4_K   = 12;
 inline constexpr u32 kGGMLTypeQ6_K   = 14;
 inline constexpr u32 kGGMLTypeIQ4_NL = 20;
 inline constexpr u32 kGGMLTypeBF16   = 30;
 
+inline constexpr u64 kQK4_0   = 32;
 inline constexpr u64 kQK8_0   = 32;
 inline constexpr u64 kQK_K    = 256;
 inline constexpr u64 kQK4_NL  = 32;
+
+struct BlockQ4_0 {
+    u16 d;              // fp16 scale
+    u8 qs[kQK4_0 / 2];  // 16 bytes = 32 4-bit unsigned quants (biased by +8)
+};
+static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
 
 struct BlockQ8_0 {
     u16 d;          // fp16 scale
@@ -124,6 +132,7 @@ inline u64 ggml_row_bytes(u32 ggml_type_id, u64 cols) noexcept {
         case kGGMLTypeF32:    return cols * sizeof(f32);
         case kGGMLTypeF16:    return cols * sizeof(u16);
         case kGGMLTypeBF16:   return cols * sizeof(u16);
+        case kGGMLTypeQ4_0:   return (cols / kQK4_0) * sizeof(BlockQ4_0);
         case kGGMLTypeQ8_0:   return (cols / kQK8_0) * sizeof(BlockQ8_0);
         case kGGMLTypeQ4_K:   return (cols / kQK_K) * sizeof(BlockQ4_K);
         case kGGMLTypeQ6_K:   return (cols / kQK_K) * sizeof(BlockQ6_K);

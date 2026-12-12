@@ -23,21 +23,34 @@ using namespace wininfer::cpu;
 struct ErrorMetrics {
     f32 max_abs = 0.0f;
     f32 rms = 0.0f;
+    f32 rel_err = 0.0f;
+    f64 cos_sim = 1.0;
 };
 
 ErrorMetrics compute_error(const std::vector<f32>& ref, const std::vector<f32>& got) {
     WININFER_CHECK(ref.size() == got.size());
     f64 sum_sq = 0.0;
+    f64 ref_sq = 0.0;
+    f64 got_sq = 0.0;
+    f64 dot = 0.0;
     f32 max_abs = 0.0f;
     for (size_t i = 0; i < ref.size(); ++i) {
+        const f64 r = static_cast<f64>(ref[i]);
+        const f64 g = static_cast<f64>(got[i]);
         const f32 diff = std::fabs(ref[i] - got[i]);
         if (diff > max_abs) {
             max_abs = diff;
         }
         sum_sq += static_cast<f64>(diff) * static_cast<f64>(diff);
+        ref_sq += r * r;
+        got_sq += g * g;
+        dot += r * g;
     }
     const f32 rms = ref.empty() ? 0.0f : static_cast<f32>(std::sqrt(sum_sq / static_cast<f64>(ref.size())));
-    return {max_abs, rms};
+    const f32 rel_err = (ref_sq > 0.0) ? static_cast<f32>(std::sqrt(sum_sq / ref_sq)) : 0.0f;
+    const f64 denom = std::sqrt(ref_sq) * std::sqrt(got_sq);
+    const f64 cos_sim = (denom > 0.0) ? (dot / denom) : 1.0;
+    return {max_abs, rms, rel_err, cos_sim};
 }
 
 void test_thread_pool() {
@@ -220,7 +233,7 @@ void test_quant_vec_dot(std::mt19937& rng) {
         WININFER_CHECK(diff < 1e-3f);
     }
 
-    // Q4_K
+    // Q4_K vs Q8_K direct
     {
         const u64 nb = n / kQK_K;
         std::vector<BlockQ4_K> blocks(nb);
@@ -230,11 +243,18 @@ void test_quant_vec_dot(std::mt19937& rng) {
             for (auto& s : blk.scales) s = static_cast<u8>(byte_dist(rng));
             for (auto& q : blk.qs) q = static_cast<u8>(byte_dist(rng));
         }
+        std::vector<u8> q8k_buf(static_cast<size_t>(q8_k_buffer_bytes(n)));
+        quantize_row_q8_k_avx2(y.data(), q8k_buf.data(), n);
+
         const f32 ref = vec_dot_q4_k_f32_ref(blocks.data(), y.data(), n);
         const f32 avx = vec_dot_q4_k_f32_avx2(blocks.data(), y.data(), n);
+        const f32 q8k = vec_dot_q4_k_q8_k_avx2(blocks.data(), q8k_buf.data(), n);
         const f32 diff = std::fabs(ref - avx);
-        std::cout << "  Q4_K   ref=" << ref << " avx=" << avx << " abs_err=" << diff << "\n";
+        const f32 q8k_rel = std::fabs(ref - q8k) / (std::fabs(ref) + 1e-6f);
+        std::cout << "  Q4_K   ref=" << ref << " avx=" << avx << " q8k=" << q8k
+                  << " abs_err=" << diff << " q8k_rel=" << q8k_rel << "\n";
         WININFER_CHECK(diff < 1e-2f);
+        WININFER_CHECK(q8k_rel < 2e-2f);
     }
 
     // Q6_K
@@ -366,7 +386,12 @@ void test_gemv_quant_dispatch(std::mt19937& rng) {
             }
         }
         const auto err = compute_error(y_ref, y_mt);
-        WININFER_CHECK(err.max_abs < 1e-1f);
+        if (t == kGGMLTypeQ4_K) {
+            WININFER_CHECK(err.rel_err < 2e-2f);
+            WININFER_CHECK(err.cos_sim > 0.9999);
+        } else {
+            WININFER_CHECK(err.max_abs < 1e-1f);
+        }
     }
 
     // Unsupported type must return UnsupportedFormat
@@ -426,18 +451,281 @@ void test_cross_check_agent_b(std::mt19937& rng) {
             }
         }
         std::vector<f32> y_avx(rows);
+        std::vector<f32> y_ref(rows);
         WININFER_CHECK(gemv_quant_avx2(pool, tid, W.data(), x.data(), y_avx.data(), rows, cols).is_ok());
         for (u64 r = 0; r < rows; ++r) {
             auto ref = wininfer::vec_dot_ref_f32(gt, W.data() + r * rb, x.data(), cols);
             WININFER_CHECK(ref.is_ok());
-            const f32 diff = std::fabs(ref.value() - y_avx[r]);
-            if (diff > 1e-2f) {
-                std::cerr << "MISMATCH type=" << tid << " row=" << r << " ref=" << ref.value() << " avx=" << y_avx[r] << "\n";
-                WININFER_CHECK(false);
+            y_ref[r] = ref.value();
+            if (gt != GGMLType::Q4_K) {
+                const f32 diff = std::fabs(ref.value() - y_avx[r]);
+                if (diff > 1e-2f) {
+                    std::cerr << "MISMATCH type=" << tid << " row=" << r << " ref=" << ref.value() << " avx=" << y_avx[r] << "\n";
+                    WININFER_CHECK(false);
+                }
             }
+        }
+        if (gt == GGMLType::Q4_K) {
+            const auto err = compute_error(y_ref, y_avx);
+            WININFER_CHECK(err.rel_err < 2e-2f);
+            WININFER_CHECK(err.cos_sim > 0.9999);
         }
     }
     std::cout << "[PASS] cross-check Agent B vec_dot_ref_f32 vs Agent C gemv_quant_avx2\n";
+}
+
+void test_gemv_quant_accuracy_and_activations(std::mt19937& rng) {
+    // Test fast_silu_inplace_avx2 & swiglu_avx2 vs reference
+    {
+        const u64 n = 259;
+        std::uniform_real_distribution<f32> dist(-6.0f, 6.0f);
+        std::vector<f32> gate(n), up(n), s_ref(n), s_avx(n), sg_ref(n), sg_avx(n);
+        for (u64 i = 0; i < n; ++i) {
+            gate[i] = dist(rng);
+            up[i] = dist(rng);
+        }
+        silu_f32(gate.data(), s_ref.data(), n);
+        s_avx = gate;
+        fast_silu_inplace_avx2(s_avx.data(), n);
+        const auto silu_err = compute_error(s_ref, s_avx);
+        WININFER_CHECK(silu_err.max_abs < 1e-4f);
+        WININFER_CHECK(silu_err.cos_sim > 0.99999);
+
+        swiglu_f32(gate.data(), up.data(), sg_ref.data(), n);
+        swiglu_avx2(gate.data(), up.data(), sg_avx.data(), n);
+        const auto sg_err = compute_error(sg_ref, sg_avx);
+        WININFER_CHECK(sg_err.max_abs < 1e-4f);
+        WININFER_CHECK(sg_err.cos_sim > 0.99999);
+    }
+
+    // Test gemv_quant_avx2 with non-multiple-of-4 rows (67x512) and zero-input edge case
+    ThreadPool pool(4, true);
+    const u64 rows = 67;
+    const u64 cols = 512;
+    std::uniform_real_distribution<f32> fdist(-1.0f, 1.0f);
+    std::uniform_real_distribution<f32> sdist(0.01f, 0.25f);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+
+    std::vector<f32> x(cols);
+    for (auto& v : x) v = fdist(rng);
+
+    const u32 check_types[] = {kGGMLTypeQ4_K, kGGMLTypeQ8_0, kGGMLTypeBF16, kGGMLTypeF16, kGGMLTypeF32};
+    for (u32 t : check_types) {
+        const u64 row_bytes = ggml_row_bytes(t, cols);
+        std::vector<u8> W(rows * row_bytes);
+        if (t == kGGMLTypeF32) {
+            std::vector<f32> wf(rows * cols);
+            for (auto& v : wf) v = fdist(rng);
+            std::memcpy(W.data(), wf.data(), W.size());
+        } else if (t == kGGMLTypeF16) {
+            std::vector<u16> wh(rows * cols);
+            for (auto& v : wh) v = fp32_to_fp16(fdist(rng));
+            std::memcpy(W.data(), wh.data(), W.size());
+        } else if (t == kGGMLTypeBF16) {
+            std::vector<u16> wb(rows * cols);
+            for (auto& v : wb) {
+                const f32 f = fdist(rng);
+                u32 bits = 0;
+                std::memcpy(&bits, &f, sizeof(bits));
+                v = static_cast<u16>(bits >> 16);
+            }
+            std::memcpy(W.data(), wb.data(), W.size());
+        } else {
+            for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+            if (t == kGGMLTypeQ8_0) {
+                auto* blks = reinterpret_cast<BlockQ8_0*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ8_0); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                }
+            } else if (t == kGGMLTypeQ4_K) {
+                auto* blks = reinterpret_cast<BlockQ4_K*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ4_K); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                    blks[i].dmin = fp32_to_fp16(sdist(rng));
+                }
+            }
+        }
+
+        std::vector<f32> y_avx(rows, 0.0f);
+        WININFER_CHECK(gemv_quant_avx2(pool, t, W.data(), x.data(), y_avx.data(), rows, cols).is_ok());
+
+        std::vector<f32> y_ref(rows, 0.0f);
+        for (u64 r = 0; r < rows; ++r) {
+            const u8* row_ptr = W.data() + r * row_bytes;
+            if (t == kGGMLTypeF32) {
+                gemv_f32(reinterpret_cast<const f32*>(row_ptr), x.data(), &y_ref[r], 1, cols);
+            } else if (t == kGGMLTypeF16) {
+                f64 acc = 0.0;
+                const auto* hp = reinterpret_cast<const u16*>(row_ptr);
+                for (u64 c = 0; c < cols; ++c) acc += static_cast<f64>(fp16_to_fp32(hp[c])) * x[c];
+                y_ref[r] = static_cast<f32>(acc);
+            } else if (t == kGGMLTypeBF16) {
+                f64 acc = 0.0;
+                const auto* bp = reinterpret_cast<const u16*>(row_ptr);
+                for (u64 c = 0; c < cols; ++c) acc += static_cast<f64>(bf16_to_fp32(bp[c])) * x[c];
+                y_ref[r] = static_cast<f32>(acc);
+            } else if (t == kGGMLTypeQ8_0) {
+                y_ref[r] = vec_dot_q8_0_f32_ref(row_ptr, x.data(), cols);
+            } else if (t == kGGMLTypeQ4_K) {
+                y_ref[r] = vec_dot_q4_k_f32_ref(row_ptr, x.data(), cols);
+            }
+        }
+        const auto err = compute_error(y_ref, y_avx);
+        std::cout << "  gemv_quant type=" << t << " max_abs=" << err.max_abs
+                  << " rms=" << err.rms << " rel_err=" << err.rel_err
+                  << " cos_sim=" << err.cos_sim << "\n";
+        WININFER_CHECK(err.cos_sim > 0.9999);
+        if (t != kGGMLTypeQ4_K) {
+            WININFER_CHECK(err.rel_err < 1e-4f);
+        } else {
+            WININFER_CHECK(err.rel_err < 2e-2f);
+        }
+
+        // Zero-input edge case
+        std::vector<f32> zero_x(cols, 0.0f);
+        std::vector<f32> zero_y(rows, 123.0f);
+        WININFER_CHECK(gemv_quant_avx2(pool, t, W.data(), zero_x.data(), zero_y.data(), rows, cols).is_ok());
+        for (f32 v : zero_y) {
+            WININFER_CHECK(std::fabs(v) < 1e-6f);
+        }
+    }
+
+    std::cout << "[PASS] gemv_quant_avx2 accuracy, edge cases & AVX2 activations\n";
+}
+
+f32 vec_dot_q4_0_f32_local_ref(const void* vx, const f32* y, u64 n) {
+    const auto* blocks = static_cast<const BlockQ4_0*>(vx);
+    const u64 nb = n / kQK4_0;
+    f64 total = 0.0;
+    for (u64 b = 0; b < nb; ++b) {
+        const f64 d = static_cast<f64>(fp16_to_fp32(blocks[b].d));
+        const f32* yb = y + b * kQK4_0;
+        f64 block_sum = 0.0;
+        for (u64 j = 0; j < kQK4_0 / 2; ++j) {
+            const u8 byte = blocks[b].qs[j];
+            const i32 q0 = static_cast<i32>(byte & 0x0Fu) - 8;
+            const i32 q1 = static_cast<i32>(byte >> 4) - 8;
+            block_sum += static_cast<f64>(q0) * static_cast<f64>(yb[j]);
+            block_sum += static_cast<f64>(q1) * static_cast<f64>(yb[j + 16]);
+        }
+        total += d * block_sum;
+    }
+    return static_cast<f32>(total);
+}
+
+void test_q4_0_and_gemm_quant(std::mt19937& rng) {
+    std::uniform_real_distribution<f32> fdist(-1.0f, 1.0f);
+    std::uniform_real_distribution<f32> sdist(0.01f, 0.25f);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+
+    // 1. Direct Q4_0 vec_dot test (n=1024)
+    {
+        const u64 n = 1024;
+        const u64 nb = n / kQK4_0;
+        std::vector<BlockQ4_0> blocks(nb);
+        std::vector<f32> y(n);
+        for (auto& v : y) v = fdist(rng);
+        for (auto& blk : blocks) {
+            blk.d = fp32_to_fp16(sdist(rng));
+            for (auto& q : blk.qs) q = static_cast<u8>(byte_dist(rng));
+        }
+        const f32 ref = vec_dot_q4_0_f32_local_ref(blocks.data(), y.data(), n);
+        const f32 avx = vec_dot_q4_0_f32_avx2(blocks.data(), y.data(), n);
+        const f32 diff = std::fabs(ref - avx);
+        std::cout << "  Q4_0   ref=" << ref << " avx=" << avx << " abs_err=" << diff << "\n";
+        WININFER_CHECK(diff < 1e-4f);
+    }
+
+    ThreadPool pool(4, true);
+    const u64 rows = 67;
+    const u64 cols = 512;
+
+    // 2. Q4_0 gemv_quant_avx2 (67x512)
+    {
+        const u64 rb = ggml_row_bytes(kGGMLTypeQ4_0, cols);
+        std::vector<u8> W(rows * rb);
+        for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+        auto* blks = reinterpret_cast<BlockQ4_0*>(W.data());
+        for (u64 i = 0; i < W.size() / sizeof(BlockQ4_0); ++i) {
+            blks[i].d = fp32_to_fp16(sdist(rng));
+        }
+        std::vector<f32> x(cols);
+        for (auto& v : x) v = fdist(rng);
+
+        std::vector<f32> y_avx(rows), y_ref(rows);
+        WININFER_CHECK(gemv_quant_avx2(pool, kGGMLTypeQ4_0, W.data(), x.data(), y_avx.data(), rows, cols).is_ok());
+        for (u64 r = 0; r < rows; ++r) {
+            y_ref[r] = vec_dot_q4_0_f32_local_ref(W.data() + r * rb, x.data(), cols);
+        }
+        const auto err = compute_error(y_ref, y_avx);
+        std::cout << "  gemv_quant Q4_0 max_abs=" << err.max_abs
+                  << " rel_err=" << err.rel_err << " cos_sim=" << err.cos_sim << "\n";
+        WININFER_CHECK(err.max_abs < 1e-4f);
+        WININFER_CHECK(err.cos_sim > 0.99999);
+    }
+
+    // 3. gemm_quant_avx2 across batch_m = {1, 2, 3, 5} for Q8_0, BF16, Q4_K, Q4_0, F32
+    const u32 gemm_types[] = {
+        kGGMLTypeQ8_0, kGGMLTypeBF16, kGGMLTypeQ4_K, kGGMLTypeQ4_0, kGGMLTypeF32
+    };
+    const u64 batch_sizes[] = {1, 2, 3, 5};
+
+    for (u32 t : gemm_types) {
+        const u64 rb = ggml_row_bytes(t, cols);
+        std::vector<u8> W(rows * rb);
+        if (t == kGGMLTypeF32) {
+            std::vector<f32> wf(rows * cols);
+            for (auto& v : wf) v = fdist(rng);
+            std::memcpy(W.data(), wf.data(), W.size());
+        } else if (t == kGGMLTypeBF16) {
+            std::vector<u16> wb(rows * cols);
+            for (auto& v : wb) {
+                const f32 f = fdist(rng);
+                u32 bits = 0;
+                std::memcpy(&bits, &f, sizeof(bits));
+                v = static_cast<u16>(bits >> 16);
+            }
+            std::memcpy(W.data(), wb.data(), W.size());
+        } else {
+            for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+            if (t == kGGMLTypeQ8_0) {
+                auto* blks = reinterpret_cast<BlockQ8_0*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ8_0); ++i) blks[i].d = fp32_to_fp16(sdist(rng));
+            } else if (t == kGGMLTypeQ4_0) {
+                auto* blks = reinterpret_cast<BlockQ4_0*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ4_0); ++i) blks[i].d = fp32_to_fp16(sdist(rng));
+            } else if (t == kGGMLTypeQ4_K) {
+                auto* blks = reinterpret_cast<BlockQ4_K*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ4_K); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                    blks[i].dmin = fp32_to_fp16(sdist(rng));
+                }
+            }
+        }
+
+        for (u64 bm : batch_sizes) {
+            std::vector<f32> X_batch(bm * cols);
+            for (auto& v : X_batch) v = fdist(rng);
+
+            std::vector<f32> Y_gemm(bm * rows, 0.0f);
+            std::vector<f32> Y_ref(bm * rows, 0.0f);
+
+            WININFER_CHECK(gemm_quant_avx2(
+                pool, t, W.data(), X_batch.data(), Y_gemm.data(), bm, rows, cols).is_ok());
+
+            for (u64 m = 0; m < bm; ++m) {
+                WININFER_CHECK(gemv_quant_avx2(
+                    pool, t, W.data(), X_batch.data() + m * cols, Y_ref.data() + m * rows, rows, cols).is_ok());
+            }
+
+            const auto err = compute_error(Y_ref, Y_gemm);
+            WININFER_CHECK(err.cos_sim > 0.999999);
+            const f32 max_tol = (t == kGGMLTypeQ4_K) ? 1e-2f : 1e-4f;
+            WININFER_CHECK(err.max_abs < max_tol);
+        }
+    }
+
+    std::cout << "[PASS] Q4_0 and batched gemm_quant_avx2 (M=1,2,3,5)\n";
 }
 
 }  // namespace
@@ -451,6 +739,8 @@ int main() {
     test_quant_vec_dot(rng);
     test_gemv_quant_dispatch(rng);
     test_cross_check_agent_b(rng);
+    test_gemv_quant_accuracy_and_activations(rng);
+    test_q4_0_and_gemm_quant(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

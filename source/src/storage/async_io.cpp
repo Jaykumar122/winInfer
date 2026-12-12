@@ -159,7 +159,7 @@ struct AsyncIoEngine::Impl {
 
                 op->completed = true;
                 op->result = completion;
-                cb = op->callback;
+                cb = std::move(op->callback);
 
                 if (stats_data.current_in_flight > 0) {
                     --stats_data.current_in_flight;

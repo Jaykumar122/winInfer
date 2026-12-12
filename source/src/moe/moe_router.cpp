@@ -6,7 +6,10 @@
 #include "wininfer/cpu/ops_ref.hpp"
 #include "wininfer/cpu/quant_types.hpp"
 
+#include <immintrin.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -16,12 +19,502 @@ namespace wininfer::moe {
 
 namespace {
 
-u64 resolve_expert_stride(u64 explicit_stride, u32 ggml_type_id, u64 rows, u64 cols) {
+inline constexpr u32 kTypeQ4_0 = 2;
+inline constexpr u64 kQK4_0 = 32;
+
+struct LocalBlockQ4_0 {
+    u16 d;
+    u8 qs[16];
+};
+static_assert(sizeof(LocalBlockQ4_0) == 18, "LocalBlockQ4_0 must be 18 bytes");
+
+inline u64 moe_ggml_row_bytes(u32 ggml_type_id, u64 cols) noexcept {
+    if (ggml_type_id == kTypeQ4_0) {
+        return (cols % kQK4_0 == 0) ? ((cols / kQK4_0) * sizeof(LocalBlockQ4_0)) : 0;
+    }
+    return cpu::ggml_row_bytes(ggml_type_id, cols);
+}
+
+inline f32 silu_scalar(f32 x) noexcept {
+    return x / (1.0f + std::exp(-x));
+}
+
+inline f32 hsum_ps(__m256 v) noexcept {
+    const __m128 lo = _mm256_castps256_ps128(v);
+    const __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 sum = _mm_add_ps(lo, hi);
+    sum = _mm_hadd_ps(sum, sum);
+    sum = _mm_hadd_ps(sum, sum);
+    return _mm_cvtss_f32(sum);
+}
+
+inline i32 hsum_epi32(__m256i v) noexcept {
+    const __m128i lo = _mm256_castsi256_si128(v);
+    const __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_hadd_epi32(s, s);
+    s = _mm_hadd_epi32(s, s);
+    return _mm_cvtsi128_si32(s);
+}
+
+inline f32 dot_f32_avx2_local(const f32* a, const f32* b, u64 n) noexcept {
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    u64 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 0), _mm256_loadu_ps(b + i + 0), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), acc1);
+    }
+    acc0 = _mm256_add_ps(acc0, acc1);
+    for (; i + 8 <= n; i += 8) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc0);
+    }
+    f32 sum = hsum_ps(acc0);
+    for (; i < n; ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+inline f32 dot_f16_f32_avx2_local(const u8* vx, const f32* y, u64 n) noexcept {
+    const auto* x = reinterpret_cast<const u16*>(vx);
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    u64 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m128i h0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i + 0));
+        const __m128i h1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i + 8));
+        acc0 = _mm256_fmadd_ps(_mm256_cvtph_ps(h0), _mm256_loadu_ps(y + i + 0), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_cvtph_ps(h1), _mm256_loadu_ps(y + i + 8), acc1);
+    }
+    acc0 = _mm256_add_ps(acc0, acc1);
+    for (; i + 8 <= n; i += 8) {
+        const __m128i h0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i));
+        acc0 = _mm256_fmadd_ps(_mm256_cvtph_ps(h0), _mm256_loadu_ps(y + i), acc0);
+    }
+    f32 sum = hsum_ps(acc0);
+    for (; i < n; ++i) {
+        sum += cpu::fp16_to_fp32(x[i]) * y[i];
+    }
+    return sum;
+}
+
+inline f32 dot_bf16_f32_avx2_local(const u8* vx, const f32* y, u64 n) noexcept {
+    const auto* x = reinterpret_cast<const u16*>(vx);
+    __m256 acc0 = _mm256_setzero_ps();
+    u64 i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i));
+        const __m256i u32v = _mm256_slli_epi32(_mm256_cvtepu16_epi32(b0), 16);
+        acc0 = _mm256_fmadd_ps(_mm256_castsi256_ps(u32v), _mm256_loadu_ps(y + i), acc0);
+    }
+    f32 sum = hsum_ps(acc0);
+    for (; i < n; ++i) {
+        sum += cpu::bf16_to_fp32(x[i]) * y[i];
+    }
+    return sum;
+}
+
+inline f32 dot_q4_0_f32_avx2_local(const u8* vx, const f32* y, u64 n) noexcept {
+    const auto* x = reinterpret_cast<const LocalBlockQ4_0*>(vx);
+    const u64 nb = n / kQK4_0;
+    const __m128i mask_lo = _mm_set1_epi8(0x0F);
+    const __m256i offset8 = _mm256_set1_epi32(8);
+    __m256 acc = _mm256_setzero_ps();
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(&x[b + 2]), _MM_HINT_T0);
+        }
+        const __m128i packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x[b].qs));
+        const __m128i lo_u8 = _mm_and_si128(packed, mask_lo);
+        const __m128i hi_u8 = _mm_and_si128(_mm_srli_epi16(packed, 4), mask_lo);
+
+        const __m256 q0 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_cvtepu8_epi32(lo_u8), offset8));
+        const __m256 q1 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_cvtepu8_epi32(_mm_srli_si128(lo_u8, 8)), offset8));
+        const __m256 q2 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_cvtepu8_epi32(hi_u8), offset8));
+        const __m256 q3 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_cvtepu8_epi32(_mm_srli_si128(hi_u8, 8)), offset8));
+
+        const f32* yb = y + b * kQK4_0;
+        __m256 local = _mm256_mul_ps(q0, _mm256_loadu_ps(yb + 0));
+        local = _mm256_fmadd_ps(q1, _mm256_loadu_ps(yb + 8), local);
+        local = _mm256_fmadd_ps(q2, _mm256_loadu_ps(yb + 16), local);
+        local = _mm256_fmadd_ps(q3, _mm256_loadu_ps(yb + 24), local);
+
+        const __m256 d = _mm256_set1_ps(cpu::fp16_to_fp32(x[b].d));
+        acc = _mm256_fmadd_ps(local, d, acc);
+    }
+
+    return hsum_ps(acc);
+}
+
+inline f32 dot_quant_row_avx2(u32 ggml_type_id, const u8* row_ptr, const f32* x, u64 cols) noexcept {
+    switch (ggml_type_id) {
+        case cpu::kGGMLTypeF32:
+            return dot_f32_avx2_local(reinterpret_cast<const f32*>(row_ptr), x, cols);
+        case cpu::kGGMLTypeF16:
+            return dot_f16_f32_avx2_local(row_ptr, x, cols);
+        case cpu::kGGMLTypeBF16:
+            return dot_bf16_f32_avx2_local(row_ptr, x, cols);
+        case kTypeQ4_0:
+            return dot_q4_0_f32_avx2_local(row_ptr, x, cols);
+        case cpu::kGGMLTypeQ8_0:
+            return cpu::vec_dot_q8_0_f32_avx2(row_ptr, x, cols);
+        case cpu::kGGMLTypeQ4_K:
+            return cpu::vec_dot_q4_k_f32_avx2(row_ptr, x, cols);
+        case cpu::kGGMLTypeQ6_K:
+            return cpu::vec_dot_q6_k_f32_avx2(row_ptr, x, cols);
+        case cpu::kGGMLTypeIQ4_NL:
+            return cpu::vec_dot_iq4_nl_f32_avx2(row_ptr, x, cols);
+        default:
+            return 0.0f;
+    }
+}
+
+void dot_q8_0_f32_4rows_local(
+    const u8* r0,
+    const u8* r1,
+    const u8* r2,
+    const u8* r3,
+    const f32* y,
+    u64 n,
+    f32& out0,
+    f32& out1,
+    f32& out2,
+    f32& out3) noexcept {
+    const auto* x0 = reinterpret_cast<const cpu::BlockQ8_0*>(r0);
+    const auto* x1 = reinterpret_cast<const cpu::BlockQ8_0*>(r1);
+    const auto* x2 = reinterpret_cast<const cpu::BlockQ8_0*>(r2);
+    const auto* x3 = reinterpret_cast<const cpu::BlockQ8_0*>(r3);
+    const u64 nb = n / cpu::kQK8_0;
+
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    __m256 sum2 = _mm256_setzero_ps();
+    __m256 sum3 = _mm256_setzero_ps();
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(&x0[b + 2]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x1[b + 2]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x2[b + 2]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x3[b + 2]), _MM_HINT_T0);
+        }
+
+        const f32* yb = y + b * cpu::kQK8_0;
+        const __m256 y0 = _mm256_loadu_ps(yb + 0);
+        const __m256 y1 = _mm256_loadu_ps(yb + 8);
+        const __m256 y2 = _mm256_loadu_ps(yb + 16);
+        const __m256 y3 = _mm256_loadu_ps(yb + 24);
+
+        auto accum_row = [&](const cpu::BlockQ8_0& blk, __m256& acc) {
+            const __m256 d = _mm256_set1_ps(cpu::fp16_to_fp32(blk.d));
+            const __m128i q_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk.qs));
+            const __m128i q_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk.qs + 16));
+            __m256 local = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q_lo)), y0);
+            local = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q_lo, 8))), y1, local);
+            local = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q_hi)), y2, local);
+            local = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q_hi, 8))), y3, local);
+            acc = _mm256_fmadd_ps(local, d, acc);
+        };
+
+        accum_row(x0[b], sum0);
+        accum_row(x1[b], sum1);
+        accum_row(x2[b], sum2);
+        accum_row(x3[b], sum3);
+    }
+
+    out0 = hsum_ps(sum0);
+    out1 = hsum_ps(sum1);
+    out2 = hsum_ps(sum2);
+    out3 = hsum_ps(sum3);
+}
+
+void quantize_row_q8k(const f32* x, LocalBlockQ8K* out_blocks, u64 n) noexcept {
+    const u64 nb = n / cpu::kQK_K;
+    const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    const __m256 min_val = _mm256_set1_ps(-127.0f);
+    const __m256 max_val = _mm256_set1_ps(127.0f);
+
+    for (u64 b = 0; b < nb; ++b) {
+        const f32* xb = x + b * cpu::kQK_K;
+        LocalBlockQ8K& blk = out_blocks[b];
+
+        __m256 vmax0 = _mm256_setzero_ps();
+        __m256 vmax1 = _mm256_setzero_ps();
+        for (u64 i = 0; i < cpu::kQK_K; i += 16) {
+            const __m256 v0 = _mm256_and_ps(_mm256_loadu_ps(xb + i + 0), abs_mask);
+            const __m256 v1 = _mm256_and_ps(_mm256_loadu_ps(xb + i + 8), abs_mask);
+            vmax0 = _mm256_max_ps(vmax0, v0);
+            vmax1 = _mm256_max_ps(vmax1, v1);
+        }
+        vmax0 = _mm256_max_ps(vmax0, vmax1);
+        const __m128 m128 = _mm_max_ps(_mm256_castps256_ps128(vmax0), _mm256_extractf128_ps(vmax0, 1));
+        const __m128 m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+        const __m128 m32 = _mm_max_ss(m64, _mm_shuffle_ps(m64, m64, 1));
+        const f32 amax = _mm_cvtss_f32(m32);
+
+        if (amax <= 0.0f) {
+            blk.d = 0.0f;
+            std::memset(blk.qs.data(), 0, blk.qs.size());
+            std::memset(blk.bsums.data(), 0, blk.bsums.size() * sizeof(i16));
+            continue;
+        }
+
+        const f32 iscale = 127.0f / amax;
+        blk.d = amax / 127.0f;
+        const __m256 viscale = _mm256_set1_ps(iscale);
+
+        for (u64 j = 0; j < 16; ++j) {
+            const f32* xj = xb + j * 16;
+            const __m256 f0 = _mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xj + 0), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)));
+            const __m256 f1 = _mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xj + 8), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)));
+
+            const __m256i i32_0 = _mm256_cvtps_epi32(f0);
+            const __m256i i32_1 = _mm256_cvtps_epi32(f1);
+
+            const __m128i lo0 = _mm256_castsi256_si128(i32_0);
+            const __m128i hi0 = _mm256_extracti128_si256(i32_0, 1);
+            const __m128i lo1 = _mm256_castsi256_si128(i32_1);
+            const __m128i hi1 = _mm256_extracti128_si256(i32_1, 1);
+
+            const __m128i p16_0 = _mm_packs_epi32(lo0, hi0);
+            const __m128i p16_1 = _mm_packs_epi32(lo1, hi1);
+            const __m128i p8 = _mm_packs_epi16(p16_0, p16_1);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(blk.qs.data() + j * 16), p8);
+
+            const __m128i sum16 = _mm_add_epi16(p16_0, p16_1);
+            const __m128i sum8 = _mm_hadd_epi16(sum16, sum16);
+            const __m128i sum4 = _mm_hadd_epi16(sum8, sum8);
+            const __m128i sum2 = _mm_hadd_epi16(sum4, sum4);
+            blk.bsums[j] = static_cast<i16>(_mm_extract_epi16(sum2, 0));
+        }
+    }
+}
+
+inline void unpack_q4k_scales(const u8* scales, u32& sc0, u32& sc1, u32& m0, u32& m1, u32 pair_idx) noexcept {
+    const u32 j0 = pair_idx * 2u;
+    const u32 j1 = j0 + 1u;
+    if (pair_idx < 2u) {
+        sc0 = scales[j0] & 63u;
+        m0 = scales[j0 + 4u] & 63u;
+        sc1 = scales[j1] & 63u;
+        m1 = scales[j1 + 4u] & 63u;
+    } else {
+        sc0 = (scales[j0 + 4u] & 0x0Fu) | ((scales[j0 - 4u] >> 6) << 4);
+        m0 = (scales[j0 + 4u] >> 4) | ((scales[j0] >> 6) << 4);
+        sc1 = (scales[j1 + 4u] & 0x0Fu) | ((scales[j1 - 4u] >> 6) << 4);
+        m1 = (scales[j1 + 4u] >> 4) | ((scales[j1] >> 6) << 4);
+    }
+}
+
+// Single-row Q4_K x Q8_K dot with 1 hsum_epi32 per super-block
+f32 dot_q4k_q8k_avx2(const u8* vx, const LocalBlockQ8K* y, u64 n) noexcept {
+    const auto* x = reinterpret_cast<const cpu::BlockQ4_K*>(vx);
+    const u64 nb = n / cpu::kQK_K;
+    const __m256i low_mask = _mm256_set1_epi8(0x0F);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+
+    f32 sumf = 0.0f;
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(&x[b + 1]), _MM_HINT_T0);
+        }
+        const f32 d = cpu::fp16_to_fp32(x[b].d) * y[b].d;
+        const f32 dmin = cpu::fp16_to_fp32(x[b].dmin) * y[b].d;
+
+        __m256i acc_sc = _mm256_setzero_si256();
+        i32 sum_m = 0;
+
+        for (u32 g = 0; g < 4; ++g) {
+            u32 sc0 = 0, sc1 = 0, m0 = 0, m1 = 0;
+            unpack_q4k_scales(x[b].scales, sc0, sc1, m0, m1, g);
+
+            const __m256i q4_packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs + g * 32u));
+            const __m256i q4_lo = _mm256_and_si256(q4_packed, low_mask);
+            const __m256i q4_hi = _mm256_and_si256(_mm256_srli_epi16(q4_packed, 4), low_mask);
+
+            const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[b].qs.data() + g * 64u));
+            const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[b].qs.data() + g * 64u + 32u));
+
+            const __m256i sum32_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo, q8_lo), ones16);
+            const __m256i sum32_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi, q8_hi), ones16);
+
+            acc_sc = _mm256_add_epi32(acc_sc, _mm256_mullo_epi32(sum32_lo, _mm256_set1_epi32(static_cast<i32>(sc0))));
+            acc_sc = _mm256_add_epi32(acc_sc, _mm256_mullo_epi32(sum32_hi, _mm256_set1_epi32(static_cast<i32>(sc1))));
+
+            const i32 bsum_lo = static_cast<i32>(y[b].bsums[g * 4u + 0u]) + static_cast<i32>(y[b].bsums[g * 4u + 1u]);
+            const i32 bsum_hi = static_cast<i32>(y[b].bsums[g * 4u + 2u]) + static_cast<i32>(y[b].bsums[g * 4u + 3u]);
+            sum_m += static_cast<i32>(m0) * bsum_lo + static_cast<i32>(m1) * bsum_hi;
+        }
+
+        const i32 sum_sc = hsum_epi32(acc_sc);
+        sumf += d * static_cast<f32>(sum_sc) - dmin * static_cast<f32>(sum_m);
+    }
+    return sumf;
+}
+
+// 4-row tiled Q4_K x Q8_K dot: shares Q8_K activation loads across 4 consecutive rows
+// and performs only 1 hsum_epi32 per row per super-block.
+void dot_q4k_q8k_4rows_avx2(
+    const u8* r0,
+    const u8* r1,
+    const u8* r2,
+    const u8* r3,
+    const LocalBlockQ8K* y,
+    u64 n,
+    f32& out0,
+    f32& out1,
+    f32& out2,
+    f32& out3) noexcept {
+    const auto* x0 = reinterpret_cast<const cpu::BlockQ4_K*>(r0);
+    const auto* x1 = reinterpret_cast<const cpu::BlockQ4_K*>(r1);
+    const auto* x2 = reinterpret_cast<const cpu::BlockQ4_K*>(r2);
+    const auto* x3 = reinterpret_cast<const cpu::BlockQ4_K*>(r3);
+    const u64 nb = n / cpu::kQK_K;
+    const __m256i low_mask = _mm256_set1_epi8(0x0F);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+
+    f32 sf0 = 0.0f, sf1 = 0.0f, sf2 = 0.0f, sf3 = 0.0f;
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(&x0[b + 1]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x1[b + 1]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x2[b + 1]), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&x3[b + 1]), _MM_HINT_T0);
+        }
+
+        const f32 yd = y[b].d;
+        __m256i acc0 = _mm256_setzero_si256();
+        __m256i acc1 = _mm256_setzero_si256();
+        __m256i acc2 = _mm256_setzero_si256();
+        __m256i acc3 = _mm256_setzero_si256();
+        i32 sm0 = 0, sm1 = 0, sm2 = 0, sm3 = 0;
+
+        for (u32 g = 0; g < 4; ++g) {
+            const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[b].qs.data() + g * 64u));
+            const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[b].qs.data() + g * 64u + 32u));
+            const i32 bsum_lo = static_cast<i32>(y[b].bsums[g * 4u + 0u]) + static_cast<i32>(y[b].bsums[g * 4u + 1u]);
+            const i32 bsum_hi = static_cast<i32>(y[b].bsums[g * 4u + 2u]) + static_cast<i32>(y[b].bsums[g * 4u + 3u]);
+
+            auto step_row = [&](const cpu::BlockQ4_K& blk, __m256i& acc, i32& sm) {
+                u32 sc0 = 0, sc1 = 0, m0 = 0, m1 = 0;
+                unpack_q4k_scales(blk.scales, sc0, sc1, m0, m1, g);
+                const __m256i q4_p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk.qs + g * 32u));
+                const __m256i q4_lo = _mm256_and_si256(q4_p, low_mask);
+                const __m256i q4_hi = _mm256_and_si256(_mm256_srli_epi16(q4_p, 4), low_mask);
+                const __m256i s32_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo, q8_lo), ones16);
+                const __m256i s32_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi, q8_hi), ones16);
+                acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(s32_lo, _mm256_set1_epi32(static_cast<i32>(sc0))));
+                acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(s32_hi, _mm256_set1_epi32(static_cast<i32>(sc1))));
+                sm += static_cast<i32>(m0) * bsum_lo + static_cast<i32>(m1) * bsum_hi;
+            };
+
+            step_row(x0[b], acc0, sm0);
+            step_row(x1[b], acc1, sm1);
+            step_row(x2[b], acc2, sm2);
+            step_row(x3[b], acc3, sm3);
+        }
+
+        sf0 += (cpu::fp16_to_fp32(x0[b].d) * yd) * static_cast<f32>(hsum_epi32(acc0)) - (cpu::fp16_to_fp32(x0[b].dmin) * yd) * static_cast<f32>(sm0);
+        sf1 += (cpu::fp16_to_fp32(x1[b].d) * yd) * static_cast<f32>(hsum_epi32(acc1)) - (cpu::fp16_to_fp32(x1[b].dmin) * yd) * static_cast<f32>(sm1);
+        sf2 += (cpu::fp16_to_fp32(x2[b].d) * yd) * static_cast<f32>(hsum_epi32(acc2)) - (cpu::fp16_to_fp32(x2[b].dmin) * yd) * static_cast<f32>(sm2);
+        sf3 += (cpu::fp16_to_fp32(x3[b].d) * yd) * static_cast<f32>(hsum_epi32(acc3)) - (cpu::fp16_to_fp32(x3[b].dmin) * yd) * static_cast<f32>(sm3);
+    }
+
+    out0 = sf0;
+    out1 = sf1;
+    out2 = sf2;
+    out3 = sf3;
+}
+
+// Reads a single Q4_K weight row ONCE and dots it against up to 4 Q8_K activation vectors.
+void dot_q4k_q8k_m_tokens_avx2(
+    const u8* vx,
+    const LocalBlockQ8K* const* y_ptrs,
+    u32 m_count,
+    u64 n,
+    f32* out_vals) noexcept {
+    const auto* x = reinterpret_cast<const cpu::BlockQ4_K*>(vx);
+    const u64 nb = n / cpu::kQK_K;
+    const __m256i low_mask = _mm256_set1_epi8(0x0F);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+
+    f32 sf[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(&x[b + 1]), _MM_HINT_T0);
+        }
+        const f32 xd = cpu::fp16_to_fp32(x[b].d);
+        const f32 xdmin = cpu::fp16_to_fp32(x[b].dmin);
+
+        __m256i acc[4] = {
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256()
+        };
+        i32 sm[4] = {0, 0, 0, 0};
+
+        for (u32 g = 0; g < 4; ++g) {
+            u32 sc0 = 0, sc1 = 0, m0 = 0, m1 = 0;
+            unpack_q4k_scales(x[b].scales, sc0, sc1, m0, m1, g);
+
+            const __m256i q4_p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs + g * 32u));
+            const __m256i q4_lo = _mm256_and_si256(q4_p, low_mask);
+            const __m256i q4_hi = _mm256_and_si256(_mm256_srli_epi16(q4_p, 4), low_mask);
+            const __m256i vsc0 = _mm256_set1_epi32(static_cast<i32>(sc0));
+            const __m256i vsc1 = _mm256_set1_epi32(static_cast<i32>(sc1));
+
+            for (u32 m = 0; m < m_count; ++m) {
+                const LocalBlockQ8K& ym = y_ptrs[m][b];
+                const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u));
+                const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u + 32u));
+                const __m256i s32_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo, q8_lo), ones16);
+                const __m256i s32_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi, q8_hi), ones16);
+                acc[m] = _mm256_add_epi32(acc[m], _mm256_mullo_epi32(s32_lo, vsc0));
+                acc[m] = _mm256_add_epi32(acc[m], _mm256_mullo_epi32(s32_hi, vsc1));
+
+                const i32 bsum_lo = static_cast<i32>(ym.bsums[g * 4u + 0u]) + static_cast<i32>(ym.bsums[g * 4u + 1u]);
+                const i32 bsum_hi = static_cast<i32>(ym.bsums[g * 4u + 2u]) + static_cast<i32>(ym.bsums[g * 4u + 3u]);
+                sm[m] += static_cast<i32>(m0) * bsum_lo + static_cast<i32>(m1) * bsum_hi;
+            }
+        }
+
+        for (u32 m = 0; m < m_count; ++m) {
+            const f32 yd = y_ptrs[m][b].d;
+            sf[m] += (xd * yd) * static_cast<f32>(hsum_epi32(acc[m])) - (xdmin * yd) * static_cast<f32>(sm[m]);
+        }
+    }
+
+    for (u32 m = 0; m < m_count; ++m) {
+        out_vals[m] = sf[m];
+    }
+}
+
+u64 resolve_expert_stride(u64 explicit_stride, u32 ggml_type_id, u64 rows, u64 cols) noexcept {
     if (explicit_stride != 0) {
         return explicit_stride;
     }
-    const u64 row_bytes = cpu::ggml_row_bytes(ggml_type_id, cols);
+    const u64 row_bytes = moe_ggml_row_bytes(ggml_type_id, cols);
     return row_bytes * rows;
+}
+
+bool is_supported_moe_type(u32 ggml_type_id) noexcept {
+    switch (ggml_type_id) {
+        case cpu::kGGMLTypeF32:
+        case cpu::kGGMLTypeF16:
+        case cpu::kGGMLTypeBF16:
+        case kTypeQ4_0:
+        case cpu::kGGMLTypeQ8_0:
+        case cpu::kGGMLTypeQ4_K:
+        case cpu::kGGMLTypeQ6_K:
+        case cpu::kGGMLTypeIQ4_NL:
+            return true;
+        default:
+            return false;
+    }
 }
 
 }  // namespace
@@ -81,7 +574,7 @@ Status run_moe_layer(
     const MoeLayerWeights& weights,
     const f32* input,
     f32* output,
-    MoeWorkspace* workspace) {
+    MoeWorkspace& ws) {
     if (input == nullptr || output == nullptr) {
         return Status::error(StatusCode::InvalidArgument, "run_moe_layer: null input/output");
     }
@@ -95,16 +588,22 @@ Status run_moe_layer(
         weights.num_experts == 0 || weights.top_k == 0 || weights.top_k > weights.num_experts) {
         return Status::error(StatusCode::InvalidArgument, "run_moe_layer: invalid layer dimensions");
     }
+    if (!is_supported_moe_type(weights.gate_exps_type) ||
+        !is_supported_moe_type(weights.up_exps_type) ||
+        !is_supported_moe_type(weights.down_exps_type)) {
+        return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: unsupported expert tensor type");
+    }
 
-    MoeWorkspace local_ws;
-    MoeWorkspace& ws = (workspace != nullptr) ? *workspace : local_ws;
     ws.ensure(
         weights.num_experts,
         weights.top_k,
         weights.hidden_size,
         weights.moe_intermediate_size,
         weights.shared_intermediate_size);
+    ++ws.total_dispatches;
 
+    // 1. Router GEMV + zero-alloc top-k softmax selection
+    const auto t_r0 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     Status st = cpu::gemv_quant_avx2(
         pool,
         weights.router_ggml_type,
@@ -117,146 +616,633 @@ Status run_moe_layer(
         return st;
     }
 
-    st = select_top_k_experts(
-        ws.router_logits.data(),
-        weights.num_experts,
-        weights.top_k,
-        weights.norm_topk_prob,
-        ws.selected_indices.data(),
-        ws.selected_weights.data());
-    if (!st.is_ok()) {
-        return st;
-    }
+    {
+        f32 max_logit = ws.router_logits[0];
+        for (u32 i = 1; i < weights.num_experts; ++i) {
+            if (ws.router_logits[i] > max_logit) {
+                max_logit = ws.router_logits[i];
+            }
+        }
+        f32 sum_exp = 0.0f;
+        for (u32 i = 0; i < weights.num_experts; ++i) {
+            const f32 e = std::exp(ws.router_logits[i] - max_logit);
+            ws.router_logits[i] = e;
+            sum_exp += e;
+        }
+        const f32 inv_sum_exp = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
+        for (u32 i = 0; i < weights.num_experts; ++i) {
+            ws.router_logits[i] *= inv_sum_exp;
+        }
 
-    const u64 gate_stride = resolve_expert_stride(
-        weights.gate_expert_stride_bytes,
-        weights.gate_exps_type,
-        weights.moe_intermediate_size,
-        weights.hidden_size);
-    const u64 up_stride = resolve_expert_stride(
-        weights.up_expert_stride_bytes,
-        weights.up_exps_type,
-        weights.moe_intermediate_size,
-        weights.hidden_size);
-    const u64 down_stride = resolve_expert_stride(
-        weights.down_expert_stride_bytes,
-        weights.down_exps_type,
-        weights.hidden_size,
-        weights.moe_intermediate_size);
+        for (u32 k = 0; k < weights.top_k; ++k) {
+            ws.selected_weights[k] = -1.0f;
+            ws.selected_indices[k] = 0;
+        }
+        for (u32 i = 0; i < weights.num_experts; ++i) {
+            const f32 p = ws.router_logits[i];
+            if (p <= ws.selected_weights[weights.top_k - 1u]) {
+                continue;
+            }
+            u32 pos = weights.top_k - 1u;
+            while (pos > 0 && p > ws.selected_weights[pos - 1u]) {
+                ws.selected_weights[pos] = ws.selected_weights[pos - 1u];
+                ws.selected_indices[pos] = ws.selected_indices[pos - 1u];
+                --pos;
+            }
+            ws.selected_weights[pos] = p;
+            ws.selected_indices[pos] = i;
+        }
 
-    if (gate_stride == 0 || up_stride == 0 || down_stride == 0) {
-        return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: unsupported expert tensor type");
-    }
-
-    std::memset(output, 0, sizeof(f32) * weights.hidden_size);
-
-    for (u32 k = 0; k < weights.top_k; ++k) {
-        const u32 expert_idx = ws.selected_indices[k];
-        const f32 expert_weight = ws.selected_weights[k];
-
-        const u8* w_gate = weights.gate_exps_data + static_cast<u64>(expert_idx) * gate_stride;
-        const u8* w_up   = weights.up_exps_data + static_cast<u64>(expert_idx) * up_stride;
-        const u8* w_down = weights.down_exps_data + static_cast<u64>(expert_idx) * down_stride;
-
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.gate_exps_type,
-            w_gate,
-            input,
-            ws.gate_buf.data(),
-            weights.moe_intermediate_size,
-            weights.hidden_size);
-        if (!st.is_ok()) return st;
-
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.up_exps_type,
-            w_up,
-            input,
-            ws.up_buf.data(),
-            weights.moe_intermediate_size,
-            weights.hidden_size);
-        if (!st.is_ok()) return st;
-
-        cpu::swiglu_f32(
-            ws.gate_buf.data(),
-            ws.up_buf.data(),
-            ws.act_buf.data(),
-            weights.moe_intermediate_size);
-
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.down_exps_type,
-            w_down,
-            ws.act_buf.data(),
-            ws.expert_out.data(),
-            weights.hidden_size,
-            weights.moe_intermediate_size);
-        if (!st.is_ok()) return st;
-
-        for (u32 i = 0; i < weights.hidden_size; ++i) {
-            output[i] += expert_weight * ws.expert_out[i];
+        if (weights.norm_topk_prob) {
+            f32 wsum = 0.0f;
+            for (u32 k = 0; k < weights.top_k; ++k) {
+                wsum += ws.selected_weights[k];
+            }
+            if (wsum > 0.0f) {
+                const f32 inv_wsum = 1.0f / wsum;
+                for (u32 k = 0; k < weights.top_k; ++k) {
+                    ws.selected_weights[k] *= inv_wsum;
+                }
+            }
         }
     }
 
+    if (ws.profile_timing) {
+        ws.router_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_r0).count();
+    }
+
+    const u64 gate_row_bytes = moe_ggml_row_bytes(weights.gate_exps_type, weights.hidden_size);
+    const u64 up_row_bytes = moe_ggml_row_bytes(weights.up_exps_type, weights.hidden_size);
+    const u64 down_row_bytes = moe_ggml_row_bytes(weights.down_exps_type, weights.moe_intermediate_size);
+
+    const u64 gate_stride = resolve_expert_stride(
+        weights.gate_expert_stride_bytes, weights.gate_exps_type, weights.moe_intermediate_size, weights.hidden_size);
+    const u64 up_stride = resolve_expert_stride(
+        weights.up_expert_stride_bytes, weights.up_exps_type, weights.moe_intermediate_size, weights.hidden_size);
+    const u64 down_stride = resolve_expert_stride(
+        weights.down_expert_stride_bytes, weights.down_exps_type, weights.hidden_size, weights.moe_intermediate_size);
+
+    if (gate_row_bytes == 0 || up_row_bytes == 0 || down_row_bytes == 0 ||
+        gate_stride == 0 || up_stride == 0 || down_stride == 0) {
+        return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: invalid row/expert stride");
+    }
+
+    const bool use_q4k_in =
+        ((weights.gate_exps_type == cpu::kGGMLTypeQ4_K || weights.up_exps_type == cpu::kGGMLTypeQ4_K) &&
+         (weights.hidden_size % cpu::kQK_K == 0));
+    const bool use_q4k_down =
+        (weights.down_exps_type == cpu::kGGMLTypeQ4_K &&
+         (weights.moe_intermediate_size % cpu::kQK_K == 0));
+
+    const auto t_b10 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (use_q4k_in) {
+        quantize_row_q8k(input, ws.q8k_input_blocks.data(), weights.hidden_size);
+        ++ws.q4k_fast_dispatches;
+    }
+
+    // 2. Barrier 1: Fused Routed Gate + Up + SwiGLU (4-row tiled for Q4_K)
+    const u64 moe_inter = weights.moe_intermediate_size;
+    const u64 hidden = weights.hidden_size;
+
+    if (use_q4k_in &&
+        weights.gate_exps_type == cpu::kGGMLTypeQ4_K &&
+        weights.up_exps_type == cpu::kGGMLTypeQ4_K &&
+        (moe_inter % 4u == 0)) {
+        const u64 inter_groups = moe_inter / 4u;
+        const LocalBlockQ8K* q8_in = ws.q8k_input_blocks.data();
+        pool.parallel_for_range(0, static_cast<u64>(weights.top_k) * inter_groups, [&](u64 g_begin, u64 g_end) {
+            u64 cur = g_begin;
+            while (cur < g_end) {
+                const u64 k = cur / inter_groups;
+                const u64 k_end = (std::min)(g_end, (k + 1u) * inter_groups);
+                const u32 expert_idx = ws.selected_indices[k];
+                const u8* exp_gate_base = weights.gate_exps_data + static_cast<u64>(expert_idx) * gate_stride;
+                const u8* exp_up_base   = weights.up_exps_data + static_cast<u64>(expert_idx) * up_stride;
+
+                // Stream contiguous gate rows first, then contiguous up rows to avoid 150MB ping-ponging.
+                for (u64 gidx = cur; gidx < k_end; ++gidx) {
+                    const u64 r = (gidx % inter_groups) * 4u;
+                    const u8* g_base = exp_gate_base + r * gate_row_bytes;
+                    f32 gv0 = 0.0f, gv1 = 0.0f, gv2 = 0.0f, gv3 = 0.0f;
+                    dot_q4k_q8k_4rows_avx2(g_base, g_base + gate_row_bytes, g_base + 2u * gate_row_bytes, g_base + 3u * gate_row_bytes, q8_in, hidden, gv0, gv1, gv2, gv3);
+                    f32* dst = ws.routed_act_buf.data() + k * moe_inter + r;
+                    dst[0] = silu_scalar(gv0);
+                    dst[1] = silu_scalar(gv1);
+                    dst[2] = silu_scalar(gv2);
+                    dst[3] = silu_scalar(gv3);
+                }
+                for (u64 gidx = cur; gidx < k_end; ++gidx) {
+                    const u64 r = (gidx % inter_groups) * 4u;
+                    const u8* u_base = exp_up_base + r * up_row_bytes;
+                    f32 uv0 = 0.0f, uv1 = 0.0f, uv2 = 0.0f, uv3 = 0.0f;
+                    dot_q4k_q8k_4rows_avx2(u_base, u_base + up_row_bytes, u_base + 2u * up_row_bytes, u_base + 3u * up_row_bytes, q8_in, hidden, uv0, uv1, uv2, uv3);
+                    f32* dst = ws.routed_act_buf.data() + k * moe_inter + r;
+                    dst[0] *= uv0;
+                    dst[1] *= uv1;
+                    dst[2] *= uv2;
+                    dst[3] *= uv3;
+                }
+                cur = k_end;
+            }
+        });
+    } else {
+        const u64 total_inter = static_cast<u64>(weights.top_k) * moe_inter;
+        pool.parallel_for(0, total_inter, [&](u64 idx) {
+            const u64 k = idx / moe_inter;
+            const u64 r = idx % moe_inter;
+            const u32 expert_idx = ws.selected_indices[k];
+
+            const u8* gate_row = weights.gate_exps_data + static_cast<u64>(expert_idx) * gate_stride + r * gate_row_bytes;
+            const u8* up_row   = weights.up_exps_data + static_cast<u64>(expert_idx) * up_stride + r * up_row_bytes;
+
+            const f32 g = (use_q4k_in && weights.gate_exps_type == cpu::kGGMLTypeQ4_K)
+                ? dot_q4k_q8k_avx2(gate_row, ws.q8k_input_blocks.data(), hidden)
+                : dot_quant_row_avx2(weights.gate_exps_type, gate_row, input, hidden);
+
+            const f32 u = (use_q4k_in && weights.up_exps_type == cpu::kGGMLTypeQ4_K)
+                ? dot_q4k_q8k_avx2(up_row, ws.q8k_input_blocks.data(), hidden)
+                : dot_quant_row_avx2(weights.up_exps_type, up_row, input, hidden);
+
+            ws.routed_act_buf[idx] = silu_scalar(g) * u;
+        });
+    }
+
+    if (ws.profile_timing) {
+        ws.routed_b1_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_b10).count();
+    }
+
+    const auto t_b20 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const u64 act_blocks_per_exp = moe_inter / cpu::kQK_K;
+    if (use_q4k_down) {
+        for (u32 k = 0; k < weights.top_k; ++k) {
+            quantize_row_q8k(
+                ws.routed_act_buf.data() + static_cast<u64>(k) * moe_inter,
+                ws.q8k_act_blocks.data() + static_cast<u64>(k) * act_blocks_per_exp,
+                moe_inter);
+        }
+    }
+
+    // 3. Barrier 2: Fused Routed Down + Weighted Aggregation (loop-interchanged per-expert sequential streaming)
+    if (use_q4k_down && (hidden % 4u == 0)) {
+        const u64 hidden_groups = hidden / 4u;
+        pool.parallel_for_range(0, hidden_groups, [&](u64 hg_begin, u64 hg_end) {
+            for (u32 k = 0; k < weights.top_k; ++k) {
+                const u32 expert_idx = ws.selected_indices[k];
+                const u8* exp_down_base = weights.down_exps_data + static_cast<u64>(expert_idx) * down_stride;
+                const LocalBlockQ8K* q8_act = ws.q8k_act_blocks.data() + static_cast<u64>(k) * act_blocks_per_exp;
+                const f32 wk = ws.selected_weights[k];
+
+                for (u64 hg = hg_begin; hg < hg_end; ++hg) {
+                    const u64 r = hg * 4u;
+                    if (hg + 1u < hg_end) {
+                        const u8* ahead_base = exp_down_base + (r + 4u) * down_row_bytes;
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead_base + 0u * down_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead_base + 1u * down_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead_base + 2u * down_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead_base + 3u * down_row_bytes), _MM_HINT_T0);
+                    }
+                    const u8* d_base = exp_down_base + r * down_row_bytes;
+                    f32 d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+                    dot_q4k_q8k_4rows_avx2(d_base, d_base + down_row_bytes, d_base + 2u * down_row_bytes, d_base + 3u * down_row_bytes, q8_act, moe_inter, d0, d1, d2, d3);
+                    if (k == 0u) {
+                        output[r + 0u] = wk * d0;
+                        output[r + 1u] = wk * d1;
+                        output[r + 2u] = wk * d2;
+                        output[r + 3u] = wk * d3;
+                    } else {
+                        output[r + 0u] += wk * d0;
+                        output[r + 1u] += wk * d1;
+                        output[r + 2u] += wk * d2;
+                        output[r + 3u] += wk * d3;
+                    }
+                }
+            }
+        });
+    } else {
+        pool.parallel_for(0, hidden, [&](u64 r) {
+            f32 acc = 0.0f;
+            for (u32 k = 0; k < weights.top_k; ++k) {
+                const u32 expert_idx = ws.selected_indices[k];
+                const u8* down_row = weights.down_exps_data + static_cast<u64>(expert_idx) * down_stride + r * down_row_bytes;
+                const f32 d_val = use_q4k_down
+                    ? dot_q4k_q8k_avx2(down_row, ws.q8k_act_blocks.data() + static_cast<u64>(k) * act_blocks_per_exp, moe_inter)
+                    : dot_quant_row_avx2(weights.down_exps_type, down_row, ws.routed_act_buf.data() + static_cast<u64>(k) * moe_inter, moe_inter);
+                acc += ws.selected_weights[k] * d_val;
+            }
+            output[r] = acc;
+        });
+    }
+
+    if (ws.profile_timing) {
+        ws.routed_b2_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_b20).count();
+    }
+
+    // 4. Optional Shared Expert (4-row tiled Q8_0 fast path with prefetch)
+    const auto t_sh0 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (weights.shared_gate_data != nullptr &&
         weights.shared_up_data != nullptr &&
         weights.shared_down_data != nullptr &&
         weights.shared_intermediate_size > 0) {
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.shared_gate_type,
-            weights.shared_gate_data,
-            input,
-            ws.shared_gate_buf.data(),
-            weights.shared_intermediate_size,
-            weights.hidden_size);
-        if (!st.is_ok()) return st;
+        if (!is_supported_moe_type(weights.shared_gate_type) ||
+            !is_supported_moe_type(weights.shared_up_type) ||
+            !is_supported_moe_type(weights.shared_down_type)) {
+            return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: unsupported shared expert tensor type");
+        }
 
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.shared_up_type,
-            weights.shared_up_data,
-            input,
-            ws.shared_up_buf.data(),
-            weights.shared_intermediate_size,
-            weights.hidden_size);
-        if (!st.is_ok()) return st;
+        const u64 sh_inter = weights.shared_intermediate_size;
+        const u64 sh_gate_row_bytes = moe_ggml_row_bytes(weights.shared_gate_type, hidden);
+        const u64 sh_up_row_bytes   = moe_ggml_row_bytes(weights.shared_up_type, hidden);
+        const u64 sh_down_row_bytes = moe_ggml_row_bytes(weights.shared_down_type, sh_inter);
 
-        cpu::swiglu_f32(
-            ws.shared_gate_buf.data(),
-            ws.shared_up_buf.data(),
-            ws.shared_act_buf.data(),
-            weights.shared_intermediate_size);
-
-        st = cpu::gemv_quant_avx2(
-            pool,
-            weights.shared_down_type,
-            weights.shared_down_data,
-            ws.shared_act_buf.data(),
-            ws.expert_out.data(),
-            weights.hidden_size,
-            weights.shared_intermediate_size);
-        if (!st.is_ok()) return st;
+        if (weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
+            weights.shared_up_type == cpu::kGGMLTypeQ8_0 &&
+            (hidden % cpu::kQK8_0 == 0) &&
+            (sh_inter % 4u == 0)) {
+            pool.parallel_for(0, sh_inter / 4u, [&](u64 g) {
+                const u64 r = g * 4u;
+                const u8* gb = weights.shared_gate_data + r * sh_gate_row_bytes;
+                const u8* ub = weights.shared_up_data + r * sh_up_row_bytes;
+                f32 g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f;
+                f32 u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
+                dot_q8_0_f32_4rows_local(gb, gb + sh_gate_row_bytes, gb + 2u * sh_gate_row_bytes, gb + 3u * sh_gate_row_bytes, input, hidden, g0, g1, g2, g3);
+                dot_q8_0_f32_4rows_local(ub, ub + sh_up_row_bytes, ub + 2u * sh_up_row_bytes, ub + 3u * sh_up_row_bytes, input, hidden, u0, u1, u2, u3);
+                ws.shared_act_buf[r + 0u] = silu_scalar(g0) * u0;
+                ws.shared_act_buf[r + 1u] = silu_scalar(g1) * u1;
+                ws.shared_act_buf[r + 2u] = silu_scalar(g2) * u2;
+                ws.shared_act_buf[r + 3u] = silu_scalar(g3) * u3;
+            });
+        } else {
+            pool.parallel_for(0, sh_inter, [&](u64 r) {
+                const f32 g = dot_quant_row_avx2(weights.shared_gate_type, weights.shared_gate_data + r * sh_gate_row_bytes, input, hidden);
+                const f32 u = dot_quant_row_avx2(weights.shared_up_type, weights.shared_up_data + r * sh_up_row_bytes, input, hidden);
+                ws.shared_act_buf[r] = silu_scalar(g) * u;
+            });
+        }
 
         f32 shared_scale = 1.0f;
         if (weights.shared_out_gate_data != nullptr) {
-            f32 gate_logit = 0.0f;
-            st = cpu::gemv_quant_avx2(
-                pool,
-                weights.shared_out_gate_type,
-                weights.shared_out_gate_data,
-                input,
-                &gate_logit,
-                1,
-                weights.hidden_size);
-            if (!st.is_ok()) return st;
+            if (!is_supported_moe_type(weights.shared_out_gate_type)) {
+                return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: unsupported shared gate type");
+            }
+            const f32 gate_logit = dot_quant_row_avx2(
+                weights.shared_out_gate_type, weights.shared_out_gate_data, input, hidden);
             shared_scale = 1.0f / (1.0f + std::exp(-gate_logit));
         }
 
-        for (u32 i = 0; i < weights.hidden_size; ++i) {
-            output[i] += shared_scale * ws.expert_out[i];
+        if (weights.shared_down_type == cpu::kGGMLTypeQ8_0 &&
+            (sh_inter % cpu::kQK8_0 == 0) &&
+            (hidden % 4u == 0)) {
+            pool.parallel_for(0, hidden / 4u, [&](u64 g) {
+                const u64 r = g * 4u;
+                const u8* db = weights.shared_down_data + r * sh_down_row_bytes;
+                f32 d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+                dot_q8_0_f32_4rows_local(db, db + sh_down_row_bytes, db + 2u * sh_down_row_bytes, db + 3u * sh_down_row_bytes, ws.shared_act_buf.data(), sh_inter, d0, d1, d2, d3);
+                output[r + 0u] += shared_scale * d0;
+                output[r + 1u] += shared_scale * d1;
+                output[r + 2u] += shared_scale * d2;
+                output[r + 3u] += shared_scale * d3;
+            });
+        } else {
+            pool.parallel_for(0, hidden, [&](u64 r) {
+                const f32 d_val = dot_quant_row_avx2(
+                    weights.shared_down_type,
+                    weights.shared_down_data + r * sh_down_row_bytes,
+                    ws.shared_act_buf.data(),
+                    sh_inter);
+                output[r] += shared_scale * d_val;
+            });
         }
+    }
+    if (ws.profile_timing) {
+        ws.shared_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_sh0).count();
+    }
+
+    return Status::ok();
+}
+
+Status run_moe_layer(
+    cpu::ThreadPool& pool,
+    const MoeLayerWeights& weights,
+    const f32* input,
+    f32* output,
+    MoeWorkspace* workspace) {
+    if (workspace != nullptr) {
+        return run_moe_layer(pool, weights, input, output, *workspace);
+    }
+    thread_local MoeWorkspace tl_ws;
+    return run_moe_layer(pool, weights, input, output, tl_ws);
+}
+
+Status run_moe_layer_batch(
+    cpu::ThreadPool& pool,
+    const MoeLayerWeights& weights,
+    const f32* input_batch,
+    f32* output_batch,
+    u32 batch_m,
+    MoeWorkspace& ws) {
+    if (batch_m == 0) {
+        return Status::ok();
+    }
+    if (batch_m == 1) {
+        return run_moe_layer(pool, weights, input_batch, output_batch, ws);
+    }
+    if (input_batch == nullptr || output_batch == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, "run_moe_layer_batch: null input/output");
+    }
+    if (weights.router_weight == nullptr ||
+        weights.gate_exps_data == nullptr ||
+        weights.up_exps_data == nullptr ||
+        weights.down_exps_data == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, "run_moe_layer_batch: missing required weight pointers");
+    }
+    if (weights.hidden_size == 0 || weights.moe_intermediate_size == 0 ||
+        weights.num_experts == 0 || weights.top_k == 0 || weights.top_k > weights.num_experts) {
+        return Status::error(StatusCode::InvalidArgument, "run_moe_layer_batch: invalid layer dimensions");
+    }
+    if (!is_supported_moe_type(weights.gate_exps_type) ||
+        !is_supported_moe_type(weights.up_exps_type) ||
+        !is_supported_moe_type(weights.down_exps_type)) {
+        return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported expert tensor type");
+    }
+
+    const u64 hidden = weights.hidden_size;
+    const u64 moe_inter = weights.moe_intermediate_size;
+    const u64 num_experts = weights.num_experts;
+    const u32 top_k = weights.top_k;
+    const u64 sh_inter = weights.shared_intermediate_size;
+
+    ws.ensure_batch(batch_m, weights.num_experts, top_k, weights.hidden_size, weights.moe_intermediate_size, weights.shared_intermediate_size);
+    ws.total_dispatches += batch_m;
+
+    // 1. Batched Router GEMM (reads router weights ONCE for all batch_m tokens)
+    const auto t_r0 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    Status st = cpu::gemm_quant_avx2(
+        pool,
+        weights.router_ggml_type,
+        weights.router_weight,
+        input_batch,
+        ws.batch_router_logits.data(),
+        batch_m,
+        num_experts,
+        hidden);
+    if (!st.is_ok()) {
+        return st;
+    }
+
+    ws.batch_assignments.clear();
+    for (u32 m = 0; m < batch_m; ++m) {
+        f32* logits = ws.batch_router_logits.data() + static_cast<u64>(m) * num_experts;
+        u32* sel_idx = ws.batch_selected_indices.data() + static_cast<u64>(m) * top_k;
+        f32* sel_w = ws.batch_selected_weights.data() + static_cast<u64>(m) * top_k;
+
+        f32 max_logit = logits[0];
+        for (u64 i = 1; i < num_experts; ++i) {
+            if (logits[i] > max_logit) {
+                max_logit = logits[i];
+            }
+        }
+        f32 sum_exp = 0.0f;
+        for (u64 i = 0; i < num_experts; ++i) {
+            const f32 e = std::exp(logits[i] - max_logit);
+            logits[i] = e;
+            sum_exp += e;
+        }
+        const f32 inv_sum_exp = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
+        for (u64 i = 0; i < num_experts; ++i) {
+            logits[i] *= inv_sum_exp;
+        }
+
+        for (u32 k = 0; k < top_k; ++k) {
+            sel_w[k] = -1.0f;
+            sel_idx[k] = 0;
+        }
+        for (u32 i = 0; i < weights.num_experts; ++i) {
+            const f32 p = logits[i];
+            if (p <= sel_w[top_k - 1u]) {
+                continue;
+            }
+            u32 pos = top_k - 1u;
+            while (pos > 0 && p > sel_w[pos - 1u]) {
+                sel_w[pos] = sel_w[pos - 1u];
+                sel_idx[pos] = sel_idx[pos - 1u];
+                --pos;
+            }
+            sel_w[pos] = p;
+            sel_idx[pos] = i;
+        }
+
+        if (weights.norm_topk_prob) {
+            f32 wsum = 0.0f;
+            for (u32 k = 0; k < top_k; ++k) {
+                wsum += sel_w[k];
+            }
+            if (wsum > 0.0f) {
+                const f32 inv_wsum = 1.0f / wsum;
+                for (u32 k = 0; k < top_k; ++k) {
+                    sel_w[k] *= inv_wsum;
+                }
+            }
+        }
+
+        for (u32 k = 0; k < top_k; ++k) {
+            ws.batch_assignments.push_back({sel_idx[k], m, sel_w[k]});
+        }
+    }
+
+    // Group assignments by unique expert_idx so each active expert is streamed ONCE per batch.
+    std::sort(
+        ws.batch_assignments.begin(),
+        ws.batch_assignments.end(),
+        [](const MoeWorkspace::ExpertTokenAssignment& a, const MoeWorkspace::ExpertTokenAssignment& b) {
+            if (a.expert_idx != b.expert_idx) {
+                return a.expert_idx < b.expert_idx;
+            }
+            return a.token_idx < b.token_idx;
+        });
+
+    ws.batch_unique_experts.clear();
+    const u32 total_assign = static_cast<u32>(ws.batch_assignments.size());
+    for (u32 i = 0; i < total_assign;) {
+        const u32 exp_id = ws.batch_assignments[i].expert_idx;
+        u32 j = i + 1u;
+        while (j < total_assign && ws.batch_assignments[j].expert_idx == exp_id) {
+            ++j;
+        }
+        ws.batch_unique_experts.push_back({exp_id, i, j - i});
+        i = j;
+    }
+
+    if (ws.profile_timing) {
+        ws.router_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_r0).count();
+    }
+
+    // Zero output_batch before routed expert accumulation.
+    std::memset(output_batch, 0, static_cast<u64>(batch_m) * hidden * sizeof(f32));
+
+    const u64 gate_row_bytes = moe_ggml_row_bytes(weights.gate_exps_type, hidden);
+    const u64 up_row_bytes = moe_ggml_row_bytes(weights.up_exps_type, hidden);
+    const u64 down_row_bytes = moe_ggml_row_bytes(weights.down_exps_type, moe_inter);
+    const u64 gate_stride = resolve_expert_stride(weights.gate_expert_stride_bytes, weights.gate_exps_type, moe_inter, hidden);
+    const u64 up_stride = resolve_expert_stride(weights.up_expert_stride_bytes, weights.up_exps_type, moe_inter, hidden);
+    const u64 down_stride = resolve_expert_stride(weights.down_expert_stride_bytes, weights.down_exps_type, hidden, moe_inter);
+
+    const bool use_q4k_in =
+        (weights.gate_exps_type == cpu::kGGMLTypeQ4_K &&
+         weights.up_exps_type == cpu::kGGMLTypeQ4_K &&
+         (hidden % cpu::kQK_K == 0));
+    const bool use_q4k_down =
+        (weights.down_exps_type == cpu::kGGMLTypeQ4_K &&
+         (moe_inter % cpu::kQK_K == 0));
+
+    const u64 in_blocks = hidden / cpu::kQK_K;
+    const u64 act_blocks = moe_inter / cpu::kQK_K;
+
+    if (use_q4k_in) {
+        for (u32 m = 0; m < batch_m; ++m) {
+            quantize_row_q8k(
+                input_batch + static_cast<u64>(m) * hidden,
+                ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks,
+                hidden);
+        }
+        ws.q4k_fast_dispatches += batch_m;
+    }
+
+    // 2. Deduplicated Batched Routed Experts (each unique expert read ONCE across all tokens selecting it)
+    const auto t_b10 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    for (const auto& grp : ws.batch_unique_experts) {
+        const u32 exp_id = grp.expert_idx;
+        const u32 off = grp.offset;
+        const u32 cnt = grp.count;
+
+        const u8* exp_gate_base = weights.gate_exps_data + static_cast<u64>(exp_id) * gate_stride;
+        const u8* exp_up_base = weights.up_exps_data + static_cast<u64>(exp_id) * up_stride;
+        const u8* exp_down_base = weights.down_exps_data + static_cast<u64>(exp_id) * down_stride;
+
+        // 2a. Gate + Up + SwiGLU for expert exp_id across cnt tokens (tiles of up to 4 tokens)
+        pool.parallel_for(0, moe_inter, [&](u64 r) {
+            const u8* gate_row = exp_gate_base + r * gate_row_bytes;
+            const u8* up_row = exp_up_base + r * up_row_bytes;
+
+            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                const u32 tc = (std::min)(4u, cnt - t0);
+                if (use_q4k_in) {
+                    const LocalBlockQ8K* y_ptrs[4]{};
+                    for (u32 t = 0; t < tc; ++t) {
+                        const u32 m = ws.batch_assignments[off + t0 + t].token_idx;
+                        y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks;
+                    }
+                    f32 gv[4]{}, uv[4]{};
+                    dot_q4k_q8k_m_tokens_avx2(gate_row, y_ptrs, tc, hidden, gv);
+                    dot_q4k_q8k_m_tokens_avx2(up_row, y_ptrs, tc, hidden, uv);
+                    for (u32 t = 0; t < tc; ++t) {
+                        ws.batch_routed_act[static_cast<u64>(off + t0 + t) * moe_inter + r] = silu_scalar(gv[t]) * uv[t];
+                    }
+                } else {
+                    for (u32 t = 0; t < tc; ++t) {
+                        const u32 m = ws.batch_assignments[off + t0 + t].token_idx;
+                        const f32* xm = input_batch + static_cast<u64>(m) * hidden;
+                        const f32 g = dot_quant_row_avx2(weights.gate_exps_type, gate_row, xm, hidden);
+                        const f32 u = dot_quant_row_avx2(weights.up_exps_type, up_row, xm, hidden);
+                        ws.batch_routed_act[static_cast<u64>(off + t0 + t) * moe_inter + r] = silu_scalar(g) * u;
+                    }
+                }
+            }
+        });
+
+        // Quantize this expert's activations once if Q4_K down
+        if (use_q4k_down) {
+            for (u32 t = 0; t < cnt; ++t) {
+                quantize_row_q8k(
+                    ws.batch_routed_act.data() + static_cast<u64>(off + t) * moe_inter,
+                    ws.batch_q8k_acts.data() + static_cast<u64>(off + t) * act_blocks,
+                    moe_inter);
+            }
+        }
+
+        // 2b. Down + Weighted Accumulation for expert exp_id across cnt tokens (row-partitioned, zero data race)
+        pool.parallel_for(0, hidden, [&](u64 r) {
+            const u8* down_row = exp_down_base + r * down_row_bytes;
+
+            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                const u32 tc = (std::min)(4u, cnt - t0);
+                if (use_q4k_down) {
+                    const LocalBlockQ8K* y_ptrs[4]{};
+                    for (u32 t = 0; t < tc; ++t) {
+                        y_ptrs[t] = ws.batch_q8k_acts.data() + static_cast<u64>(off + t0 + t) * act_blocks;
+                    }
+                    f32 dv[4]{};
+                    dot_q4k_q8k_m_tokens_avx2(down_row, y_ptrs, tc, moe_inter, dv);
+                    for (u32 t = 0; t < tc; ++t) {
+                        const auto& asg = ws.batch_assignments[off + t0 + t];
+                        output_batch[static_cast<u64>(asg.token_idx) * hidden + r] += asg.weight * dv[t];
+                    }
+                } else {
+                    for (u32 t = 0; t < tc; ++t) {
+                        const auto& asg = ws.batch_assignments[off + t0 + t];
+                        const f32* act_ptr = ws.batch_routed_act.data() + static_cast<u64>(off + t0 + t) * moe_inter;
+                        const f32 d_val = dot_quant_row_avx2(weights.down_exps_type, down_row, act_ptr, moe_inter);
+                        output_batch[static_cast<u64>(asg.token_idx) * hidden + r] += asg.weight * d_val;
+                    }
+                }
+            }
+        });
+    }
+
+    if (ws.profile_timing) {
+        ws.routed_b1_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_b10).count();
+    }
+
+    // 3. Batched Shared Expert (reads shared expert weights ONCE for all batch_m tokens)
+    const auto t_sh0 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (weights.shared_gate_data != nullptr &&
+        weights.shared_up_data != nullptr &&
+        weights.shared_down_data != nullptr &&
+        sh_inter > 0) {
+        if (!is_supported_moe_type(weights.shared_gate_type) ||
+            !is_supported_moe_type(weights.shared_up_type) ||
+            !is_supported_moe_type(weights.shared_down_type)) {
+            return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared expert tensor type");
+        }
+
+        st = cpu::gemm_quant_avx2(pool, weights.shared_gate_type, weights.shared_gate_data, input_batch, ws.batch_shared_gate.data(), batch_m, sh_inter, hidden);
+        if (!st.is_ok()) return st;
+        st = cpu::gemm_quant_avx2(pool, weights.shared_up_type, weights.shared_up_data, input_batch, ws.batch_shared_up.data(), batch_m, sh_inter, hidden);
+        if (!st.is_ok()) return st;
+
+        const u64 sh_total = static_cast<u64>(batch_m) * sh_inter;
+        for (u64 i = 0; i < sh_total; ++i) {
+            ws.batch_shared_act[i] = silu_scalar(ws.batch_shared_gate[i]) * ws.batch_shared_up[i];
+        }
+
+        st = cpu::gemm_quant_avx2(pool, weights.shared_down_type, weights.shared_down_data, ws.batch_shared_act.data(), ws.batch_shared_out.data(), batch_m, hidden, sh_inter);
+        if (!st.is_ok()) return st;
+
+        if (weights.shared_out_gate_data != nullptr) {
+            if (!is_supported_moe_type(weights.shared_out_gate_type)) {
+                return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared gate type");
+            }
+            st = cpu::gemm_quant_avx2(pool, weights.shared_out_gate_type, weights.shared_out_gate_data, input_batch, ws.batch_shared_scale.data(), batch_m, 1, hidden);
+            if (!st.is_ok()) return st;
+            for (u32 m = 0; m < batch_m; ++m) {
+                ws.batch_shared_scale[m] = 1.0f / (1.0f + std::exp(-ws.batch_shared_scale[m]));
+            }
+        } else {
+            for (u32 m = 0; m < batch_m; ++m) {
+                ws.batch_shared_scale[m] = 1.0f;
+            }
+        }
+
+        for (u32 m = 0; m < batch_m; ++m) {
+            const f32 sc = ws.batch_shared_scale[m];
+            const f32* src = ws.batch_shared_out.data() + static_cast<u64>(m) * hidden;
+            f32* dst = output_batch + static_cast<u64>(m) * hidden;
+            for (u64 r = 0; r < hidden; ++r) {
+                dst[r] += sc * src[r];
+            }
+        }
+    }
+    if (ws.profile_timing) {
+        ws.shared_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_sh0).count();
     }
 
     return Status::ok();

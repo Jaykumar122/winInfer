@@ -9,6 +9,8 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
+#include "wininfer/moe/moe_router.hpp"
+#include "wininfer/mtp/mtp_engine.hpp"
 #include "wininfer/ple/ple_pager.hpp"
 #include "wininfer/qwen4/qwen4_config.hpp"
 #include "wininfer/recurrent/gated_deltanet.hpp"
@@ -33,9 +35,39 @@ struct EngineConfig {
     u64 hypercache_ram_bytes = 512ULL * 1024ULL * 1024ULL;
     std::filesystem::path hypercache_dir = "D:/WinInfer/cache/hypercache";
     bool enable_cuda = true;
+    u64 gpu_vram_budget_mb = 0;       // 0 = auto (use CudaBackend WDDM-safe budget)
     bool enable_hypercache = true;
+    bool enable_async_ple = true;
+    u64 ple_page_size = 16384;
+    u32 prefill_batch_size = 8;
+    std::filesystem::path mtp_model_path;
+    u32 mtp_draft_steps = 1;
     bool dump_trace = false;
     bool raw_prompt = false;
+    bool enable_profile = false;
+};
+
+struct RuntimeProfile {
+    f64 embd_ms = 0.0;
+    f64 ple_io_ms = 0.0;
+    f64 ple_compute_ms = 0.0;
+    f64 hc_mix_combine_ms = 0.0;
+    f64 deltanet_proj_ms = 0.0;
+    f64 deltanet_core_ms = 0.0;
+    f64 attn_proj_ms = 0.0;
+    f64 attn_core_ms = 0.0;
+    f64 moe_total_ms = 0.0;
+    f64 moe_router_ms = 0.0;
+    f64 moe_routed_b1_ms = 0.0;
+    f64 moe_routed_b2_ms = 0.0;
+    f64 moe_shared_ms = 0.0;
+    f64 output_hc_ms = 0.0;
+    f64 lm_head_ms = 0.0;
+    f64 sampler_ms = 0.0;
+    u64 prefill_tokens = 0;
+    u64 decode_tokens = 0;
+    f64 prefill_total_ms = 0.0;
+    f64 decode_forward_ms = 0.0;
 };
 
 struct GenerationStats {
@@ -55,12 +87,21 @@ struct GenerationStats {
     u64 gpu_ops = 0;
     u64 peak_ram_mb = 0;
     u64 peak_vram_mb = 0;
+    bool mtp_enabled = false;
+    u64 mtp_draft_steps = 0;
+    u64 mtp_total_drafts = 0;
+    u64 mtp_accepted_drafts = 0;
+    f64 mtp_draft_ms = 0.0;
+    f64 mtp_verify_ms = 0.0;
+    f64 mtp_accept_rate = 0.0;
+    f64 mtp_accept_tok_per_s = 0.0;
+    RuntimeProfile profile;
 };
 
 class Qwen4Engine {
 public:
     Qwen4Engine() = default;
-    ~Qwen4Engine() = default;
+    ~Qwen4Engine();
 
     Qwen4Engine(const Qwen4Engine&) = delete;
     Qwen4Engine& operator=(const Qwen4Engine&) = delete;
@@ -75,8 +116,21 @@ public:
         GenerationStats& out_stats,
         const std::function<void(const std::string&)>& on_token = nullptr);
 
-    // Run a single forward step for token_id at position pos, populating logits_[vocab_size]
-    Status forward_token(u32 token_id, u32 pos);
+    // Run a single forward step for token_id at position pos, optionally computing logits_[vocab_size]
+    Status forward_token(u32 token_id, u32 pos, bool compute_logits = true);
+
+    // Run a batched forward pass for batch_m tokens [start_pos .. start_pos + batch_m - 1].
+    // If out_all_logits != nullptr, populates [batch_m, vocab_size]; otherwise if
+    // compute_last_logits is true, populates logits_[vocab_size] for the last token only.
+    Status forward_tokens_batch(
+        const u32* token_ids,
+        u32 batch_m,
+        u32 start_pos,
+        bool compute_last_logits,
+        f32* out_all_logits = nullptr,
+        bool save_mtp_checkpoints = false);
+
+    bool is_mtp_loaded() const noexcept { return mtp_loaded_; }
 
     const qwen4::Qwen4Config& config() const noexcept { return qwen_cfg_; }
     const tokenizer::BpeTokenizer& tokenizer() const noexcept { return tokenizer_; }
@@ -84,11 +138,95 @@ public:
     void reset_state();
 
 private:
+    struct TensorViewRef {
+        const GgufTensorInfo* info = nullptr;
+        const u8* data = nullptr;
+        u64 byte_size = 0;
+        u32 type_id = 0;
+        cuda::VramAllocation vram{};
+    };
+
+    struct LayerTensorRefs {
+        const f32* hc_attn_norm = nullptr;
+        TensorViewRef hc_attn_down{};
+        TensorViewRef hc_attn_up{};
+        const f32* hc_ffn_norm = nullptr;
+        TensorViewRef hc_ffn_down{};
+        TensorViewRef hc_ffn_up{};
+
+        // Full attention tensors
+        TensorViewRef attn_q{};
+        TensorViewRef attn_k{};
+        TensorViewRef attn_v{};
+        TensorViewRef indexer_q{};
+        TensorViewRef indexer_k{};
+        TensorViewRef attn_output{};
+        const f32* attn_q_norm = nullptr;
+        const f32* attn_k_norm = nullptr;
+
+        // Gated DeltaNet tensors
+        TensorViewRef attn_qkv_gate{};
+        TensorViewRef ssm_beta_alpha{};
+        TensorViewRef ssm_out{};
+        const f32* ssm_conv1d = nullptr;
+        const f32* ssm_a = nullptr;
+        const f32* ssm_dt_bias = nullptr;
+        const f32* ssm_norm = nullptr;
+
+        // MoE weights (resolved once at load time)
+        moe::MoeLayerWeights moe{};
+
+        // PLE weights (layer 1 only)
+        bool has_ple = false;
+        TensorViewRef ple_key{};
+        TensorViewRef ple_value{};
+        const f32* ple_nk = nullptr;
+        const f32* ple_nq = nullptr;
+        const f32* ple_nc = nullptr;
+    };
+
+    struct MtpTensorRefs {
+        const f32* enorm = nullptr;
+        const f32* hnorm = nullptr;
+        TensorViewRef eh_proj{};
+        const f32* hc_head_norm = nullptr;
+        TensorViewRef hc_head_down{};
+        TensorViewRef hc_head_up{};
+        TensorViewRef output_weight{};
+        TensorViewRef token_embd{};
+        u64 token_embd_row_bytes = 0;
+        LayerTensorRefs layer{};
+    };
+
+    struct DeltaNetCheckpoint {
+        std::vector<f32> conv_buf;
+        std::vector<f32> state;
+        u32 conv_pos = 0;
+        u64 step_count = 0;
+    };
+
+    Status load_mtp(const std::filesystem::path& mtp_path);
+    void allocate_mtp_checkpoints(u32 num_slots);
+    void capture_mtp_deltanet_ckpt(u32 slot, u32 dn_idx, const recurrent::DeltaNetLayerState& st);
+    void capture_mtp_ple_ckpt(u32 slot);
+    void restore_mtp_checkpoint(u32 slot, u32 rollback_seq_len, u64 rollback_hist_len);
+    Status step_mtp_draft(
+        u32 tok_id,
+        u32 pos,
+        const f32* h_state_hc,
+        f32* out_h_nextn,
+        f32* out_logits,
+        bool compute_logits);
+
     Status resolve_and_validate_tensors();
-    Status run_hyper_conn_mix(
-        const std::string& norm_name,
-        const std::string& down_name,
-        const std::string& up_name,
+    void upload_selected_gpu_tensors();
+    Status gemv_tensor_ref(const TensorViewRef& ref, const f32* x, f32* y, u64 rows, u64 cols);
+    Status gemm_tensor_ref(const TensorViewRef& ref, const f32* x_batch, f32* y_batch, u64 batch_m, u64 rows, u64 cols);
+    void ensure_batch_buffers(u32 batch_m);
+    Status run_hyper_conn_mix_ref(
+        const f32* norm_w,
+        const TensorViewRef& down_ref,
+        const TensorViewRef& up_ref,
         bool has_inject,
         const std::vector<f32>& streams_in,
         std::vector<f32>& layer_in,
@@ -98,7 +236,6 @@ private:
         const std::vector<f32>& inject,
         std::vector<f32>& streams_inout);
     Status run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout);
-    Status gemv_tensor(const std::string& name, const f32* x, f32* y, u64 rows, u64 cols);
 
     EngineConfig cfg_;
     qwen4::Qwen4Config qwen_cfg_;
@@ -106,17 +243,28 @@ private:
     MappedModelLoader mmap_loader_;
     tokenizer::BpeTokenizer tokenizer_;
     std::unique_ptr<cpu::ThreadPool> pool_;
+    std::unique_ptr<storage::AsyncIoEngine> ple_async_io_;
     std::unique_ptr<ple::PlePager> ple_pager_;
     std::unique_ptr<hypercache::HyperCacheManager> hypercache_;
     std::unique_ptr<cuda::CudaBackend> cuda_;
     std::unique_ptr<scheduler::HybridScheduler> scheduler_;
+
+    // Pre-resolved tensor views (zero per-token string/map lookups)
+    TensorViewRef token_embd_ref_{};
+    u64 token_embd_row_bytes_ = 0;
+    const f32* output_hc_norm_ptr_ = nullptr;
+    TensorViewRef output_hc_down_ref_{};
+    TensorViewRef output_hc_up_ref_{};
+    TensorViewRef output_weight_ref_{};
+    std::vector<LayerTensorRefs> layer_refs_;
+    std::vector<f32> ple_conv1d_f32_;
 
     std::vector<recurrent::DeltaNetLayerState> deltanet_states_;
     std::vector<attention::KvCacheLayer> kv_states_;
     std::vector<u32> token_history_;
     std::vector<f32> logits_;
 
-    // Reusable scratch buffers
+    // Reusable scratch buffers (zero per-token heap allocations)
     std::vector<f32> streams_;
     std::vector<f32> streams_next_;
     std::vector<f32> layer_in_;
@@ -126,8 +274,84 @@ private:
     std::vector<f32> ple_conv_buf_;
     u32 ple_conv_pos_ = 0;
 
+    std::vector<f32> tok_emb_buf_;
+    std::vector<f32> inject_w_buf_;
+    std::vector<f32> hc_xn_buf_;
+    std::vector<f32> hc_down_buf_;
+    std::vector<f32> hc_gate_buf_;
+
+    std::vector<u32> ple_ctx_buf_;
+    std::vector<u64> ple_offsets_buf_;
+    std::vector<u8> ple_raw_rows_buf_;
+    std::vector<f32> ple_emb_buf_;
+    std::vector<f32> ple_key_buf_;
+    std::vector<f32> ple_value_buf_;
+    std::vector<f32> ple_key_norm_buf_;
+    std::vector<f32> ple_qry_norm_buf_;
+    std::vector<f32> ple_gated_buf_;
+    std::vector<f32> ple_norm_conv_buf_;
+    std::vector<f32> ple_conv_out_buf_;
+
+    std::vector<f32> q_and_gate_buf_;
+    std::vector<f32> q_buf_;
+    std::vector<f32> gate_buf_;
+    std::vector<f32> k_buf_;
+    std::vector<f32> v_buf_;
+    std::vector<f32> idx_q_buf_;
+    std::vector<f32> idx_k_buf_;
+    std::vector<f32> attn_val_buf_;
+
+    std::vector<f32> qkv_gate_buf_;
+    std::vector<f32> beta_alpha_buf_;
+    std::vector<f32> ssm_val_buf_;
+    moe::MoeWorkspace moe_ws_;
+
+    // Batched prefill / verification scratch buffers
+    u32 allocated_batch_m_ = 0;
+    std::vector<f32> streams_batch_;
+    std::vector<f32> layer_in_batch_;
+    std::vector<f32> attn_out_batch_;
+    std::vector<f32> moe_out_batch_;
+    std::vector<f32> inject_w_batch_;
+    std::vector<f32> hc_xn_batch_;
+    std::vector<f32> hc_down_batch_;
+    std::vector<f32> hc_gate_batch_;
+    std::vector<f32> q_and_gate_batch_;
+    std::vector<f32> k_batch_;
+    std::vector<f32> v_batch_;
+    std::vector<f32> idx_q_batch_;
+    std::vector<f32> idx_k_batch_;
+    std::vector<f32> attn_val_batch_;
+    std::vector<f32> qkv_gate_batch_;
+    std::vector<f32> beta_alpha_batch_;
+    std::vector<f32> ssm_val_batch_;
+
+    // Optional MTP sidecar state & verification scratch
+    bool mtp_loaded_ = false;
+    GgufModelSet mtp_model_set_;
+    MappedModelLoader mtp_mmap_loader_;
+    MtpTensorRefs mtp_refs_{};
+    attention::KvCacheLayer mtp_kv_state_{};
+    std::vector<f32> mtp_streams_;
+    std::vector<f32> mtp_h_cur_;
+    std::vector<f32> mtp_h_tmp_;
+    std::vector<f32> mtp_h_next_;
+    std::vector<f32> mtp_enorm_buf_;
+    std::vector<f32> mtp_eh_in_buf_;
+    std::vector<f32> mtp_logits_;
+    std::vector<f32> mtp_verify_logits_;
+    std::vector<f32> mtp_prefill_h_hist_;
+    u32 num_dn_layers_ = 0;
+    std::vector<u32> layer_to_dn_idx_;
+    u32 allocated_ckpt_slots_ = 0;
+    std::vector<std::vector<DeltaNetCheckpoint>> mtp_dn_ckpts_;
+    std::vector<std::vector<f32>> mtp_ple_conv_ckpts_;
+    std::vector<u32> mtp_ple_pos_ckpts_;
+
     u64 cpu_ops_ = 0;
     u64 gpu_ops_ = 0;
+    RuntimeProfile active_profile_{};
+    bool profiling_decode_phase_ = false;
 };
 
 }  // namespace wininfer::runtime

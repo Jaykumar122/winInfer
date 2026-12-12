@@ -5,6 +5,7 @@
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace wininfer::attention {
@@ -23,6 +24,19 @@ struct KvCacheLayer {
 
     // Optional [max_seq, indexer_kv_heads, indexer_head_dim]
     std::vector<f32> indexer_k_cache;
+
+    // Preallocated scratch buffers (zero heap allocations during decode)
+    std::vector<u32> selected_positions_scratch;
+    std::vector<std::pair<f32, u32>> scored_scratch;
+    std::vector<f32> logits_scratch;
+    std::vector<f32> probs_scratch;
+    std::vector<f32> q_proj_scratch;
+    std::vector<f32> k_proj_scratch;
+    std::vector<f32> v_proj_scratch;
+    std::vector<f32> attn_out_scratch;
+    std::vector<f32> gate_proj_scratch;
+    std::vector<f32> idx_q_scratch;
+    std::vector<f32> idx_k_scratch;
 
     Status init(
         u32 in_max_seq,

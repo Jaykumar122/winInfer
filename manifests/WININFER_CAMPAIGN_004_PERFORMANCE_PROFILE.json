@@ -1,0 +1,36 @@
+{
+  "campaign": "004",
+  "baseline_single_token_ms": {
+    "total_forward_ms": 248.14,
+    "moe_total_ms": 104.2,
+    "deltanet_proj_ms": 49.68,
+    "hc_mix_combine_ms": 30.67,
+    "deltanet_core_ms": 29.06,
+    "lm_head_ms": 15.48,
+    "attn_proj_ms": 13.8,
+    "attn_core_ms": 2.8,
+    "ple_compute_ms": 1.03,
+    "ple_io_ms": 0.48
+  },
+  "final_hybrid_warm_run5_ms_per_tok": {
+    "total_forward_ms": 98.8889,
+    "moe_total_ms": 35.2075,
+    "moe_router_ms": 3.0723,
+    "moe_routed_b1_gu_ms": 17.1775,
+    "moe_routed_b2_down_ms": 9.9164,
+    "moe_shared_ms": 4.9715,
+    "deltanet_proj_ms": 24.6372,
+    "hc_mix_combine_ms": 19.393,
+    "attn_proj_ms": 7.2751,
+    "lm_head_ms": 7.0799,
+    "deltanet_core_ms": 3.5754,
+    "attn_core_ms": 0.7295,
+    "ple_compute_ms": 0.682,
+    "output_hc_ms": 0.2347,
+    "sampler_ms": 0.2758,
+    "ple_io_ms": 0.005,
+    "embd_ms": 0.0039
+  },
+  "active_weights_per_token_gb": 3.2,
+  "speedup_ordinary_decode": 2.51
+}

@@ -113,6 +113,7 @@ int cmd_run(int argc, char** argv) {
     std::string prompt = "What is 2 + 2? Answer concisely.";
     wininfer::u32 max_tokens = 32;
     wininfer::u32 threads = 6;
+    wininfer::u32 repeats = 1;
     bool greedy = true;
 
     for (int i = 2; i < argc; ++i) {
@@ -125,6 +126,8 @@ int cmd_run(int argc, char** argv) {
             max_tokens = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         } else if (arg == "--threads" && i + 1 < argc) {
             threads = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        } else if (arg == "--repeat" && i + 1 < argc) {
+            repeats = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         } else if (arg == "--sample") {
             greedy = false;
         } else if (arg == "--dump-trace") {
@@ -141,8 +144,34 @@ int cmd_run(int argc, char** argv) {
     wininfer::runtime::EngineConfig cfg;
     cfg.num_threads = threads;
     for (int i = 2; i < argc; ++i) {
-        if (std::string_view(argv[i]) == "--dump-trace") cfg.dump_trace = true;
-        if (std::string_view(argv[i]) == "--raw") cfg.raw_prompt = true;
+        const std::string_view a(argv[i]);
+        if (a == "--dump-trace") cfg.dump_trace = true;
+        if (a == "--raw") cfg.raw_prompt = true;
+        if (a == "--profile") cfg.enable_profile = true;
+        if (a == "--no-cuda") cfg.enable_cuda = false;
+        if (a == "--gpu-vram-mb" && i + 1 < argc) {
+            cfg.gpu_vram_budget_mb = static_cast<wininfer::u64>(std::stoull(argv[++i]));
+        }
+        if (a == "--no-hypercache") cfg.enable_hypercache = false;
+        if (a == "--no-pin") cfg.pin_physical_cores = false;
+        if (a == "--ple-cache-mb" && i + 1 < argc) {
+            cfg.ple_cache_bytes = static_cast<wininfer::u64>(std::stoull(argv[++i])) * 1024ULL * 1024ULL;
+        }
+        if (a == "--ple-page-kb" && i + 1 < argc) {
+            cfg.ple_page_size = static_cast<wininfer::u64>(std::stoull(argv[++i])) * 1024ULL;
+        }
+        if (a == "--prefill-batch" && i + 1 < argc) {
+            cfg.prefill_batch_size = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
+        if (a == "--max-seq" && i + 1 < argc) {
+            cfg.max_seq_len = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
+        if (a == "--mtp" && i + 1 < argc) {
+            cfg.mtp_model_path = argv[++i];
+        }
+        if (a == "--mtp-drafts" && i + 1 < argc) {
+            cfg.mtp_draft_steps = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
     }
     wininfer::runtime::Qwen4Engine engine;
 
@@ -163,27 +192,66 @@ int cmd_run(int argc, char** argv) {
     sp.seed = 42;
 
     wininfer::runtime::GenerationStats stats;
-    std::cout << "Prompt: " << prompt << "\nOutput: " << std::flush;
-    auto gen = engine.generate(prompt, max_tokens, sp, stats, [](const std::string& tok) {
-        std::cout << tok << std::flush;
-    });
-    std::cout << "\n\n";
-    if (!gen.is_ok()) {
-        std::cerr << "Generation failed: " << gen.status().to_string() << "\n";
-        return 1;
+    for (wininfer::u32 rep = 0; rep < repeats; ++rep) {
+        if (repeats > 1) {
+            std::cout << "=== Run " << (rep + 1) << "/" << repeats << " ===\n";
+        }
+        std::cout << "Prompt: " << prompt << "\nOutput: " << std::flush;
+        auto gen = engine.generate(prompt, max_tokens, sp, stats, [](const std::string& tok) {
+            std::cout << tok << std::flush;
+        });
+        std::cout << "\n\n";
+        if (!gen.is_ok()) {
+            std::cerr << "Generation failed: " << gen.status().to_string() << "\n";
+            return 1;
+        }
+        std::cout << "--- Stats ---\n"
+                  << "  prompt_tokens=" << stats.prompt_tokens
+                  << " generated_tokens=" << stats.generated_tokens << "\n"
+                  << "  ttft_ms=" << stats.ttft_ms
+                  << " prefill_tok_s=" << stats.prefill_tok_per_s
+                  << " decode_tok_s=" << stats.decode_tok_per_s << "\n"
+                  << "  median_itl_ms=" << stats.median_itl_ms
+                  << " p95_itl_ms=" << stats.p95_itl_ms << "\n"
+                  << "  ple_hits=" << stats.ple_cache_hits
+                  << " ple_misses=" << stats.ple_cache_misses << "\n"
+                  << "  peak_ram_mb=" << stats.peak_ram_mb
+                  << " peak_vram_mb=" << stats.peak_vram_mb
+                  << " cpu_ops=" << stats.cpu_ops
+                  << " gpu_ops=" << stats.gpu_ops << "\n";
+        if (stats.mtp_enabled) {
+            std::cout << "--- MTP Speculative Decoding ---\n"
+                      << "  draft_steps=" << stats.mtp_draft_steps
+                      << " total_drafts=" << stats.mtp_total_drafts
+                      << " accepted_drafts=" << stats.mtp_accepted_drafts
+                      << " accept_rate=" << (stats.mtp_accept_rate * 100.0) << "%\n"
+                      << "  draft_ms=" << stats.mtp_draft_ms
+                      << " verify_ms=" << stats.mtp_verify_ms
+                      << " accepted_tok_s=" << stats.mtp_accept_tok_per_s << "\n";
+        }
+        if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
+            const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);
+            const auto& p = stats.profile;
+            std::cout << "--- Decode Profile (avg ms/token over " << p.decode_tokens << " forward_token steps) ---\n"
+                      << "  embd_ms=" << (p.embd_ms * inv_tok) << "\n"
+                      << "  ple_io_ms=" << (p.ple_io_ms * inv_tok)
+                      << " ple_compute_ms=" << (p.ple_compute_ms * inv_tok) << "\n"
+                      << "  hc_mix_combine_ms=" << (p.hc_mix_combine_ms * inv_tok) << "\n"
+                      << "  deltanet_proj_ms=" << (p.deltanet_proj_ms * inv_tok)
+                      << " deltanet_core_ms=" << (p.deltanet_core_ms * inv_tok) << "\n"
+                      << "  attn_proj_ms=" << (p.attn_proj_ms * inv_tok)
+                      << " attn_core_ms=" << (p.attn_core_ms * inv_tok) << "\n"
+                      << "  moe_total_ms=" << (p.moe_total_ms * inv_tok)
+                      << " (router=" << (p.moe_router_ms * inv_tok)
+                      << " b1_gu=" << (p.moe_routed_b1_ms * inv_tok)
+                      << " b2_down=" << (p.moe_routed_b2_ms * inv_tok)
+                      << " shared=" << (p.moe_shared_ms * inv_tok) << ")\n"
+                      << "  output_hc_ms=" << (p.output_hc_ms * inv_tok)
+                      << " lm_head_ms=" << (p.lm_head_ms * inv_tok) << "\n"
+                      << "  sampler_ms=" << (p.sampler_ms / static_cast<double>((std::max<wininfer::u32>)(1, stats.generated_tokens))) << "\n"
+                      << "  total_forward_ms=" << (p.decode_forward_ms * inv_tok) << "\n";
+        }
     }
-    std::cout << "--- Stats ---\n"
-              << "  prompt_tokens=" << stats.prompt_tokens
-              << " generated_tokens=" << stats.generated_tokens << "\n"
-              << "  ttft_ms=" << stats.ttft_ms
-              << " prefill_tok_s=" << stats.prefill_tok_per_s
-              << " decode_tok_s=" << stats.decode_tok_per_s << "\n"
-              << "  median_itl_ms=" << stats.median_itl_ms
-              << " p95_itl_ms=" << stats.p95_itl_ms << "\n"
-              << "  ple_hits=" << stats.ple_cache_hits
-              << " ple_misses=" << stats.ple_cache_misses << "\n"
-              << "  peak_ram_mb=" << stats.peak_ram_mb
-              << " peak_vram_mb=" << stats.peak_vram_mb << "\n";
     return 0;
 }
 

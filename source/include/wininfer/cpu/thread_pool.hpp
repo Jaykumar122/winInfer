@@ -12,6 +12,11 @@
 
 namespace wininfer::cpu {
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // structure was padded due to alignment specifier (intentional alignas(64))
+#endif
+
 class ThreadPool {
 public:
     static constexpr u32 kMinThreads = 1;
@@ -54,6 +59,26 @@ public:
         dispatch_parallel(begin, end, trampoline, static_cast<void*>(&fn));
     }
 
+    // Executes fn(chunk_begin, chunk_end) over contiguous disjoint sub-ranges of [begin, end).
+    template <typename RangeFn>
+    void parallel_for_range(u64 begin, u64 end, RangeFn&& fn) {
+        if (begin >= end) {
+            return;
+        }
+        const u64 total = end - begin;
+        if (num_threads_ <= 1 || total <= 1) {
+            fn(begin, end);
+            return;
+        }
+
+        using FnType = std::remove_reference_t<RangeFn>;
+        auto trampoline = +[](void* ctx, u64 chunk_begin, u64 chunk_end) {
+            FnType& f = *static_cast<FnType*>(ctx);
+            f(chunk_begin, chunk_end);
+        };
+        dispatch_parallel(begin, end, trampoline, static_cast<void*>(&fn));
+    }
+
 private:
     using ChunkFn = void (*)(void* ctx, u64 chunk_begin, u64 chunk_end);
 
@@ -62,6 +87,7 @@ private:
 
     u32 num_threads_ = 1;
     bool pin_physical_cores_ = false;
+    u64 prev_caller_affinity_ = 0;
 
     std::vector<std::thread> workers_;
     std::vector<u64> core_masks_;
@@ -76,9 +102,14 @@ private:
     u64 task_end_ = 0;
     u32 active_workers_ = 0;
 
-    std::atomic<u64> generation_{0};
-    std::atomic<u32> remaining_workers_{0};
-    bool stop_ = false;
+    alignas(64) std::atomic<u64> generation_{0};
+    alignas(64) std::atomic<u32> remaining_workers_{0};
+    alignas(64) std::atomic<u32> sleeping_workers_{0};
+    alignas(64) std::atomic<bool> stop_{false};
 };
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 }  // namespace wininfer::cpu

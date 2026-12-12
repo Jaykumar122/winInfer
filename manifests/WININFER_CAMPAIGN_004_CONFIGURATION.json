@@ -1,0 +1,40 @@
+{
+  "campaign": "004",
+  "baseline_commit": "72b56ac634d1754a7970d0302cd6bb204b4b458e",
+  "model": {
+    "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "quantization": "Q4_K_M",
+    "shards": 3,
+    "mtp_sidecar": {
+      "file": "mtp-Qwen4-35B-A3B-Q4_0.gguf",
+      "bytes": 1087188640,
+      "sha256": "a0ffbc982c16e9a51d47a1cd71259ee1aef68bcf37f1435b1d6df23949e2ae57",
+      "optimal_draft_steps": 2
+    }
+  },
+  "hardware": {
+    "cpu": "AMD Ryzen 5 4600H with Radeon Graphics",
+    "cores": "6 physical / 12 logical",
+    "simd": [
+      "AVX2",
+      "FMA",
+      "F16C"
+    ],
+    "ram": "32637 MiB (~32 GB DDR4-3200 dual-channel)",
+    "gpu": "NVIDIA GeForce GTX 1650 Laptop (SM 7.5, 4096 MiB GDDR6, WDDM driver 621.14, PCIe Gen3 x8)",
+    "wddm_vram_budget_mib": 2560,
+    "resident_vram_non_mtp_mib": 1790,
+    "resident_vram_mtp_mib": 2088,
+    "storage": "2 TB NVMe SSD (D: drive)"
+  },
+  "runtime_defaults": {
+    "num_threads": 6,
+    "pin_physical_cores": true,
+    "prefill_batch_size": 8,
+    "ple_cache_mb": 256,
+    "ple_page_kb": 16,
+    "max_seq_len_default": 4096,
+    "max_seq_len_tested": 8192
+  }
+}

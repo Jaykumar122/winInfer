@@ -1,0 +1,59 @@
+{
+  "campaign": "004",
+  "baseline_commit": "72b56ac634d1754a7970d0302cd6bb204b4b458e",
+  "date": "2026-12-13",
+  "ctest_configurations": {
+    "release_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 1.03
+    },
+    "debug_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 11.17
+    },
+    "profile_cpu_only": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 1.03
+    }
+  },
+  "agent_g_independent_ctest": {
+    "release_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 1.02
+    },
+    "debug_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 10.78
+    },
+    "profile_cpu_only": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 0.94
+    }
+  },
+  "numerical_and_semantic_regression": {
+    "raw_hello_greedy_6tok": {
+      "oracle_ref": ", I'm trying to use",
+      "cpu_only": ", I'm trying to use",
+      "hybrid": ", I'm trying to use",
+      "hybrid_mtp_k2": ", I'm trying to use",
+      "exact_6tok_match": true
+    },
+    "prompt1_math": "4",
+    "prompt2_france": "Paris",
+    "prompt3_python_256tok": "def square(n: int) -> int: return n * n (coherent)",
+    "long_context_2004tok_max_seq_8192": "<think>The user asks 2+2. Answer concisely: 4.</think>4"
+  },
+  "agent_g_verdict": "COMPLETE (Stretch Goal 30 tok/s Not Achieved - Physically Bandwidth-Limited)"
+}

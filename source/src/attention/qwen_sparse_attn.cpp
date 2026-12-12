@@ -5,6 +5,8 @@
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/ops_ref.hpp"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -15,12 +17,50 @@ namespace wininfer::attention {
 
 namespace {
 
-inline f32 dot_f32(const f32* a, const f32* b, u32 n) noexcept {
-    f32 sum = 0.0f;
-    for (u32 i = 0; i < n; ++i) {
+inline f32 hsum_ps(__m256 v) noexcept {
+    const __m128 lo = _mm256_castps256_ps128(v);
+    const __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 sum = _mm_add_ps(lo, hi);
+    sum = _mm_hadd_ps(sum, sum);
+    sum = _mm_hadd_ps(sum, sum);
+    return _mm_cvtss_f32(sum);
+}
+
+inline f32 dot_f32_avx2(const f32* a, const f32* b, u32 n) noexcept {
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    u32 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 0), _mm256_loadu_ps(b + i + 0), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), acc1);
+    }
+    acc0 = _mm256_add_ps(acc0, acc1);
+    for (; i + 8 <= n; i += 8) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc0);
+    }
+    f32 sum = hsum_ps(acc0);
+    for (; i < n; ++i) {
         sum += a[i] * b[i];
     }
     return sum;
+}
+
+inline void fmadd_vec_f32_avx2(f32* out, const f32* v, f32 scale, u32 n) noexcept {
+    const __m256 v_scale = _mm256_set1_ps(scale);
+    u32 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256 o0 = _mm256_loadu_ps(out + i + 0);
+        const __m256 o1 = _mm256_loadu_ps(out + i + 8);
+        _mm256_storeu_ps(out + i + 0, _mm256_fmadd_ps(_mm256_loadu_ps(v + i + 0), v_scale, o0));
+        _mm256_storeu_ps(out + i + 8, _mm256_fmadd_ps(_mm256_loadu_ps(v + i + 8), v_scale, o1));
+    }
+    for (; i + 8 <= n; i += 8) {
+        const __m256 o0 = _mm256_loadu_ps(out + i);
+        _mm256_storeu_ps(out + i, _mm256_fmadd_ps(_mm256_loadu_ps(v + i), v_scale, o0));
+    }
+    for (; i < n; ++i) {
+        out[i] += scale * v[i];
+    }
 }
 
 inline f32 sigmoid_scalar(f32 x) noexcept {
@@ -56,6 +96,11 @@ Status KvCacheLayer::init(
     } else {
         indexer_k_cache.clear();
     }
+
+    selected_positions_scratch.reserve(max_seq);
+    scored_scratch.reserve(max_seq);
+    logits_scratch.reserve(max_seq);
+    probs_scratch.reserve(max_seq);
 
     return Status::ok();
 }
@@ -107,11 +152,11 @@ Status qwen_sparse_attention_step(
     if (params.apply_qk_norm) {
         for (u32 h = 0; h < params.num_heads; ++h) {
             f32* q_h = q + static_cast<u64>(h) * params.head_dim;
-            cpu::rmsnorm_f32(q_h, params.q_norm_weight, q_h, params.head_dim, params.rms_norm_eps);
+            cpu::rmsnorm_avx2(q_h, params.q_norm_weight, q_h, params.head_dim, params.rms_norm_eps);
         }
         for (u32 h = 0; h < params.num_kv_heads; ++h) {
             f32* k_h = k + static_cast<u64>(h) * params.head_dim;
-            cpu::rmsnorm_f32(k_h, params.k_norm_weight, k_h, params.head_dim, params.rms_norm_eps);
+            cpu::rmsnorm_avx2(k_h, params.k_norm_weight, k_h, params.head_dim, params.rms_norm_eps);
         }
     }
 
@@ -145,9 +190,8 @@ Status qwen_sparse_attention_step(
     const u32 group_size = params.num_heads / params.num_kv_heads;
     const f32 attn_scale = 1.0f / std::sqrt(static_cast<f32>(params.head_dim));
 
-    // 4. Determine attended token positions (full causal when seq_len <= budget,
-    //    or indexer-guided top-k sparse mask when seq_len > budget).
-    std::vector<u32> selected_positions;
+    // 4. Determine attended token positions into cache.selected_positions_scratch
+    auto& selected_positions = cache.selected_positions_scratch;
     if (params.indexer_budget == 0 || active_seq_len <= params.indexer_budget) {
         selected_positions.resize(active_seq_len);
         for (u32 t = 0; t < active_seq_len; ++t) {
@@ -159,7 +203,8 @@ Status qwen_sparse_attention_step(
         const u32 idx_group = params.indexer_n_heads / params.indexer_kv_heads;
         const f32 idx_scale = 1.0f / std::sqrt(static_cast<f32>(params.indexer_head_dim));
 
-        std::vector<std::pair<f32, u32>> scored(active_seq_len);
+        auto& scored = cache.scored_scratch;
+        scored.resize(active_seq_len);
         for (u32 t = 0; t < active_seq_len; ++t) {
             const f32* ik_t = cache.indexer_k_at(t);
             f32 total_score = 0.0f;
@@ -167,9 +212,8 @@ Status qwen_sparse_attention_step(
                 const u32 ikv = ih / idx_group;
                 const f32* iq_h = idx_q + static_cast<u64>(ih) * params.indexer_head_dim;
                 const f32* ik_h = ik_t + static_cast<u64>(ikv) * params.indexer_head_dim;
-                total_score += dot_f32(iq_h, ik_h, params.indexer_head_dim) * idx_scale;
+                total_score += dot_f32_avx2(iq_h, ik_h, params.indexer_head_dim) * idx_scale;
             }
-            // Always prioritize the most recent token so causal self-attention is preserved
             if (t + 1u == active_seq_len) {
                 total_score = 1e30f;
             }
@@ -194,7 +238,6 @@ Status qwen_sparse_attention_step(
         }
         std::sort(selected_positions.begin(), selected_positions.end());
     } else {
-        // Fallback sliding window of size indexer_budget when no indexer keys are supplied
         const u32 start = active_seq_len - params.indexer_budget;
         selected_positions.resize(params.indexer_budget);
         for (u32 i = 0; i < params.indexer_budget; ++i) {
@@ -203,10 +246,12 @@ Status qwen_sparse_attention_step(
     }
 
     const u32 n_selected = static_cast<u32>(selected_positions.size());
-    std::vector<f32> logits(n_selected);
-    std::vector<f32> probs(n_selected);
+    cache.logits_scratch.resize(n_selected);
+    cache.probs_scratch.resize(n_selected);
+    f32* logits = cache.logits_scratch.data();
+    f32* probs = cache.probs_scratch.data();
 
-    // 5. GQA attention + softmax + weighted V sum
+    // 5. GQA attention + softmax + AVX2 weighted V sum
     for (u32 h = 0; h < params.num_heads; ++h) {
         const u32 kv_h = h / group_size;
         const f32* q_h = q + static_cast<u64>(h) * params.head_dim;
@@ -214,21 +259,18 @@ Status qwen_sparse_attention_step(
         for (u32 i = 0; i < n_selected; ++i) {
             const u32 t = selected_positions[i];
             const f32* k_t = cache.k_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-            logits[i] = dot_f32(q_h, k_t, params.head_dim) * attn_scale;
+            logits[i] = dot_f32_avx2(q_h, k_t, params.head_dim) * attn_scale;
         }
 
-        cpu::softmax_f32(logits.data(), probs.data(), n_selected);
+        cpu::softmax_f32(logits, probs, n_selected);
 
         f32* out_h = out + static_cast<u64>(h) * params.head_dim;
-        std::fill(out_h, out_h + params.head_dim, 0.0f);
+        std::memset(out_h, 0, static_cast<u64>(params.head_dim) * sizeof(f32));
 
         for (u32 i = 0; i < n_selected; ++i) {
             const u32 t = selected_positions[i];
             const f32* v_t = cache.v_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-            const f32 p = probs[i];
-            for (u32 d = 0; d < params.head_dim; ++d) {
-                out_h[d] += p * v_t[d];
-            }
+            fmadd_vec_f32_avx2(out_h, v_t, probs[i], params.head_dim);
         }
     }
 
@@ -261,31 +303,33 @@ Status qwen_sparse_attention_layer(
     const u32 q_dim = weights.params.num_heads * weights.params.head_dim;
     const u32 kv_dim = weights.params.num_kv_heads * weights.params.head_dim;
 
-    std::vector<f32> q(q_dim);
-    std::vector<f32> k(kv_dim);
-    std::vector<f32> v(kv_dim);
-    std::vector<f32> attn_out(q_dim);
+    cache.q_proj_scratch.resize(q_dim);
+    cache.k_proj_scratch.resize(kv_dim);
+    cache.v_proj_scratch.resize(kv_dim);
+    cache.attn_out_scratch.resize(q_dim);
 
-    Status st = cpu::gemv_quant_avx2(pool, weights.wq_type, weights.wq, hidden_in, q.data(), q_dim, weights.hidden_size);
+    f32* q = cache.q_proj_scratch.data();
+    f32* k = cache.k_proj_scratch.data();
+    f32* v = cache.v_proj_scratch.data();
+    f32* attn_out = cache.attn_out_scratch.data();
+
+    Status st = cpu::gemv_quant_avx2(pool, weights.wq_type, weights.wq, hidden_in, q, q_dim, weights.hidden_size);
     if (!st.is_ok()) return st;
 
-    st = cpu::gemv_quant_avx2(pool, weights.wk_type, weights.wk, hidden_in, k.data(), kv_dim, weights.hidden_size);
+    st = cpu::gemv_quant_avx2(pool, weights.wk_type, weights.wk, hidden_in, k, kv_dim, weights.hidden_size);
     if (!st.is_ok()) return st;
 
-    st = cpu::gemv_quant_avx2(pool, weights.wv_type, weights.wv, hidden_in, v.data(), kv_dim, weights.hidden_size);
+    st = cpu::gemv_quant_avx2(pool, weights.wv_type, weights.wv, hidden_in, v, kv_dim, weights.hidden_size);
     if (!st.is_ok()) return st;
 
-    std::vector<f32> gate_buf;
     const f32* gate_ptr = nullptr;
     if (weights.w_gate != nullptr) {
-        gate_buf.resize(q_dim);
-        st = cpu::gemv_quant_avx2(pool, weights.w_gate_type, weights.w_gate, hidden_in, gate_buf.data(), q_dim, weights.hidden_size);
+        cache.gate_proj_scratch.resize(q_dim);
+        st = cpu::gemv_quant_avx2(pool, weights.w_gate_type, weights.w_gate, hidden_in, cache.gate_proj_scratch.data(), q_dim, weights.hidden_size);
         if (!st.is_ok()) return st;
-        gate_ptr = gate_buf.data();
+        gate_ptr = cache.gate_proj_scratch.data();
     }
 
-    std::vector<f32> idx_q_buf;
-    std::vector<f32> idx_k_buf;
     const f32* idx_q_ptr = nullptr;
     const f32* idx_k_ptr = nullptr;
     if (weights.w_idx_q != nullptr && weights.w_idx_k != nullptr &&
@@ -293,34 +337,34 @@ Status qwen_sparse_attention_layer(
         weights.params.indexer_head_dim > 0) {
         const u32 iq_dim = weights.params.indexer_n_heads * weights.params.indexer_head_dim;
         const u32 ik_dim = weights.params.indexer_kv_heads * weights.params.indexer_head_dim;
-        idx_q_buf.resize(iq_dim);
-        idx_k_buf.resize(ik_dim);
-        st = cpu::gemv_quant_avx2(pool, weights.w_idx_q_type, weights.w_idx_q, hidden_in, idx_q_buf.data(), iq_dim, weights.hidden_size);
+        cache.idx_q_scratch.resize(iq_dim);
+        cache.idx_k_scratch.resize(ik_dim);
+        st = cpu::gemv_quant_avx2(pool, weights.w_idx_q_type, weights.w_idx_q, hidden_in, cache.idx_q_scratch.data(), iq_dim, weights.hidden_size);
         if (!st.is_ok()) return st;
-        st = cpu::gemv_quant_avx2(pool, weights.w_idx_k_type, weights.w_idx_k, hidden_in, idx_k_buf.data(), ik_dim, weights.hidden_size);
+        st = cpu::gemv_quant_avx2(pool, weights.w_idx_k_type, weights.w_idx_k, hidden_in, cache.idx_k_scratch.data(), ik_dim, weights.hidden_size);
         if (!st.is_ok()) return st;
-        idx_q_ptr = idx_q_buf.data();
-        idx_k_ptr = idx_k_buf.data();
+        idx_q_ptr = cache.idx_q_scratch.data();
+        idx_k_ptr = cache.idx_k_scratch.data();
     }
 
     st = qwen_sparse_attention_step(
         cache,
         weights.params,
         pos,
-        q.data(),
-        k.data(),
-        v.data(),
+        q,
+        k,
+        v,
         gate_ptr,
         idx_q_ptr,
         idx_k_ptr,
-        attn_out.data());
+        attn_out);
     if (!st.is_ok()) return st;
 
     return cpu::gemv_quant_avx2(
         pool,
         weights.wo_type,
         weights.wo,
-        attn_out.data(),
+        attn_out,
         hidden_out,
         weights.hidden_size,
         q_dim);

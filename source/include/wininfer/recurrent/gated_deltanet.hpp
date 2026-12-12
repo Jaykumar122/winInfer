@@ -3,6 +3,7 @@
 
 #include "wininfer/core/status.hpp"
 #include "wininfer/core/types.hpp"
+#include "wininfer/cpu/thread_pool.hpp"
 
 #include <vector>
 
@@ -23,6 +24,12 @@ struct DeltaNetLayerState {
     // Recurrent state matrix S per V head: [num_value_heads, key_head_dim, value_head_dim]
     std::vector<f32> recurrent_state;
     u64 step_count = 0;
+
+    // Preallocated per-step scratch buffers (zero heap allocations during decode)
+    std::vector<f32> conv_out_scratch;  // [conv_dim]
+    std::vector<f32> sk_scratch;        // [num_value_heads * value_head_dim]
+    std::vector<f32> delta_scratch;     // [num_value_heads * value_head_dim]
+    std::vector<f32> o_scratch;         // [num_value_heads * value_head_dim]
 
     Status init(
         u32 in_num_key_heads = 16,
@@ -70,13 +77,19 @@ struct DeltaNetParams {
     u32 conv_dim() const noexcept { return 2u * key_dim() + value_dim(); }
 };
 
-// Executes one autoregressive Gated DeltaNet step:
-// 1. Causal depthwise conv1d + SiLU on qkv_in[0..conv_dim)
-// 2. Q/K/V split + L2 normalization on Q/K
-// 3. Decay alpha (g = -exp(A_log) * softplus(alpha_in + dt_bias)) + beta = sigmoid(beta_in)
-// 4. Delta-rule update: S = exp(g)*S + beta * k^T (v - S^T k), o = S^T q
-// 5. Per-head RMSNorm + optional SiLU(z_gate) output gate -> out_val[0..value_dim)
+// Executes one autoregressive Gated DeltaNet step (single-threaded AVX2+FMA, zero heap allocs).
 Status deltanet_step(
+    DeltaNetLayerState& state,
+    const DeltaNetParams& params,
+    const f32* qkv_in,
+    const f32* alpha_in,
+    const f32* beta_in,
+    const f32* z_gate,
+    f32* out_val);
+
+// Multi-threaded AVX2+FMA Gated DeltaNet step parallelized across value heads.
+Status deltanet_step_mt(
+    cpu::ThreadPool& pool,
     DeltaNetLayerState& state,
     const DeltaNetParams& params,
     const f32* qkv_in,
