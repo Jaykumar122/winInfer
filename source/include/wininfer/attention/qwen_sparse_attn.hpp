@@ -1,0 +1,140 @@
+#pragma once
+// Owner: Agent D (Qwen4 Architecture and MoE)
+
+#include "wininfer/core/status.hpp"
+#include "wininfer/core/types.hpp"
+#include "wininfer/cpu/thread_pool.hpp"
+
+#include <vector>
+
+namespace wininfer::attention {
+
+struct KvCacheLayer {
+    u32 max_seq = 0;
+    u32 num_kv_heads = 2;
+    u32 head_dim = 256;
+    u32 indexer_kv_heads = 0;
+    u32 indexer_head_dim = 0;
+    u32 seq_len = 0;
+
+    // [max_seq, num_kv_heads, head_dim]
+    std::vector<f32> k_cache;
+    std::vector<f32> v_cache;
+
+    // Optional [max_seq, indexer_kv_heads, indexer_head_dim]
+    std::vector<f32> indexer_k_cache;
+
+    Status init(
+        u32 in_max_seq,
+        u32 in_num_kv_heads = 2,
+        u32 in_head_dim = 256,
+        u32 in_indexer_kv_heads = 0,
+        u32 in_indexer_head_dim = 0);
+
+    void reset() noexcept { seq_len = 0; }
+
+    bool has_indexer() const noexcept {
+        return indexer_kv_heads > 0 && indexer_head_dim > 0 && !indexer_k_cache.empty();
+    }
+
+    f32* k_at(u32 pos) noexcept {
+        return k_cache.data() + static_cast<u64>(pos) * num_kv_heads * head_dim;
+    }
+    const f32* k_at(u32 pos) const noexcept {
+        return k_cache.data() + static_cast<u64>(pos) * num_kv_heads * head_dim;
+    }
+
+    f32* v_at(u32 pos) noexcept {
+        return v_cache.data() + static_cast<u64>(pos) * num_kv_heads * head_dim;
+    }
+    const f32* v_at(u32 pos) const noexcept {
+        return v_cache.data() + static_cast<u64>(pos) * num_kv_heads * head_dim;
+    }
+
+    f32* indexer_k_at(u32 pos) noexcept {
+        return indexer_k_cache.data() + static_cast<u64>(pos) * indexer_kv_heads * indexer_head_dim;
+    }
+    const f32* indexer_k_at(u32 pos) const noexcept {
+        return indexer_k_cache.data() + static_cast<u64>(pos) * indexer_kv_heads * indexer_head_dim;
+    }
+
+    Status append(const f32* k, const f32* v, const f32* idx_k = nullptr);
+};
+
+struct QwenSparseAttnParams {
+    u32 num_heads = 16;
+    u32 num_kv_heads = 2;
+    u32 head_dim = 256;
+    u32 rot_dim = 64;
+    f32 rope_theta = 10000000.0f;
+    bool rope_interleaved = true;
+    f32 rms_norm_eps = 1e-6f;
+
+    // Sparse indexer parameters
+    u32 indexer_n_heads = 4;
+    u32 indexer_kv_heads = 1;
+    u32 indexer_head_dim = 128;
+    u32 indexer_budget = 2048;
+
+    // Optional QK-norm weights [head_dim] (if nullptr, unit weight RMSNorm is applied;
+    // set apply_qk_norm = false to skip QK-norm).
+    bool apply_qk_norm = true;
+    const f32* q_norm_weight = nullptr;
+    const f32* k_norm_weight = nullptr;
+};
+
+struct QwenSparseAttnWeights {
+    u32 hidden_size = 2048;
+    QwenSparseAttnParams params;
+
+    // Projection matrices: [out_dim, hidden_size]
+    const u8* wq = nullptr;
+    u32 wq_type = 0;
+    const u8* wk = nullptr;
+    u32 wk_type = 0;
+    const u8* wv = nullptr;
+    u32 wv_type = 0;
+    const u8* wo = nullptr;
+    u32 wo_type = 0;
+
+    // Optional sigmoid output gate: [num_heads * head_dim, hidden_size]
+    const u8* w_gate = nullptr;
+    u32 w_gate_type = 0;
+
+    // Optional indexer projections
+    const u8* w_idx_q = nullptr;
+    u32 w_idx_q_type = 0;
+    const u8* w_idx_k = nullptr;
+    u32 w_idx_k_type = 0;
+};
+
+// Core attention step operating on pre-projected Q, K, V (in-place modified for QK-norm & RoPE):
+// - q: [num_heads, head_dim]
+// - k: [num_kv_heads, head_dim]
+// - v: [num_kv_heads, head_dim]
+// - out_gate: optional [num_heads * head_dim] (sigmoid gate applied before output)
+// - idx_q: optional [indexer_n_heads, indexer_head_dim]
+// - idx_k: optional [indexer_kv_heads, indexer_head_dim]
+// - out: [num_heads * head_dim]
+Status qwen_sparse_attention_step(
+    KvCacheLayer& cache,
+    const QwenSparseAttnParams& params,
+    u32 pos,
+    f32* q,
+    f32* k,
+    const f32* v,
+    const f32* out_gate,
+    const f32* idx_q,
+    const f32* idx_k,
+    f32* out);
+
+// Full layer wrapper including quantized Q/K/V/gate/indexer/output projections.
+Status qwen_sparse_attention_layer(
+    cpu::ThreadPool& pool,
+    KvCacheLayer& cache,
+    const QwenSparseAttnWeights& weights,
+    u32 pos,
+    const f32* hidden_in,
+    f32* hidden_out);
+
+}  // namespace wininfer::attention

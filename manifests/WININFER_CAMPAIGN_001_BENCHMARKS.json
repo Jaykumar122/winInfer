@@ -1,0 +1,62 @@
+{
+  "campaign": "001",
+  "hardware": {
+    "cpu": "AMD Ryzen 5 4600H with Radeon Graphics",
+    "physical_cores": 6,
+    "logical_threads": 12,
+    "simd": ["AVX2", "FMA", "F16C"],
+    "ram_bytes": 34222800896,
+    "ram_config": "32 GB DDR4-3200 dual-channel (2x 16 GB)",
+    "gpu": "NVIDIA GeForce GTX 1650 Laptop (SM 7.5, 4096 MiB GDDR6, WDDM)",
+    "wddm_vram_budget_mib": 2560,
+    "storage_d_drive": "NVMe SSD (CT1000P3PSSD8 / D:)"
+  },
+  "cpu_gemv_microbenchmark": {
+    "q4_k_512x2048": {
+      "1_thread": {"latency_us": 149.12, "gflops": 14.06, "bw_gbps": 4.02},
+      "2_threads": {"latency_us": 76.02, "gflops": 27.59, "bw_gbps": 7.89},
+      "4_threads": {"latency_us": 64.10, "gflops": 32.72, "bw_gbps": 9.36},
+      "6_threads": {"latency_us": 53.15, "gflops": 39.46, "bw_gbps": 11.29},
+      "8_threads": {"latency_us": 67.30, "gflops": 31.16, "bw_gbps": 8.92},
+      "10_threads": {"latency_us": 74.70, "gflops": 28.07, "bw_gbps": 8.03},
+      "12_threads": {"latency_us": 243.32, "gflops": 8.62, "bw_gbps": 2.47}
+    },
+    "q8_0_2048x2048": {
+      "1_thread": {"latency_us": 361.69, "gflops": 23.19, "bw_gbps": 12.37},
+      "4_threads": {"latency_us": 103.99, "gflops": 80.67, "bw_gbps": 43.01},
+      "6_threads": {"latency_us": 103.71, "gflops": 80.88, "bw_gbps": 43.13}
+    }
+  },
+  "nvme_ssd_benchmark": {
+    "seq_read_4kb_qd1": {"mbps": 79.99, "avg_lat_us": 38.89, "p99_lat_us": 122.00},
+    "seq_read_64kb_qd1": {"mbps": 566.65, "avg_lat_us": 76.79, "p99_lat_us": 304.00},
+    "seq_read_256kb_qd1": {"mbps": 823.30, "avg_lat_us": 186.34, "p99_lat_us": 496.00},
+    "seq_read_1024kb_qd4": {"mbps": 1066.54, "avg_lat_us": 1731.38, "p99_lat_us": 1980.00},
+    "rand_read_4kb_qd1": {"mbps": 47.57, "avg_lat_us": 69.59, "p99_lat_us": 152.00},
+    "rand_read_64kb_qd4": {"mbps": 344.47, "avg_lat_us": 580.68, "p99_lat_us": 884.00}
+  },
+  "gpu_gtx1650_benchmark": {
+    "pinned_h2d_gibps": 6.11,
+    "pinned_d2h_gibps": 6.07,
+    "pageable_h2d_gibps": 5.68,
+    "pageable_d2h_gibps": 5.33,
+    "kernel_launch_us": 17.85,
+    "gemv_f32_2048x2048_gpu_ms": 0.103,
+    "gemv_f32_2048x2048_cpu_scalar_ms": 3.386,
+    "gemv_f32_2048x512_gpu_ms": 0.026,
+    "gemv_f32_2048x512_cpu_scalar_ms": 0.816
+  },
+  "real_model_qwen4_35b_a3b_q4_k_m": {
+    "model": "ggml-org/Qwen4-35B-A3B-GGUF (Q4_K_M, rev a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11)",
+    "prompt_tokens": 18,
+    "generated_tokens": 32,
+    "runs": [
+      {"threads": 4, "ttft_ms": 4002.34, "prefill_tok_s": 4.497, "decode_tok_s": 6.028, "median_itl_ms": 167.584, "p95_itl_ms": 191.864, "ple_hits": 27, "ple_misses": 22, "peak_ram_mb": 4938},
+      {"threads": 6, "ttft_ms": 4180.38, "prefill_tok_s": 4.306, "decode_tok_s": 5.703, "median_itl_ms": 180.061, "p95_itl_ms": 207.635, "ple_hits": 27, "ple_misses": 22, "peak_ram_mb": 4938},
+      {"threads": 6, "ttft_ms": 3875.86, "prefill_tok_s": 4.644, "decode_tok_s": 5.785, "median_itl_ms": 178.037, "p95_itl_ms": 224.900, "ple_hits": 27, "ple_misses": 22, "peak_ram_mb": 4938},
+      {"threads": 6, "ttft_ms": 3992.07, "prefill_tok_s": 4.509, "decode_tok_s": 5.797, "median_itl_ms": 178.713, "p95_itl_ms": 201.198, "ple_hits": 27, "ple_misses": 22, "peak_ram_mb": 4938},
+      {"threads": 12, "ttft_ms": 4321.42, "prefill_tok_s": 4.165, "decode_tok_s": 5.353, "median_itl_ms": 190.798, "p95_itl_ms": 218.118, "ple_hits": 27, "ple_misses": 22, "peak_ram_mb": 4939}
+    ],
+    "notes": "End-to-end 40-layer forward pass executes on real Q4_K_M weights with finite logits, but generated output is degenerate/semantically incoherent (' Time路线路线...'). Campaign real-model coherence status: PARTIAL / FAIL."
+  }
+}

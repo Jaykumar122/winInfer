@@ -1,0 +1,454 @@
+// Owner: Agent D (Qwen4 Architecture and MoE)
+
+#include "test_assert.hpp"
+#include "wininfer/attention/qwen_sparse_attn.hpp"
+#include "wininfer/core/types.hpp"
+#include "wininfer/cpu/thread_pool.hpp"
+#include "wininfer/gguf/gguf_parser.hpp"
+#include "wininfer/moe/moe_router.hpp"
+#include "wininfer/qwen4/qwen4_config.hpp"
+#include "wininfer/recurrent/gated_deltanet.hpp"
+#include "wininfer/sampler/sampler.hpp"
+#include "wininfer/tokenizer/bpe_tokenizer.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <numeric>
+#include <string>
+#include <vector>
+
+namespace {
+
+void test_qwen4_config() {
+    using namespace wininfer::qwen4;
+
+    const Qwen4Config cfg = Qwen4Config::default_35b_a3b();
+    WININFER_CHECK(cfg.validate().is_ok());
+
+    WININFER_CHECK(cfg.hidden_size == 2048);
+    WININFER_CHECK(cfg.num_hidden_layers == 40);
+    WININFER_CHECK(cfg.full_attention_interval == 4);
+    WININFER_CHECK(cfg.num_attention_heads == 16);
+    WININFER_CHECK(cfg.num_key_value_heads == 2);
+    WININFER_CHECK(cfg.head_dim == 256);
+    WININFER_CHECK(cfg.rot_dim() == 64);
+    WININFER_CHECK(cfg.rope_theta == 10000000.0f);
+    WININFER_CHECK(cfg.indexer_n_heads == 4);
+    WININFER_CHECK(cfg.indexer_kv_heads == 1);
+    WININFER_CHECK(cfg.indexer_head_dim == 128);
+    WININFER_CHECK(cfg.indexer_budget == 2048);
+    WININFER_CHECK(cfg.linear_num_key_heads == 16);
+    WININFER_CHECK(cfg.linear_num_value_heads == 32);
+    WININFER_CHECK(cfg.linear_key_head_dim == 128);
+    WININFER_CHECK(cfg.linear_value_head_dim == 128);
+    WININFER_CHECK(cfg.linear_conv_kernel_dim == 4);
+    WININFER_CHECK(cfg.num_experts == 256);
+    WININFER_CHECK(cfg.num_experts_per_tok == 8);
+    WININFER_CHECK(cfg.moe_intermediate_size == 512);
+    WININFER_CHECK(cfg.shared_expert_intermediate_size == 512);
+    WININFER_CHECK(cfg.hc_count == 4);
+    WININFER_CHECK(cfg.hc_lowrank == 256);
+    WININFER_CHECK(cfg.ple_embed_dim == 2048);
+    WININFER_CHECK(cfg.has_ple_layer(2));
+    WININFER_CHECK(!cfg.has_ple_layer(0));
+    WININFER_CHECK(cfg.ngram_size == 3);
+    WININFER_CHECK(cfg.ngram_vocab_size_base == 10000000ULL);
+    WININFER_CHECK(cfg.heads_per_ngram == 8);
+    WININFER_CHECK(cfg.vocab_size == 248320);
+
+    WININFER_CHECK(cfg.count_linear_attention_layers() == 30);
+    WININFER_CHECK(cfg.count_full_attention_layers() == 10);
+    WININFER_CHECK(!cfg.is_full_attention_layer(0));
+    WININFER_CHECK(!cfg.is_full_attention_layer(2));
+    WININFER_CHECK(cfg.is_full_attention_layer(3));
+    WININFER_CHECK(cfg.is_full_attention_layer(39));
+
+    WININFER_CHECK(Qwen4TensorResolver::tensor_name(3, LayerRole::AttnQ) == "blk.3.attn_q.weight");
+    WININFER_CHECK(Qwen4TensorResolver::tensor_name(0, LayerRole::FfnGateExps) == "blk.0.ffn_gate_exps.weight");
+}
+
+void test_moe_router_and_layer() {
+    using namespace wininfer;
+    using namespace wininfer::moe;
+
+    // 1. Test select_top_k_experts
+    const f32 logits[6] = {0.1f, 3.0f, -1.0f, 2.0f, 0.5f, 4.0f};
+    u32 indices[3]{};
+    f32 weights[3]{};
+
+    Status st = select_top_k_experts(logits, 6, 3, true, indices, weights);
+    WININFER_CHECK(st.is_ok());
+    WININFER_CHECK(indices[0] == 5);
+    WININFER_CHECK(indices[1] == 1);
+    WININFER_CHECK(indices[2] == 3);
+
+    const f32 weight_sum = weights[0] + weights[1] + weights[2];
+    WININFER_CHECK(std::fabs(weight_sum - 1.0f) < 1e-5f);
+    WININFER_CHECK(weights[0] > weights[1] && weights[1] > weights[2]);
+
+    // 2. Test run_moe_layer with synthetic F32 weights
+    cpu::ThreadPool pool(1);
+    const u32 num_experts = 4;
+    const u32 top_k = 2;
+    const u32 hidden = 4;
+    const u32 inter = 4;
+
+    // Router favours experts 2 and 0
+    std::vector<f32> router_w(num_experts * hidden, 0.0f);
+    router_w[2 * hidden + 0] = 5.0f;
+    router_w[0 * hidden + 0] = 2.0f;
+
+    std::vector<f32> gate_exps(num_experts * inter * hidden, 0.25f);
+    std::vector<f32> up_exps(num_experts * inter * hidden, 0.5f);
+    std::vector<f32> down_exps(num_experts * hidden * inter, 0.5f);
+
+    std::vector<f32> sh_gate(inter * hidden, 0.1f);
+    std::vector<f32> sh_up(inter * hidden, 0.2f);
+    std::vector<f32> sh_down(hidden * inter, 0.3f);
+    std::vector<f32> sh_out_gate(hidden, 0.5f);
+
+    MoeLayerWeights mw;
+    mw.num_experts = num_experts;
+    mw.top_k = top_k;
+    mw.hidden_size = hidden;
+    mw.moe_intermediate_size = inter;
+    mw.shared_intermediate_size = inter;
+    mw.norm_topk_prob = true;
+    mw.router_weight = reinterpret_cast<const u8*>(router_w.data());
+    mw.router_ggml_type = 0;  // F32
+    mw.gate_exps_data = reinterpret_cast<const u8*>(gate_exps.data());
+    mw.gate_exps_type = 0;
+    mw.up_exps_data = reinterpret_cast<const u8*>(up_exps.data());
+    mw.up_exps_type = 0;
+    mw.down_exps_data = reinterpret_cast<const u8*>(down_exps.data());
+    mw.down_exps_type = 0;
+    mw.shared_gate_data = reinterpret_cast<const u8*>(sh_gate.data());
+    mw.shared_gate_type = 0;
+    mw.shared_up_data = reinterpret_cast<const u8*>(sh_up.data());
+    mw.shared_up_type = 0;
+    mw.shared_down_data = reinterpret_cast<const u8*>(sh_down.data());
+    mw.shared_down_type = 0;
+    mw.shared_out_gate_data = reinterpret_cast<const u8*>(sh_out_gate.data());
+    mw.shared_out_gate_type = 0;
+
+    const std::vector<f32> input{1.0f, 0.5f, -0.5f, 1.0f};
+    std::vector<f32> output(hidden, 0.0f);
+    MoeWorkspace ws;
+
+    st = run_moe_layer(pool, mw, input.data(), output.data(), &ws);
+    WININFER_CHECK(st.is_ok());
+    for (f32 val : output) {
+        WININFER_CHECK(std::isfinite(val));
+        WININFER_CHECK(val > 0.0f);
+    }
+}
+
+void test_deltanet_step() {
+    using namespace wininfer;
+    using namespace wininfer::recurrent;
+
+    const u32 n_k_heads = 2;
+    const u32 n_v_heads = 4;
+    const u32 k_dim = 4;
+    const u32 v_dim = 4;
+    const u32 conv_k = 4;
+
+    DeltaNetLayerState state;
+    WININFER_CHECK(state.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+
+    const u32 conv_dim = 2u * n_k_heads * k_dim + n_v_heads * v_dim;
+    const u32 val_dim = n_v_heads * v_dim;
+
+    std::vector<f32> conv_w(conv_dim * conv_k, 0.25f);
+    std::vector<f32> a_log(n_v_heads, -1.0f);
+    std::vector<f32> dt_bias(n_v_heads, 0.1f);
+    std::vector<f32> norm_w(v_dim, 1.0f);
+
+    DeltaNetParams params;
+    params.num_key_heads = n_k_heads;
+    params.num_value_heads = n_v_heads;
+    params.key_head_dim = k_dim;
+    params.value_head_dim = v_dim;
+    params.conv_kernel_dim = conv_k;
+    params.rms_norm_eps = 1e-6f;
+    params.conv1d_weight = conv_w.data();
+    params.a_log = a_log.data();
+    params.dt_bias = dt_bias.data();
+    params.norm_weight = norm_w.data();
+
+    std::vector<f32> qkv(conv_dim, 0.5f);
+    std::vector<f32> alpha(n_v_heads, 0.2f);
+    std::vector<f32> beta(n_v_heads, 0.5f);
+    std::vector<f32> z_gate(val_dim, 1.0f);
+    std::vector<f32> out1(val_dim, 0.0f);
+    std::vector<f32> out2(val_dim, 0.0f);
+
+    WININFER_CHECK(deltanet_step(state, params, qkv.data(), alpha.data(), beta.data(), z_gate.data(), out1.data()).is_ok());
+    WININFER_CHECK(state.step_count == 1);
+
+    f32 state_norm = 0.0f;
+    for (f32 s : state.recurrent_state) {
+        WININFER_CHECK(std::isfinite(s));
+        state_norm += std::fabs(s);
+    }
+    WININFER_CHECK(state_norm > 0.0f);
+
+    for (f32 v : out1) {
+        WININFER_CHECK(std::isfinite(v));
+    }
+
+    // Second step should produce different output because conv buffer and recurrent state updated
+    WININFER_CHECK(deltanet_step(state, params, qkv.data(), alpha.data(), beta.data(), z_gate.data(), out2.data()).is_ok());
+    WININFER_CHECK(state.step_count == 2);
+
+    f32 diff = 0.0f;
+    for (u32 i = 0; i < val_dim; ++i) {
+        WININFER_CHECK(std::isfinite(out2[i]));
+        diff += std::fabs(out2[i] - out1[i]);
+    }
+    WININFER_CHECK(diff > 1e-5f);
+}
+
+void test_qwen_sparse_attention() {
+    using namespace wininfer;
+    using namespace wininfer::attention;
+
+    // Small synthetic GQA: 4 Q heads, 2 KV heads, head_dim=8, rot_dim=4, indexer_budget=2
+    QwenSparseAttnParams params;
+    params.num_heads = 4;
+    params.num_kv_heads = 2;
+    params.head_dim = 8;
+    params.rot_dim = 4;
+    params.rope_theta = 10000.0f;
+    params.rope_interleaved = false;
+    params.apply_qk_norm = false;
+    params.indexer_n_heads = 2;
+    params.indexer_kv_heads = 1;
+    params.indexer_head_dim = 4;
+    params.indexer_budget = 2;
+
+    KvCacheLayer cache;
+    WININFER_CHECK(cache.init(8, params.num_kv_heads, params.head_dim, params.indexer_kv_heads, params.indexer_head_dim).is_ok());
+
+    const u32 q_dim = params.num_heads * params.head_dim;
+    const u32 kv_dim = params.num_kv_heads * params.head_dim;
+    const u32 iq_dim = params.indexer_n_heads * params.indexer_head_dim;
+    const u32 ik_dim = params.indexer_kv_heads * params.indexer_head_dim;
+
+    // Step 0: single token -> output must equal V[0] exactly (softmax over 1 token is 1.0)
+    std::vector<f32> q(q_dim, 0.25f);
+    std::vector<f32> k(kv_dim, 0.5f);
+    std::vector<f32> v0(kv_dim);
+    for (u32 i = 0; i < kv_dim; ++i) {
+        v0[i] = static_cast<f32>(i + 1);
+    }
+    std::vector<f32> idx_q(iq_dim, 1.0f);
+    std::vector<f32> idx_k(ik_dim, 1.0f);
+    std::vector<f32> out(q_dim, 0.0f);
+
+    WININFER_CHECK(qwen_sparse_attention_step(
+        cache, params, 0, q.data(), k.data(), v0.data(), nullptr, idx_q.data(), idx_k.data(), out.data()).is_ok());
+    WININFER_CHECK(cache.seq_len == 1);
+
+    // GQA group_size = 2: heads 0,1 attend to kv_head 0; heads 2,3 attend to kv_head 1
+    for (u32 h = 0; h < params.num_heads; ++h) {
+        const u32 kv_h = h / 2;
+        for (u32 d = 0; d < params.head_dim; ++d) {
+            const f32 expected = v0[kv_h * params.head_dim + d];
+            WININFER_CHECK(std::fabs(out[h * params.head_dim + d] - expected) < 1e-5f);
+        }
+    }
+
+    // Steps 1 and 2: exercises seq_len > indexer_budget (sparse selection)
+    for (u32 pos = 1; pos <= 2; ++pos) {
+        std::fill(q.begin(), q.end(), 0.1f * static_cast<f32>(pos + 1));
+        std::fill(k.begin(), k.end(), 0.2f * static_cast<f32>(pos + 1));
+        std::vector<f32> v(kv_dim, static_cast<f32>(pos + 1));
+        std::fill(idx_k.begin(), idx_k.end(), static_cast<f32>(pos));
+        WININFER_CHECK(qwen_sparse_attention_step(
+            cache, params, pos, q.data(), k.data(), v.data(), nullptr, idx_q.data(), idx_k.data(), out.data()).is_ok());
+        for (f32 val : out) {
+            WININFER_CHECK(std::isfinite(val));
+        }
+    }
+    WININFER_CHECK(cache.seq_len == 3);
+}
+
+void test_bpe_tokenizer() {
+    using namespace wininfer;
+    using namespace wininfer::tokenizer;
+
+    // Synthetic GPT-2 byte-level vocab
+    // Note: space ' ' (0x20) maps to U+0120 ("Ġ" = UTF-8 \xC4\xA0)
+    const std::string g_space = "\xC4\xA0";
+    std::vector<std::string> tokens = {
+        "<unk>",                // 0
+        "<|endoftext|>",        // 1
+        "<|im_start|>",         // 2
+        "<|im_end|>",           // 3
+        "h",                    // 4
+        "e",                    // 5
+        "l",                    // 6
+        "o",                    // 7
+        "w",                    // 8
+        "r",                    // 9
+        "d",                    // 10
+        g_space,                // 11
+        "he",                   // 12
+        "ll",                   // 13
+        "hello",                // 14
+        g_space + "w",          // 15
+        g_space + "world",      // 16
+        g_space + "wo",         // 17
+        g_space + "wor",        // 18
+        g_space + "worl",       // 19
+        "hel",                  // 20
+        "hell",                 // 21
+        "\xC4\x8A"              // 22: '\n' (0x0A -> U+010A)
+    };
+    std::vector<i32> token_types(tokens.size(), 1);
+    token_types[0] = 2;
+    token_types[1] = 3;
+    token_types[2] = 3;
+    token_types[3] = 3;
+
+    std::vector<std::string> merges = {
+        "h e",
+        "he l",
+        "hel l",
+        "hell o",
+        g_space + " w",
+        g_space + "w o",
+        g_space + "wo r",
+        g_space + "wor l",
+        g_space + "worl d"
+    };
+
+    auto res = BpeTokenizer::from_vocab(tokens, merges, token_types, 1, 1, 1, 0, false);
+    WININFER_CHECK(res.is_ok());
+    const BpeTokenizer& tok = res.value();
+
+    const std::string input = "<|im_start|>hello world<|im_end|>";
+    const std::vector<u32> ids = tok.encode(input);
+    WININFER_CHECK(ids.size() == 4);
+    WININFER_CHECK(ids[0] == 2);   // <|im_start|>
+    WININFER_CHECK(ids[1] == 14);  // hello
+    WININFER_CHECK(ids[2] == 16);  // " world"
+    WININFER_CHECK(ids[3] == 3);   // <|im_end|>
+
+    WININFER_CHECK(tok.decode(ids, false) == input);
+    WININFER_CHECK(tok.decode(ids, true) == "hello world");
+
+    const std::string chat = tok.format_chatml({{"user", "hello"}}, true);
+    WININFER_CHECK(chat == "<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n");
+}
+
+void test_sampler() {
+    using namespace wininfer;
+    using namespace wininfer::sampler;
+
+    const f32 logits[5] = {1.0f, 5.0f, 2.0f, 4.5f, -1.0f};
+
+    // 1. Greedy argmax
+    SamplerConfig greedy_cfg;
+    greedy_cfg.temperature = 0.0f;
+    Sampler greedy(greedy_cfg);
+    WININFER_CHECK(greedy.sample(logits, 5) == 1);
+
+    // Repetition penalty pushes token 1 below token 3
+    greedy_cfg.repeat_penalty = 2.0f;
+    greedy.set_config(greedy_cfg);
+    WININFER_CHECK(greedy.sample(logits, 5, {1}) == 3);
+
+    // 2. Deterministic seeded top-k / top-p
+    SamplerConfig stoch_cfg;
+    stoch_cfg.temperature = 0.8f;
+    stoch_cfg.top_k = 3;
+    stoch_cfg.top_p = 0.9f;
+    stoch_cfg.seed = 12345;
+
+    Sampler s1(stoch_cfg);
+    Sampler s2(stoch_cfg);
+    for (int i = 0; i < 10; ++i) {
+        const u32 t1 = s1.sample(logits, 5);
+        const u32 t2 = s2.sample(logits, 5);
+        WININFER_CHECK(t1 == t2);
+        WININFER_CHECK(t1 < 5);
+    }
+}
+
+void test_real_gguf_shard() {
+    using namespace wininfer;
+    const std::filesystem::path shard_path =
+        R"(D:\WinInfer\models\qwen4-35b-a3b\verified\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf)";
+    if (!std::filesystem::exists(shard_path)) {
+        std::cout << "[SKIP] real GGUF shard not found at " << shard_path.string() << "\n";
+        return;
+    }
+
+    auto gguf_res = GgufFile::parse_file(shard_path);
+    WININFER_CHECK(gguf_res.is_ok());
+    const GgufFile& gguf = gguf_res.value();
+
+    auto cfg_res = qwen4::Qwen4Config::from_gguf(gguf);
+    WININFER_CHECK(cfg_res.is_ok());
+    const qwen4::Qwen4Config& cfg = cfg_res.value();
+
+    WININFER_CHECK(cfg.num_hidden_layers == 40);
+    WININFER_CHECK(cfg.hidden_size == 2048);
+    WININFER_CHECK(cfg.ple_embed_dim == 128);
+    WININFER_CHECK(cfg.num_experts == 256);
+    WININFER_CHECK(cfg.num_experts_per_tok == 8);
+    WININFER_CHECK(cfg.moe_intermediate_size == 512);
+    WININFER_CHECK(cfg.shared_expert_intermediate_size == 512);
+    WININFER_CHECK(cfg.full_attention_interval == 4);
+    WININFER_CHECK(cfg.hc_count == 4);
+    WININFER_CHECK(cfg.hc_lowrank == 256);
+    WININFER_CHECK(cfg.num_attention_heads == 16);
+    WININFER_CHECK(cfg.num_key_value_heads == 2);
+    WININFER_CHECK(cfg.head_dim == 256);
+    WININFER_CHECK(cfg.rot_dim() == 64);
+    WININFER_CHECK(cfg.indexer_n_heads == 4);
+    WININFER_CHECK(cfg.indexer_head_dim == 128);
+    WININFER_CHECK(cfg.indexer_budget == 2048);
+    WININFER_CHECK(cfg.linear_conv_kernel_dim == 4);
+    WININFER_CHECK(cfg.linear_num_key_heads == 16);
+    WININFER_CHECK(cfg.linear_num_value_heads == 32);
+    WININFER_CHECK(cfg.linear_key_head_dim == 128);
+    WININFER_CHECK(cfg.heads_per_ngram == 8);
+    WININFER_CHECK(cfg.ngram_size == 3);
+    std::cout << "[INFO] ple_layer_ids.size=" << cfg.ple_layer_ids.size() << ":";
+    for (u32 id : cfg.ple_layer_ids) {
+        std::cout << " " << id;
+    }
+    std::cout << "\n";
+    WININFER_CHECK(!cfg.ple_layer_ids.empty());
+
+    auto tok_res = tokenizer::BpeTokenizer::from_gguf(gguf);
+    WININFER_CHECK(tok_res.is_ok());
+    const tokenizer::BpeTokenizer& tok = tok_res.value();
+    WININFER_CHECK(tok.vocab_size() == cfg.vocab_size);
+
+    const std::string prompt = tok.format_chatml({{"user", "Hello Qwen4!"}}, true);
+    const std::vector<u32> ids = tok.encode(prompt);
+    WININFER_CHECK(!ids.empty());
+    WININFER_CHECK(tok.decode(ids, false) == prompt);
+    std::cout << "[PASS] real GGUF shard 00001 verified (vocab=" << tok.vocab_size()
+              << ", encoded_tokens=" << ids.size() << ")\n";
+}
+
+}  // namespace
+
+int main() {
+    test_qwen4_config();
+    test_moe_router_and_layer();
+    test_deltanet_step();
+    test_qwen_sparse_attention();
+    test_bpe_tokenizer();
+    test_sampler();
+    test_real_gguf_shard();
+
+    std::cout << "[PASS] wininfer_test_qwen4_arch\n";
+    return 0;
+}
