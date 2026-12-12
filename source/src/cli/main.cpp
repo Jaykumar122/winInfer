@@ -178,6 +178,37 @@ int cmd_run(int argc, char** argv) {
         if (a == "--mtp-adaptive") {
             cfg.mtp_adaptive = true;
         }
+        if (a == "--mtp-cascade") {
+            cfg.mtp_cascade_utility = true;
+        }
+        if (a == "--routing-stats") {
+            cfg.enable_routing_stats = true;
+        }
+        if (a == "--prefetch-budget" && i + 1 < argc) {
+            cfg.predictor_budget = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
+        if (a == "--prefetch-conf" && i + 1 < argc) {
+            cfg.predictor_confidence = std::stof(argv[++i]);
+        }
+        if (a == "--mode" && i + 1 < argc) {
+            cfg.runtime_mode = argv[++i];
+            if (cfg.runtime_mode == "predictive-prefetch") {
+                cfg.enable_expert_predictor = true;
+                cfg.enable_routing_stats = true;
+            } else if (cfg.runtime_mode == "adaptive-mtp") {
+                cfg.mtp_cascade_utility = true;
+            } else if (cfg.runtime_mode == "speculative-prefetch") {
+                cfg.enable_expert_predictor = true;
+                cfg.enable_speculative_prefetch = true;
+                cfg.enable_routing_stats = true;
+                cfg.mtp_cascade_utility = true;
+            } else if (cfg.runtime_mode == "predictive-hybrid") {
+                cfg.enable_expert_predictor = true;
+                cfg.enable_speculative_prefetch = true;
+                cfg.enable_routing_stats = true;
+                cfg.mtp_cascade_utility = true;
+            }
+        }
     }
     wininfer::runtime::Qwen4Engine engine;
 
@@ -218,7 +249,9 @@ int cmd_run(int argc, char** argv) {
                   << " prefill_tok_s=" << stats.prefill_tok_per_s
                   << " decode_tok_s=" << stats.decode_tok_per_s << "\n"
                   << "  median_itl_ms=" << stats.median_itl_ms
-                  << " p95_itl_ms=" << stats.p95_itl_ms << "\n"
+                  << " p90_itl_ms=" << stats.p90_itl_ms
+                  << " p95_itl_ms=" << stats.p95_itl_ms
+                  << " p99_itl_ms=" << stats.p99_itl_ms << "\n"
                   << "  ple_hits=" << stats.ple_cache_hits
                   << " ple_misses=" << stats.ple_cache_misses << "\n"
                   << "  peak_ram_mb=" << stats.peak_ram_mb
@@ -234,6 +267,24 @@ int cmd_run(int argc, char** argv) {
                       << "  draft_ms=" << stats.mtp_draft_ms
                       << " verify_ms=" << stats.mtp_verify_ms
                       << " accepted_tok_s=" << stats.mtp_accept_tok_per_s << "\n";
+        }
+        if (cfg.enable_routing_stats && stats.routing_stats.total_steps > 0) {
+            const auto& rs = stats.routing_stats;
+            std::cout << "--- Routing & Predictor Stats ---\n"
+                      << "  total_selections=" << rs.total_router_selections
+                      << " adjacent_reuse=" << (rs.adjacent_reuse_rate() * 100.0) << "%"
+                      << " avg_unique_per_layer=" << rs.avg_unique_experts_per_layer() << "\n"
+                      << "  pred_issued=" << rs.total_predictions_issued
+                      << " pred_hits=" << rs.prediction_hits
+                      << " precision=" << (rs.precision() * 100.0) << "%"
+                      << " recall=" << (rs.recall() * 100.0) << "%\n"
+                      << "  bytes_useful_mb=" << (static_cast<double>(rs.bytes_useful) / (1024.0 * 1024.0))
+                      << " bytes_wasted_mb=" << (static_cast<double>(rs.bytes_wasted) / (1024.0 * 1024.0))
+                      << " predictor_ms=" << (rs.predictor_time_us / 1000.0) << "\n";
+            if (rs.verify_steps > 0) {
+                std::cout << "  verify_avg_unique=" << rs.avg_verify_union_per_layer()
+                          << " verify_steps=" << rs.verify_steps << "\n";
+            }
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

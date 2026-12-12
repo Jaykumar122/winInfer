@@ -1,0 +1,23 @@
+{
+  "campaign": "006",
+  "baseline_commit": "3fd9ca7229f96f869d39ffc1198d4486eec8ded5",
+  "model": {
+    "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "quantization": "Q4_K_M",
+    "mtp_sidecar": "mtp-Qwen4-35B-A3B-Q4_0.gguf",
+    "mtp_sha256": "a0ffbc982c16e9a51d47a1cd71259ee1aef68bcf37f1435b1d6df23949e2ae57"
+  },
+  "runtime_modes": [
+    "baseline",
+    "predictive-prefetch",
+    "adaptive-mtp",
+    "speculative-prefetch",
+    "predictive-hybrid",
+    "experimental-quantized (guard only)"
+  ],
+  "default_recommended_configs": {
+    "ordinary_hybrid": "--mode predictive-prefetch --gpu-residency auto --threads 6 --prefill-batch 8",
+    "speculative_fastest": "--gpu-residency auto --mtp <mtp> --mtp-drafts 2 --mtp-adaptive --threads 6 --prefill-batch 8"
+  }
+}

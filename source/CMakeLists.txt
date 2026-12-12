@@ -91,6 +91,7 @@ endif()
 # Qwen4 Architecture, MoE, Attention, Recurrent, Tokenizer, Sampler (Agent D)
 add_library(wininfer_qwen4 STATIC
     src/qwen4/qwen4_config.cpp
+    src/moe/expert_predictor.cpp
     src/moe/moe_router.cpp
     src/recurrent/gated_deltanet.cpp
     src/attention/qwen_sparse_attn.cpp
@@ -179,6 +180,10 @@ if(WININFER_BUILD_TESTS)
     add_executable(wininfer_test_mtp tests/test_mtp.cpp)
     target_link_libraries(wininfer_test_mtp PRIVATE wininfer_mtp)
     add_test(NAME wininfer_test_mtp COMMAND wininfer_test_mtp)
+
+    add_executable(wininfer_test_predictor tests/test_predictor.cpp)
+    target_link_libraries(wininfer_test_predictor PRIVATE wininfer_qwen4)
+    add_test(NAME wininfer_test_predictor COMMAND wininfer_test_predictor)
 endif()
 
 if(WININFER_BUILD_BENCHMARKS)

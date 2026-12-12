@@ -614,7 +614,23 @@ Status run_moe_layer(
         weights.shared_intermediate_size);
     ++ws.total_dispatches;
 
-    // 1. Router GEMV + zero-alloc top-k softmax selection
+    // 1. Optional APEX/STEP confidence-driven prefetch (non-authoritative: hints only)
+    if (ws.predictor != nullptr && ws.predictor->config().enabled) {
+        const u64 gs = resolve_expert_stride(
+            weights.gate_expert_stride_bytes, weights.gate_exps_type, weights.moe_intermediate_size, weights.hidden_size);
+        const u64 us = resolve_expert_stride(
+            weights.up_expert_stride_bytes, weights.up_exps_type, weights.moe_intermediate_size, weights.hidden_size);
+        const u64 ds = resolve_expert_stride(
+            weights.down_expert_stride_bytes, weights.down_exps_type, weights.hidden_size, weights.moe_intermediate_size);
+        ws.predictor->prefetch_experts(
+            ws.layer_idx,
+            weights.gate_exps_data, gs,
+            weights.up_exps_data, us,
+            weights.down_exps_data, ds,
+            ws.predictor->config().prefetch_budget);
+    }
+
+    // 1b. Router GEMV + zero-alloc top-k softmax selection (authoritative)
     const auto t_r0 = ws.profile_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     Status st = cpu::gemv_quant_avx2(
         pool,
@@ -676,6 +692,9 @@ Status run_moe_layer(
                     ws.selected_weights[k] *= inv_wsum;
                 }
             }
+        }
+        if (ws.predictor != nullptr && ws.predictor->active()) {
+            ws.predictor->observe(ws.layer_idx, ws.selected_indices.data(), ws.selected_weights.data(), weights.top_k);
         }
     }
 
@@ -1096,6 +1115,10 @@ Status run_moe_layer_batch(
         }
         ws.batch_unique_experts.push_back({exp_id, i, j - i});
         i = j;
+    }
+
+    if (ws.predictor != nullptr && ws.predictor->active()) {
+        ws.predictor->observe_verify_union(ws.layer_idx, static_cast<u32>(ws.batch_unique_experts.size()), total_assign);
     }
 
     if (ws.profile_timing) {

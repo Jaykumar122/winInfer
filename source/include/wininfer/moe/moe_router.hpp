@@ -4,6 +4,7 @@
 #include "wininfer/core/status.hpp"
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
+#include "wininfer/moe/expert_predictor.hpp"
 
 #include <array>
 #include <vector>
@@ -112,6 +113,8 @@ struct MoeWorkspace {
     f64 routed_b1_ms = 0.0;
     f64 routed_b2_ms = 0.0;
     f64 shared_ms = 0.0;
+    ExpertPredictor* predictor = nullptr;
+    u32 layer_idx = 0;
 
     void reset_profile_timers() noexcept {
         router_ms = 0.0;

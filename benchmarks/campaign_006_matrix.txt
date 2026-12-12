@@ -1,0 +1,576 @@
+﻿=== C06: BASELINE_HYBRID_AUTO (P3, 5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:21:00 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:657
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:21:00 [INFO] [Runtime] Qwen4Engine loaded in 1530.123800 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1530.21 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1920.48 prefill_tok_s=10.414 decode_tok_s=9.60179
+  median_itl_ms=102.721 p90_itl_ms=118.723 p95_itl_ms=127.315 p99_itl_ms=170.874
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1126.17 prefill_tok_s=17.7593 decode_tok_s=10.3793
+  median_itl_ms=92.8964 p90_itl_ms=105.086 p95_itl_ms=115.414 p99_itl_ms=247.712
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1136.56 prefill_tok_s=17.5969 decode_tok_s=10.2741
+  median_itl_ms=92.5595 p90_itl_ms=119.861 p95_itl_ms=130.456 p99_itl_ms=173.746
+  ple_hits=2802 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1016.68 prefill_tok_s=19.6719 decode_tok_s=10.8968
+  median_itl_ms=91.1411 p90_itl_ms=100.762 p95_itl_ms=106.392 p99_itl_ms=121.52
+  ple_hits=4131 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1056.82 prefill_tok_s=18.9247 decode_tok_s=10.9103
+  median_itl_ms=90.9946 p90_itl_ms=101.645 p95_itl_ms=105.911 p99_itl_ms=118.342
+  ple_hits=5460 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+
+=== C06: PREDICTIVE_PREFETCH (P3, 5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:21:41 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1018
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:21:41 [INFO] [Runtime] Qwen4Engine loaded in 1500.997700 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1501.07 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1785.84 prefill_tok_s=11.1992 decode_tok_s=9.74914
+  median_itl_ms=101.828 p90_itl_ms=120.546 p95_itl_ms=124.516 p99_itl_ms=132.909
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.4788
+  verify_avg_unique=28.5 verify_steps=120
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1012.42 prefill_tok_s=19.7546 decode_tok_s=10.6204
+  median_itl_ms=92.4135 p90_itl_ms=111.79 p95_itl_ms=117.993 p99_itl_ms=127.037
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.4239
+  verify_avg_unique=28.5 verify_steps=120
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1116.72 prefill_tok_s=17.9096 decode_tok_s=10.9127
+  median_itl_ms=91.5709 p90_itl_ms=100.734 p95_itl_ms=102.089 p99_itl_ms=128.575
+  ple_hits=2802 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.2412
+  verify_avg_unique=28.5 verify_steps=120
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1085.34 prefill_tok_s=18.4274 decode_tok_s=10.7282
+  median_itl_ms=92.0664 p90_itl_ms=105.114 p95_itl_ms=111.882 p99_itl_ms=115.658
+  ple_hits=4131 ple_misses=1185
+  peak_ram_mb=10776 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.3721
+  verify_avg_unique=28.5 verify_steps=120
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1102.61 prefill_tok_s=18.1388 decode_tok_s=10.1889
+  median_itl_ms=98.1975 p90_itl_ms=110.05 p95_itl_ms=113.185 p99_itl_ms=145.718
+  ple_hits=5460 ple_misses=1185
+  peak_ram_mb=10776 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.8884
+  verify_avg_unique=28.5 verify_steps=120
+
+=== C06: ADAPTIVE_MTP_CASCADE (P3, 5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:22:21 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1391
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:22:21 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 02:22:21 [INFO] [Runtime] Qwen4Engine loaded in 1581.010700 ms, WorkingSet=3010 MB
+Loaded Qwen4 model in 1581.04 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns! The square of an integer. This is a trivial request. I should just provide the function, maybe with a brief explanation and an example. Keep it concise — no need for excessive elaboration.
+
+I could offer a couple of variants (using `**2`
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1793.78 prefill_tok_s=11.1496 decode_tok_s=8.98352
+  median_itl_ms=96.9344 p90_itl_ms=118.695 p95_itl_ms=199.733 p99_itl_ms=457.246
+  ple_hits=106 ple_misses=1305
+  peak_ram_mb=11660 peak_vram_mb=2088 cpu_ops=114558 gpu_ops=7263
+--- MTP Speculative Decoding ---
+  draft_steps=23 total_drafts=26 accepted_drafts=21 accept_rate=80.7692%
+  draft_ms=301.838 verify_ms=4427.74 accepted_tok_s=2.94772
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square! of an integer. This is a trivial request. I should just provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1050.28 prefill_tok_s=19.0425 decode_tok_s=10.4407
+  median_itl_ms=93.3749 p90_itl_ms=106.397 p95_itl_ms=143.63 p99_itl_ms=233.12
+  ple_hits=1268 ple_misses=1553
+  peak_ram_mb=12207 peak_vram_mb=2088 cpu_ops=113624 gpu_ops=7204
+--- MTP Speculative Decoding ---
+  draft_steps=10 total_drafts=15 accepted_drafts=10 accept_rate=66.6667%
+  draft_ms=158.951 verify_ms=1714.79 accepted_tok_s=1.63137
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function! Let me write it clearly and maybe add a bit of useful context.</think>Here's a simple function that returns the square of! an integer:
+
+```python
+def square(n):!
+    """Return the square of! integer n."""
+    return n * n
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=984.716 prefill_tok_s=20.3104 decode_tok_s=9.45826
+  median_itl_ms=95.5931 p90_itl_ms=120.849 p95_itl_ms=161.663 p99_itl_ms=283.571
+  ple_hits=1917 ple_misses=2330
+  peak_ram_mb=13388 peak_vram_mb=2088 cpu_ops=115720 gpu_ops=7339
+--- MTP Speculative Decoding ---
+  draft_steps=18 total_drafts=27 accepted_drafts=21 accept_rate=77.7778%
+  draft_ms=294.377 verify_ms=3838.77 accepted_tok_s=3.10349
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns! The square of an integer. This is a trivial request. I should just provide the function, maybe with a brief explanation and an example. Keep it concise — no need for excessive elaboration.
+
+I could offer a couple of variants (using `**2`
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=947.565 prefill_tok_s=21.1067 decode_tok_s=10.0444
+  median_itl_ms=95.2268 p90_itl_ms=112.434 p95_itl_ms=137.582 p99_itl_ms=271.783
+  ple_hits=3296 ple_misses=2330
+  peak_ram_mb=13395 peak_vram_mb=2088 cpu_ops=110722 gpu_ops=7018
+--- MTP Speculative Decoding ---
+  draft_steps=5 total_drafts=9 accepted_drafts=6 accept_rate=66.6667%
+  draft_ms=95.9916 verify_ms=1163.93 accepted_tok_s=0.941667
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square! of an integer. This is a trivial request. I should just provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1031.61 prefill_tok_s=19.3872 decode_tok_s=10.7078
+  median_itl_ms=91.9672 p90_itl_ms=109.83 p95_itl_ms=117.473 p99_itl_ms=215.526
+  ple_hits=4706 ple_misses=2330
+  peak_ram_mb=13396 peak_vram_mb=2088 cpu_ops=113624 gpu_ops=7204
+--- MTP Speculative Decoding ---
+  draft_steps=10 total_drafts=15 accepted_drafts=10 accept_rate=66.6667%
+  draft_ms=147.738 verify_ms=1691.34 accepted_tok_s=1.67309
+
+=== C06: PREDICTIVE_HYBRID (P3, 5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:23:03 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1780
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:23:04 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+Loaded Qwen4 model in 1542.7 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+2026-12-13 02:23:04 [INFO] [Runtime] Qwen4Engine loaded in 1542.664900 ms, WorkingSet=3011 MB
+Output: <think>The user wants a simple Python function! Let me write it clearly and maybe add a bit of useful context.</think>Here's a simple function that returns the square of an integer:
+
+```python
+def square(n):
+    """Return the square of an integer."""
+    return n * n
+```
+
+
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1835.44 prefill_tok_s=10.8966 decode_tok_s=9.20714
+  median_itl_ms=106.004 p90_itl_ms=125.231 p95_itl_ms=134.882 p99_itl_ms=223.761
+  ple_hits=184 ple_misses=1161
+  peak_ram_mb=11977 peak_vram_mb=2088 cpu_ops=108054 gpu_ops=6847
+--- MTP Speculative Decoding ---
+  draft_steps=4 total_drafts=6 accepted_drafts=5 accept_rate=83.3333%
+  draft_ms=62.3116 verify_ms=925.747 accepted_tok_s=0.719308
+--- Routing & Predictor Stats ---
+  total_selections=17504 adjacent_reuse=38.9111% avg_unique_per_layer=93.95
+  pred_issued=9505 pred_hits=4565 precision=48.0274% recall=26.0798%
+  bytes_useful_mb=10271.2 bytes_wasted_mb=11115 predictor_ms=7.2181
+  verify_avg_unique=20.575 verify_steps=280
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns! The square of an integer. This is a trivial request. I should just! provide the function, maybe with a! brief explanation and an example. Keep it concise — no need for excessive elaboration.
+
+I'll give the function, maybe mention `** 
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=962.853 prefill_tok_s=20.7716 decode_tok_s=10.3305
+  median_itl_ms=88.9548 p90_itl_ms=113.723 p95_itl_ms=219.038 p99_itl_ms=253.178
+  ple_hits=794 ple_misses=2010
+  peak_ram_mb=12982 peak_vram_mb=2088 cpu_ops=118114 gpu_ops=7492
+--- MTP Speculative Decoding ---
+  draft_steps=17 total_drafts=26 accepted_drafts=18 accept_rate=69.2308%
+  draft_ms=275.12 verify_ms=3049.26 accepted_tok_s=2.90545
+--- Routing & Predictor Stats ---
+  total_selections=9416 adjacent_reuse=39.7727% avg_unique_per_layer=67.875
+  pred_issued=4978 pred_hits=2302 precision=46.2435% recall=24.4477%
+  bytes_useful_mb=5179.5 bytes_wasted_mb=6021 predictor_ms=3.6184
+  verify_avg_unique=16.7563 verify_steps=800
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function! Let me write it clearly and maybe add a bit of useful context.</think>Here's a simple function that returns the square of an integer:
+
+```python
+def square(n):
+    """Return the square of an integer."""
+    return n * n
+```
+
+
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1033.64 prefill_tok_s=19.349 decode_tok_s=10.6137
+  median_itl_ms=92.8501 p90_itl_ms=102.288 p95_itl_ms=109.647 p99_itl_ms=252.212
+  ple_hits=2139 ple_misses=2026
+  peak_ram_mb=12995 peak_vram_mb=2088 cpu_ops=109368 gpu_ops=6931
+--- MTP Speculative Decoding ---
+  draft_steps=4 total_drafts=7 accepted_drafts=5 accept_rate=71.4286%
+  draft_ms=71.3304 verify_ms=797.344 accepted_tok_s=0.829194
+--- Routing & Predictor Stats ---
+  total_selections=17512 adjacent_reuse=38.8876% avg_unique_per_layer=93.95
+  pred_issued=9509 pred_hits=4567 precision=48.0282% recall=26.0793%
+  bytes_useful_mb=10275.8 bytes_wasted_mb=11119.5 predictor_ms=7.2513
+  verify_avg_unique=21.0643 verify_steps=280
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns! The square of an integer. This is a trivial request. I should just provide the function, maybe with a brief explanation and an example. Keep it concise — no need for excessive elaboration.
+
+I could offer a couple of variants (using `**2`
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=989.439 prefill_tok_s=20.2135 decode_tok_s=10.0591
+  median_itl_ms=95.2695 p90_itl_ms=113.052 p95_itl_ms=117.823 p99_itl_ms=248.003
+  ple_hits=3303 ple_misses=2273
+  peak_ram_mb=13209 peak_vram_mb=2088 cpu_ops=113428 gpu_ops=7191
+--- MTP Speculative Decoding ---
+  draft_steps=7 total_drafts=12 accepted_drafts=7 accept_rate=58.3333%
+  draft_ms=129.402 verify_ms=1383.59 accepted_tok_s=1.10021
+--- Routing & Predictor Stats ---
+  total_selections=15960 adjacent_reuse=41.391% avg_unique_per_layer=77.9
+  pred_issued=8788 pred_hits=4359 precision=49.6017% recall=27.312%
+  bytes_useful_mb=9807.75 bytes_wasted_mb=9965.25 predictor_ms=6.8923
+  verify_avg_unique=19.7275 verify_steps=400
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function! Let me write it clearly and maybe add a bit of useful context.</think>Here's a simple function that returns the square of an integer:
+
+```python
+def square(n):
+    """Return the square of an integer.
+
+    Args:
+        n: An
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1006.27 prefill_tok_s=19.8754 decode_tok_s=10.4092
+  median_itl_ms=92.0098 p90_itl_ms=108.788 p95_itl_ms=122.627 p99_itl_ms=208.498
+  ple_hits=4545 ple_misses=2424
+  peak_ram_mb=13461 peak_vram_mb=2088 cpu_ops=112152 gpu_ops=7109
+--- MTP Speculative Decoding ---
+  draft_steps=8 total_drafts=11 accepted_drafts=8 accept_rate=72.7273%
+  draft_ms=113.572 verify_ms=1370.44 accepted_tok_s=1.30116
+--- Routing & Predictor Stats ---
+  total_selections=15640 adjacent_reuse=38.7724% avg_unique_per_layer=87.4
+  pred_issued=8610 pred_hits=4202 precision=48.8037% recall=26.867%
+  bytes_useful_mb=9454.5 bytes_wasted_mb=9918 predictor_ms=6.5426
+  verify_avg_unique=18.0341 verify_steps=440
+
+=== C06: P1_PREDICTIVE_HYBRID (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:23:45 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:2173
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:23:45 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 02:23:45 [INFO] [Runtime] Qwen4Engine loaded in 1525.783800 ms, WorkingSet=3011 MB
+Loaded Qwen4 model in 1525.82 ms
+=== Run 1/5 ===
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=2458.38 prefill_tok_s=8.94899 decode_tok_s=7.07439
+  median_itl_ms=120.26 p90_itl_ms=175.74 p95_itl_ms=305.534 p99_itl_ms=305.534
+  ple_hits=16 ple_misses=561
+  peak_ram_mb=9121 peak_vram_mb=2088 cpu_ops=46818 gpu_ops=2951
+--- MTP Speculative Decoding ---
+  draft_steps=3 total_drafts=4 accepted_drafts=1 accept_rate=25%
+  draft_ms=41.417 verify_ms=665.731 accepted_tok_s=0.643126
+--- Routing & Predictor Stats ---
+  total_selections=2448 adjacent_reuse=36.3154% avg_unique_per_layer=31.5
+  pred_issued=1346 pred_hits=706 precision=52.4517% recall=28.8399%
+  bytes_useful_mb=1588.5 bytes_wasted_mb=1440 predictor_ms=0.7053
+  verify_avg_unique=22.7833 verify_steps=240
+=== Run 2/5 ===
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1177.34 prefill_tok_s=18.6862 decode_tok_s=9.31108
+  median_itl_ms=92.968 p90_itl_ms=100.629 p95_itl_ms=230.608 p99_itl_ms=230.608
+  ple_hits=577 ple_misses=561
+  peak_ram_mb=9133 peak_vram_mb=2088 cpu_ops=45426 gpu_ops=2862
+--- MTP Speculative Decoding ---
+  draft_steps=1 total_drafts=2 accepted_drafts=0 accept_rate=0%
+  draft_ms=20.5338 verify_ms=209.827 accepted_tok_s=0
+--- Routing & Predictor Stats ---
+  total_selections=3384 adjacent_reuse=36.909% avg_unique_per_layer=36.7
+  pred_issued=1882 pred_hits=1016 precision=53.9851% recall=30.0236%
+  bytes_useful_mb=2286 bytes_wasted_mb=1948.5 predictor_ms=1.0387
+  verify_avg_unique=27.4438 verify_steps=160
+=== Run 3/5 ===
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1225.63 prefill_tok_s=17.95 decode_tok_s=9.19284
+  median_itl_ms=93.7994 p90_itl_ms=115.604 p95_itl_ms=229.245 p99_itl_ms=229.245
+  ple_hits=1138 ple_misses=561
+  peak_ram_mb=9133 peak_vram_mb=2088 cpu_ops=45426 gpu_ops=2862
+--- MTP Speculative Decoding ---
+  draft_steps=1 total_drafts=2 accepted_drafts=0 accept_rate=0%
+  draft_ms=19.8983 verify_ms=209.107 accepted_tok_s=0
+--- Routing & Predictor Stats ---
+  total_selections=3384 adjacent_reuse=36.909% avg_unique_per_layer=36.7
+  pred_issued=1882 pred_hits=1016 precision=53.9851% recall=30.0236%
+  bytes_useful_mb=2286 bytes_wasted_mb=1948.5 predictor_ms=1.0237
+  verify_avg_unique=27.4438 verify_steps=160
+=== Run 4/5 ===
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1157.26 prefill_tok_s=19.0105 decode_tok_s=9.65824
+  median_itl_ms=92.5618 p90_itl_ms=101.151 p95_itl_ms=198.257 p99_itl_ms=198.257
+  ple_hits=1699 ple_misses=561
+  peak_ram_mb=9133 peak_vram_mb=2088 cpu_ops=45426 gpu_ops=2862
+--- MTP Speculative Decoding ---
+  draft_steps=1 total_drafts=2 accepted_drafts=0 accept_rate=0%
+  draft_ms=19.1516 verify_ms=178.86 accepted_tok_s=0
+--- Routing & Predictor Stats ---
+  total_selections=3384 adjacent_reuse=36.909% avg_unique_per_layer=36.7
+  pred_issued=1882 pred_hits=1016 precision=53.9851% recall=30.0236%
+  bytes_useful_mb=2286 bytes_wasted_mb=1948.5 predictor_ms=1.0221
+  verify_avg_unique=27.4438 verify_steps=160
+=== Run 5/5 ===
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1142.66 prefill_tok_s=19.2534 decode_tok_s=8.82925
+  median_itl_ms=91.7541 p90_itl_ms=160.97 p95_itl_ms=221.507 p99_itl_ms=221.507
+  ple_hits=2276 ple_misses=561
+  peak_ram_mb=9133 peak_vram_mb=2088 cpu_ops=46818 gpu_ops=2951
+--- MTP Speculative Decoding ---
+  draft_steps=3 total_drafts=4 accepted_drafts=1 accept_rate=25%
+  draft_ms=38.5432 verify_ms=492.612 accepted_tok_s=0.802659
+--- Routing & Predictor Stats ---
+  total_selections=2448 adjacent_reuse=36.3154% avg_unique_per_layer=31.5
+  pred_issued=1346 pred_hits=706 precision=52.4517% recall=28.8399%
+  bytes_useful_mb=1588.5 bytes_wasted_mb=1440 predictor_ms=0.7096
+  verify_avg_unique=22.7833 verify_steps=240
+
+=== C06: P2_PREDICTIVE_HYBRID (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:24:02 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:2566
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:2...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:24:02 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 02:24:02 [INFO] [Runtime] Qwen4Engine loaded in 1519.042700 ms, WorkingSet=3011 MB
+Loaded Qwen4 model in 1519.07 ms
+=== Run 1/5 ===
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question! The answer is Paris!</think>Paris
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=16
+  ttft_ms=2118.6 prefill_tok_s=9.44017 decode_tok_s=9.36661
+  median_itl_ms=104.599 p90_itl_ms=118.461 p95_itl_ms=118.461 p99_itl_ms=118.461
+  ple_hits=0 ple_misses=577
+  peak_ram_mb=9485 peak_vram_mb=2088 cpu_ops=47058 gpu_ops=2969
+--- MTP Speculative Decoding ---
+  draft_steps=5 total_drafts=8 accepted_drafts=8 accept_rate=100%
+  draft_ms=83.3155 verify_ms=1282.55 accepted_tok_s=4.68331
+--- Routing & Predictor Stats ---
+  total_selections=1216 adjacent_reuse=15.2138% avg_unique_per_layer=22.1
+  pred_issued=574 pred_hits=139 precision=24.216% recall=11.4309%
+  bytes_useful_mb=312.75 bytes_wasted_mb=978.75 predictor_ms=0.3127
+  verify_avg_unique=20.3125 verify_steps=320
+=== Run 2/5 ===
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question: capital of France. Answer with one city: Paris.</think>Paris!
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=23
+  ttft_ms=999.455 prefill_tok_s=20.0109 decode_tok_s=9.51625
+  median_itl_ms=93.0837 p90_itl_ms=120.029 p95_itl_ms=190.791 p99_itl_ms=254.625
+  ple_hits=530 ple_misses=784
+  peak_ram_mb=10093 peak_vram_mb=2088 cpu_ops=59996 gpu_ops=3793
+--- MTP Speculative Decoding ---
+  draft_steps=8 total_drafts=12 accepted_drafts=10 accept_rate=83.3333%
+  draft_ms=123.373 verify_ms=1537.54 accepted_tok_s=4.1375
+--- Routing & Predictor Stats ---
+  total_selections=2216 adjacent_reuse=25.0451% avg_unique_per_layer=31.875
+  pred_issued=1151 pred_hits=400 precision=34.7524% recall=18.0505%
+  bytes_useful_mb=900 bytes_wasted_mb=1689.75 predictor_ms=0.6608
+  verify_avg_unique=19.0114 verify_steps=440
+=== Run 3/5 ===
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question! The answer is Paris. They want one city as the answer.</think>Paris
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=24
+  ttft_ms=983.322 prefill_tok_s=20.3392 decode_tok_s=10.0917
+  median_itl_ms=79.9864 p90_itl_ms=122.79 p95_itl_ms=126.739 p99_itl_ms=179.176
+  ple_hits=1099 ple_misses=968
+  peak_ram_mb=10470 peak_vram_mb=2088 cpu_ops=61270 gpu_ops=3874
+--- MTP Speculative Decoding ---
+  draft_steps=9 total_drafts=12 accepted_drafts=10 accept_rate=83.3333%
+  draft_ms=128.063 verify_ms=1513.48 accepted_tok_s=4.20487
+--- Routing & Predictor Stats ---
+  total_selections=2216 adjacent_reuse=23.4206% avg_unique_per_layer=30.55
+  pred_issued=1132 pred_hits=429 precision=37.8975% recall=19.3592%
+  bytes_useful_mb=965.25 bytes_wasted_mb=1581.75 predictor_ms=0.6486
+  verify_avg_unique=18.1313 verify_steps=480
+=== Run 4/5 ===
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question: capital of France. Answer with one city: Paris.</think>Paris
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=22
+  ttft_ms=1073.71 prefill_tok_s=18.6269 decode_tok_s=10.4896
+  median_itl_ms=88.0829 p90_itl_ms=119.959 p95_itl_ms=119.959 p99_itl_ms=226.356
+  ple_hits=1780 ple_misses=1009
+  peak_ram_mb=10541 peak_vram_mb=2088 cpu_ops=58604 gpu_ops=3704
+--- MTP Speculative Decoding ---
+  draft_steps=7 total_drafts=10 accepted_drafts=7 accept_rate=70%
+  draft_ms=96.5038 verify_ms=1233.05 accepted_tok_s=3.33759
+--- Routing & Predictor Stats ---
+  total_selections=2832 adjacent_reuse=22.2811% avg_unique_per_layer=37.6
+  pred_issued=1426 pred_hits=521 precision=36.5358% recall=18.3969%
+  bytes_useful_mb=1172.25 bytes_wasted_mb=2036.25 predictor_ms=0.9442
+  verify_avg_unique=19.0875 verify_steps=400
+=== Run 5/5 ===
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question: capital of France. Answer with one city: Paris.</think>Paris
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=22
+  ttft_ms=1028.54 prefill_tok_s=19.445 decode_tok_s=12.8785
+  median_itl_ms=69.0281 p90_itl_ms=79.5474 p95_itl_ms=91.7006 p99_itl_ms=91.7006
+  ple_hits=2469 ple_misses=1009
+  peak_ram_mb=10590 peak_vram_mb=2088 cpu_ops=56332 gpu_ops=3561
+--- MTP Speculative Decoding ---
+  draft_steps=8 total_drafts=15 accepted_drafts=15 accept_rate=100%
+  draft_ms=148.416 verify_ms=1519.45 accepted_tok_s=8.7808
+--- Routing & Predictor Stats ---
+  total_selections=328 adjacent_reuse=7.0122% avg_unique_per_layer=131
+  pred_issued=102 pred_hits=11 precision=10.7843% recall=3.35366%
+  bytes_useful_mb=24.75 bytes_wasted_mb=204.75 predictor_ms=0.1607
+  verify_avg_unique=20.1932 verify_steps=440
+

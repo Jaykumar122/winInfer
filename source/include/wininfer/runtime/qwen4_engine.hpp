@@ -9,6 +9,7 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
+#include "wininfer/moe/expert_predictor.hpp"
 #include "wininfer/moe/moe_router.hpp"
 #include "wininfer/mtp/mtp_engine.hpp"
 #include "wininfer/ple/ple_pager.hpp"
@@ -44,6 +45,13 @@ struct EngineConfig {
     std::filesystem::path mtp_model_path;
     u32 mtp_draft_steps = 1;
     bool mtp_adaptive = false;
+    bool mtp_cascade_utility = false;
+    bool enable_expert_predictor = false;
+    bool enable_routing_stats = false;
+    bool enable_speculative_prefetch = false;
+    u32 predictor_budget = 8;
+    f32 predictor_confidence = 0.08f;
+    std::string runtime_mode = "baseline";
     bool dump_trace = false;
     bool raw_prompt = false;
     bool enable_profile = false;
@@ -82,7 +90,9 @@ struct GenerationStats {
     f64 prefill_tok_per_s = 0.0;
     f64 decode_tok_per_s = 0.0;
     f64 median_itl_ms = 0.0;
+    f64 p90_itl_ms = 0.0;
     f64 p95_itl_ms = 0.0;
+    f64 p99_itl_ms = 0.0;
     u64 ple_cache_hits = 0;
     u64 ple_cache_misses = 0;
     u64 cpu_ops = 0;
@@ -97,6 +107,7 @@ struct GenerationStats {
     f64 mtp_verify_ms = 0.0;
     f64 mtp_accept_rate = 0.0;
     f64 mtp_accept_tok_per_s = 0.0;
+    moe::PredictorStats routing_stats{};
     RuntimeProfile profile;
 };
 
@@ -352,6 +363,7 @@ private:
 
     u64 cpu_ops_ = 0;
     u64 gpu_ops_ = 0;
+    moe::ExpertPredictor expert_predictor_;
     RuntimeProfile active_profile_{};
     bool profiling_decode_phase_ = false;
 };

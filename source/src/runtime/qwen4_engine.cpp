@@ -331,6 +331,22 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         qwen_cfg_.moe_intermediate_size,
         qwen_cfg_.shared_expert_intermediate_size);
 
+    if (cfg_.enable_expert_predictor || cfg_.enable_routing_stats) {
+        moe::PredictorConfig pc;
+        pc.enabled = cfg_.enable_expert_predictor;
+        pc.track_stats = cfg_.enable_routing_stats;
+        pc.speculative_prefetch = cfg_.enable_speculative_prefetch;
+        pc.num_layers = qwen_cfg_.num_hidden_layers;
+        pc.num_experts = qwen_cfg_.num_experts;
+        pc.top_k = qwen_cfg_.num_experts_per_tok;
+        pc.prefetch_budget = cfg_.predictor_budget;
+        pc.confidence_threshold = cfg_.predictor_confidence;
+        expert_predictor_.init(pc);
+        moe_ws_.predictor = &expert_predictor_;
+    } else {
+        moe_ws_.predictor = nullptr;
+    }
+
     if (!cfg_.mtp_model_path.empty()) {
         Status mst = load_mtp(cfg_.mtp_model_path);
         if (!mst.is_ok()) {
@@ -553,6 +569,9 @@ void Qwen4Engine::reset_state() {
     }
     if (mtp_loaded_) {
         mtp_kv_state_.reset();
+    }
+    if (expert_predictor_.active()) {
+        expert_predictor_.reset();
     }
     token_history_.clear();
     std::fill(ple_conv_buf_.begin(), ple_conv_buf_.end(), 0.0f);
@@ -1415,6 +1434,7 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos, bool compute_logits) {
 
         // 2e. MoE Layer (256 routed Q4_K experts top-8 + 1 shared Q8_0 expert)
         const auto t_moe0 = std::chrono::steady_clock::now();
+        moe_ws_.layer_idx = l;
         moe_ws_.profile_timing = prof;
         st = moe::run_moe_layer(*pool_, lr.moe, layer_in_.data(), moe_out_.data(), moe_ws_);
         if (!st.is_ok()) return st;
@@ -1695,6 +1715,7 @@ Status Qwen4Engine::forward_tokens_batch(
         st = run_hc_mix_batch(lr_ref.hc_ffn_norm, lr_ref.hc_ffn_down, lr_ref.hc_ffn_up, true);
         if (!st.is_ok()) return st;
 
+        moe_ws_.layer_idx = l;
         moe_ws_.profile_timing = false;
         st = moe::run_moe_layer_batch(
             *pool_, lr_ref.moe,
@@ -1853,6 +1874,10 @@ Result<std::string> Qwen4Engine::generate(
 
         u32 cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
         f64 ema_accept = 0.70;
+        f64 ema_ord_ms = 92.0;
+        f64 ema_draft_per_k_ms = 12.0;
+        f64 ema_verify_ms_k1 = 135.0;
+        f64 ema_verify_ms_k2 = 165.0;
         u32 adaptive_pause_rem = 0u;
         std::vector<u32> batch_tokens;
         std::vector<u32> draft_tokens;
@@ -1867,7 +1892,26 @@ Result<std::string> Qwen4Engine::generate(
             const auto t_cyc0 = std::chrono::steady_clock::now();
             const u32 rem_tokens = max_new_tokens - static_cast<u32>(generated_ids.size());
             u32 target_k = k_drafts;
-            if (cfg_.mtp_adaptive) {
+            if (cfg_.mtp_cascade_utility) {
+                // Cascade-style utility U(K) = (1 + E[acc|K]) / ((draft(K) + verify(K)) / ordinary_ms)
+                const f64 exp_acc_1 = ema_accept;
+                const f64 exp_acc_2 = ema_accept + ema_accept * ema_accept;
+                const f64 u1 = (1.0 + exp_acc_1) / ((ema_draft_per_k_ms + ema_verify_ms_k1) / (std::max)(1.0, ema_ord_ms));
+                const f64 u2 = (k_drafts >= 2u)
+                    ? ((1.0 + exp_acc_2) / ((2.0 * ema_draft_per_k_ms + ema_verify_ms_k2) / (std::max)(1.0, ema_ord_ms)))
+                    : 0.0;
+                if (adaptive_pause_rem > 0u) {
+                    --adaptive_pause_rem;
+                    target_k = 0u;
+                } else if (u1 < 1.0 && u2 < 1.0) {
+                    adaptive_pause_rem = 5u;
+                    target_k = 0u;
+                } else if (u2 >= u1 && k_drafts >= 2u) {
+                    target_k = 2u;
+                } else {
+                    target_k = 1u;
+                }
+            } else if (cfg_.mtp_adaptive) {
                 if (adaptive_pause_rem > 0u) {
                     --adaptive_pause_rem;
                     target_k = 0u;
@@ -1890,8 +1934,10 @@ Result<std::string> Qwen4Engine::generate(
                 output_text += piece;
                 if (on_token) on_token(piece);
                 if (generated_ids.size() < max_new_tokens) {
+                    const auto t_o0 = std::chrono::steady_clock::now();
                     Status st = forward_token(cur_tok, pos++);
                     if (!st.is_ok()) return st;
+                    ema_ord_ms = 0.65 * ema_ord_ms + 0.35 * elapsed_ms(t_o0);
                     std::memcpy(mtp_h_cur_.data(), streams_.data(), hc_dim * sizeof(f32));
                     cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
                 }
@@ -1917,10 +1963,14 @@ Result<std::string> Qwen4Engine::generate(
                     break;
                 }
             }
-            out_stats.mtp_draft_ms += elapsed_ms(t_d0);
+            const f64 step_draft_ms = elapsed_ms(t_d0);
+            out_stats.mtp_draft_ms += step_draft_ms;
             out_stats.mtp_draft_steps += 1;
             const u32 m_drafts = static_cast<u32>(draft_tokens.size());
             out_stats.mtp_total_drafts += m_drafts;
+            if (m_drafts > 0u) {
+                ema_draft_per_k_ms = 0.65 * ema_draft_per_k_ms + 0.35 * (step_draft_ms / static_cast<f64>(m_drafts));
+            }
 
             // 2. Verify [cur_tok, d_1..d_m] in one batched trunk pass
             const auto t_v0 = std::chrono::steady_clock::now();
@@ -1931,7 +1981,13 @@ Result<std::string> Qwen4Engine::generate(
             Status st = forward_tokens_batch(
                 batch_tokens.data(), 1u + m_drafts, pos, true, mtp_verify_logits_.data(), true);
             if (!st.is_ok()) return st;
-            out_stats.mtp_verify_ms += elapsed_ms(t_v0);
+            const f64 step_ver_ms = elapsed_ms(t_v0);
+            out_stats.mtp_verify_ms += step_ver_ms;
+            if (m_drafts == 1u) {
+                ema_verify_ms_k1 = 0.65 * ema_verify_ms_k1 + 0.35 * step_ver_ms;
+            } else if (m_drafts == 2u) {
+                ema_verify_ms_k2 = 0.65 * ema_verify_ms_k2 + 0.35 * step_ver_ms;
+            }
 
             // Note: verify_step(..., greedy=true) uses argmax directly on logits (order-preserving with softmax)
             mtp_verify_logits_.resize(static_cast<size_t>(m_drafts + 1u) * vocab);
@@ -1940,7 +1996,7 @@ Result<std::string> Qwen4Engine::generate(
             const u32 acc = vres.value().num_draft_accepted;
             const u32 t_bonus = vres.value().accepted_tokens.back();
             out_stats.mtp_accepted_drafts += acc;
-            if (cfg_.mtp_adaptive && m_drafts > 0u) {
+            if ((cfg_.mtp_adaptive || cfg_.mtp_cascade_utility) && m_drafts > 0u) {
                 const f64 step_rate = static_cast<f64>(acc) / static_cast<f64>(m_drafts);
                 ema_accept = 0.65 * ema_accept + 0.35 * step_rate;
             }
@@ -2021,8 +2077,15 @@ Result<std::string> Qwen4Engine::generate(
     if (!itl_ms.empty()) {
         std::sort(itl_ms.begin(), itl_ms.end());
         out_stats.median_itl_ms = itl_ms[itl_ms.size() / 2];
+        const size_t p90_idx = (std::min)(itl_ms.size() - 1, (itl_ms.size() * 90) / 100);
         const size_t p95_idx = (std::min)(itl_ms.size() - 1, (itl_ms.size() * 95) / 100);
+        const size_t p99_idx = (std::min)(itl_ms.size() - 1, (itl_ms.size() * 99) / 100);
+        out_stats.p90_itl_ms = itl_ms[p90_idx];
         out_stats.p95_itl_ms = itl_ms[p95_idx];
+        out_stats.p99_itl_ms = itl_ms[p99_idx];
+    }
+    if (expert_predictor_.active()) {
+        out_stats.routing_stats = expert_predictor_.stats();
     }
 
     if (ple_pager_) {
