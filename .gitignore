@@ -1,0 +1,16 @@
+# WinInfer build, cache, temporary, and large model artifacts
+build/
+cache/
+temp/
+logs/
+models/*/downloads/
+models/*/verified/
+*.gguf
+*.bin
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.ilk
+*.exp
