@@ -194,6 +194,29 @@ Qwen4Config parse_config_from_lookup(LookupFn&& lookup) {
     if (auto v = lookup_arch_uint(lookup, prefixes, {"ple.ngram_size"})) {
         cfg.ngram_size = static_cast<u32>(*v);
     }
+    if (auto v = lookup_arch_uint(lookup, prefixes, {"ple.eos_token_id"})) {
+        cfg.ple_eos_token_id = static_cast<u32>(*v);
+    }
+    auto load_u64_arr = [&](const char* suffix, std::vector<u64>& out) {
+        for (const std::string& prefix : prefixes) {
+            if (const GgufValue* val = lookup(prefix + suffix)) {
+                if (const GgufArray* arr = val->as_array()) {
+                    out.clear();
+                    for (const auto& elem : arr->elements) {
+                        if (auto u = elem.as_uint()) {
+                            out.push_back(*u);
+                        } else if (auto i = elem.as_int(); i && *i >= 0) {
+                            out.push_back(static_cast<u64>(*i));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    };
+    load_u64_arr("ple.layer_multipliers", cfg.ple_layer_multipliers);
+    load_u64_arr("ple.head_offsets", cfg.ple_head_offsets);
+    load_u64_arr("ple.head_vocab_sizes", cfg.ple_head_vocab_sizes);
     for (const std::string& prefix : prefixes) {
         if (const GgufValue* ple_layers = lookup(prefix + "ple.layers")) {
             if (const GgufArray* arr = ple_layers->as_array()) {

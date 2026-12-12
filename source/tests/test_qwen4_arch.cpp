@@ -49,8 +49,8 @@ void test_qwen4_config() {
     WININFER_CHECK(cfg.shared_expert_intermediate_size == 512);
     WININFER_CHECK(cfg.hc_count == 4);
     WININFER_CHECK(cfg.hc_lowrank == 256);
-    WININFER_CHECK(cfg.ple_embed_dim == 2048);
-    WININFER_CHECK(cfg.has_ple_layer(2));
+    WININFER_CHECK(cfg.ple_embed_dim == 128);
+    WININFER_CHECK(cfg.has_ple_layer(1));
     WININFER_CHECK(!cfg.has_ple_layer(0));
     WININFER_CHECK(cfg.ngram_size == 3);
     WININFER_CHECK(cfg.ngram_vocab_size_base == 10000000ULL);

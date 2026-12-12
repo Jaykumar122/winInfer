@@ -160,7 +160,10 @@ Status deltanet_step(
         const f32* v_h = v_ptr + static_cast<u64>(hv) * params.value_head_dim;
         f32* s_mat = state.head_state(hv);  // [key_head_dim, value_head_dim]
 
-        const f32 g = -std::exp(params.a_log[hv]) * softplus_scalar(alpha_in[hv] + params.dt_bias[hv]);
+        const f32 a_coeff = params.a_is_precomputed_neg_exp
+            ? params.a_log[hv]
+            : -std::exp(params.a_log[hv]);
+        const f32 g = a_coeff * softplus_scalar(alpha_in[hv] + params.dt_bias[hv]);
         const f32 decay = std::exp(g);
         const f32 lr = sigmoid_scalar(beta_in[hv]);
 
@@ -207,7 +210,7 @@ Status deltanet_step(
         if (z_gate != nullptr) {
             const f32* z_h = z_gate + static_cast<u64>(hv) * params.value_head_dim;
             for (u32 j = 0; j < params.value_head_dim; ++j) {
-                out_h[j] *= silu_scalar(z_h[j]);
+                out_h[j] *= params.gate_is_sigmoid ? sigmoid_scalar(z_h[j]) : silu_scalar(z_h[j]);
             }
         }
     }

@@ -113,12 +113,16 @@ struct Qwen4Config {
     u32 hc_lowrank = 256;
 
     // Per-Layer Embeddings (PLE / N-gram)
-    u32 ple_embed_dim = 2048;
-    std::vector<u32> ple_layer_ids{2};
+    u32 ple_embed_dim = 128;
+    std::vector<u32> ple_layer_ids{1};
     u32 ple_conv_kernel_size = 4;
     u32 ngram_size = 3;
     u64 ngram_vocab_size_base = 10000000ULL;
     u32 heads_per_ngram = 8;
+    u32 ple_eos_token_id = 248044;
+    std::vector<u64> ple_layer_multipliers;
+    std::vector<u64> ple_head_offsets;
+    std::vector<u64> ple_head_vocab_sizes;
     u32 split_ngram_parts = 128;
     u32 make_ngram_vocab_size_divisible_by = 512;
 

@@ -158,7 +158,7 @@ if(WININFER_BUILD_TESTS)
     if(MSVC)
         set_source_files_properties(tests/test_cpu.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     endif()
-    target_link_libraries(wininfer_test_cpu PRIVATE wininfer_cpu)
+    target_link_libraries(wininfer_test_cpu PRIVATE wininfer_cpu wininfer_gguf_quant)
     add_test(NAME wininfer_test_cpu COMMAND wininfer_test_cpu)
 
     add_executable(wininfer_test_hypercache tests/test_hypercache.cpp)

@@ -4,6 +4,7 @@
 #include "wininfer/cpu/ops_ref.hpp"
 #include "wininfer/cpu/quant_types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
+#include "wininfer/quant/quant_decode.hpp"
 #include "test_assert.hpp"
 
 #include <algorithm>
@@ -377,6 +378,68 @@ void test_gemv_quant_dispatch(std::mt19937& rng) {
     std::cout << "[PASS] gemv_quant_avx2 multi-threaded dispatch\n";
 }
 
+void test_cross_check_agent_b(std::mt19937& rng) {
+    std::uniform_real_distribution<f32> xdist(-1.0f, 1.0f);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+    const u64 cols = 512;
+    const u64 rows = 16;
+    std::vector<f32> x(cols);
+    for (auto& v : x) v = xdist(rng);
+
+    ThreadPool pool(4, false);
+    const GGMLType types[] = {GGMLType::F32, GGMLType::F16, GGMLType::BF16, GGMLType::Q8_0, GGMLType::Q4_K, GGMLType::Q6_K, GGMLType::IQ4_NL};
+    for (GGMLType gt : types) {
+        const u32 tid = static_cast<u32>(gt);
+        const u64 rb = ggml_row_bytes(tid, cols);
+        std::vector<u8> W(rows * rb);
+        for (u64 r = 0; r < rows; ++r) {
+            if (gt == GGMLType::F32) {
+                auto* fp = reinterpret_cast<f32*>(W.data() + r * rb);
+                for (u64 c = 0; c < cols; ++c) fp[c] = xdist(rng);
+            } else if (gt == GGMLType::F16) {
+                auto* hp = reinterpret_cast<u16*>(W.data() + r * rb);
+                for (u64 c = 0; c < cols; ++c) hp[c] = fp32_to_fp16(xdist(rng));
+            } else if (gt == GGMLType::BF16) {
+                auto* bp = reinterpret_cast<u16*>(W.data() + r * rb);
+                for (u64 c = 0; c < cols; ++c) bp[c] = static_cast<u16>((reinterpret_cast<const u32*>(&x[c])[0]) >> 16);
+            } else {
+                for (u64 b = 0; b < rb; ++b) W[r * rb + b] = static_cast<u8>(byte_dist(rng));
+                if (gt == GGMLType::Q8_0 || gt == GGMLType::IQ4_NL) {
+                    const u64 bs = (gt == GGMLType::Q8_0) ? sizeof(BlockQ8_0) : sizeof(BlockIQ4_NL);
+                    for (u64 off = 0; off < rb; off += bs) {
+                        u16 d = fp32_to_fp16(0.1f);
+                        std::memcpy(W.data() + r * rb + off, &d, 2);
+                    }
+                } else if (gt == GGMLType::Q4_K) {
+                    for (u64 off = 0; off < rb; off += sizeof(BlockQ4_K)) {
+                        u16 d = fp32_to_fp16(0.1f);
+                        u16 dm = fp32_to_fp16(0.05f);
+                        std::memcpy(W.data() + r * rb + off, &d, 2);
+                        std::memcpy(W.data() + r * rb + off + 2, &dm, 2);
+                    }
+                } else if (gt == GGMLType::Q6_K) {
+                    for (u64 off = 0; off < rb; off += sizeof(BlockQ6_K)) {
+                        u16 d = fp32_to_fp16(0.1f);
+                        std::memcpy(W.data() + r * rb + off + 208, &d, 2);
+                    }
+                }
+            }
+        }
+        std::vector<f32> y_avx(rows);
+        WININFER_CHECK(gemv_quant_avx2(pool, tid, W.data(), x.data(), y_avx.data(), rows, cols).is_ok());
+        for (u64 r = 0; r < rows; ++r) {
+            auto ref = wininfer::vec_dot_ref_f32(gt, W.data() + r * rb, x.data(), cols);
+            WININFER_CHECK(ref.is_ok());
+            const f32 diff = std::fabs(ref.value() - y_avx[r]);
+            if (diff > 1e-2f) {
+                std::cerr << "MISMATCH type=" << tid << " row=" << r << " ref=" << ref.value() << " avx=" << y_avx[r] << "\n";
+                WININFER_CHECK(false);
+            }
+        }
+    }
+    std::cout << "[PASS] cross-check Agent B vec_dot_ref_f32 vs Agent C gemv_quant_avx2\n";
+}
+
 }  // namespace
 
 int main() {
@@ -387,6 +450,7 @@ int main() {
     test_gemv_f32_avx2(rng);
     test_quant_vec_dot(rng);
     test_gemv_quant_dispatch(rng);
+    test_cross_check_agent_b(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

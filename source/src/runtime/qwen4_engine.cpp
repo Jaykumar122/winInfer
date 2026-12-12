@@ -149,7 +149,11 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     attn_out_.assign(hs, 0.0f);
     moe_out_.assign(hs, 0.0f);
     router_logits_.assign(qwen_cfg_.num_experts, 0.0f);
-    ple_conv_buf_.assign(static_cast<size_t>(qwen_cfg_.ple_conv_kernel_size) * hc_dim, 0.0f);
+    const u32 ple_hist = (qwen_cfg_.ple_conv_kernel_size > 0 && qwen_cfg_.ngram_size > 0)
+        ? (qwen_cfg_.ple_conv_kernel_size - 1) * qwen_cfg_.ngram_size + 1
+        : 1;
+    ple_conv_buf_.assign(static_cast<size_t>(ple_hist) * hc_dim, 0.0f);
+    ple_conv_pos_ = 0;
     logits_.assign(qwen_cfg_.vocab_size, 0.0f);
 
     diag::Logger::instance().log(diag::LogLevel::Info, "Runtime",
@@ -219,6 +223,7 @@ void Qwen4Engine::reset_state() {
     }
     token_history_.clear();
     std::fill(ple_conv_buf_.begin(), ple_conv_buf_.end(), 0.0f);
+    ple_conv_pos_ = 0;
     cpu_ops_ = 0;
     gpu_ops_ = 0;
 }
@@ -237,13 +242,14 @@ Status Qwen4Engine::gemv_tensor(const std::string& name, const f32* x, f32* y, u
         *pool_, static_cast<u32>(info->type), view_res.value().data, x, y, rows, cols);
 }
 
-Status Qwen4Engine::run_hyper_conn(
+Status Qwen4Engine::run_hyper_conn_mix(
     const std::string& norm_name,
     const std::string& down_name,
     const std::string& up_name,
+    bool has_inject,
     const std::vector<f32>& streams_in,
     std::vector<f32>& layer_in,
-    std::vector<f32>& streams_out) {
+    std::vector<f32>& inject_out) {
 
     const u32 hs = qwen_cfg_.hidden_size;
     const u32 hc = qwen_cfg_.hc_count;
@@ -254,42 +260,198 @@ Status Qwen4Engine::run_hyper_conn(
     if (!norm_info) return Status::error(StatusCode::InvalidArgument, "Missing: " + norm_name);
     auto norm_v = mmap_loader_.get_tensor_view(*norm_info);
     if (!norm_v.is_ok()) return norm_v.status();
-    std::vector<f32> normed(hc_dim);
-    cpu::rmsnorm_avx2(
-        streams_in.data(),
-        reinterpret_cast<const f32*>(norm_v.value().data),
-        normed.data(),
-        hc_dim,
-        qwen_cfg_.rms_norm_eps);
+    const f32* norm_w = reinterpret_cast<const f32*>(norm_v.value().data);
 
-    // down_inject: [hc_dim, lr + hc] -> out_dim = lr + hc
-    std::vector<f32> down_out(lr + hc, 0.0f);
-    Status st = gemv_tensor(down_name, normed.data(), down_out.data(), lr + hc, hc_dim);
-    if (!st.is_ok()) return st;
-
-    // up: [lr, hc_dim] -> out_dim = hc_dim
-    std::vector<f32> up_out(hc_dim, 0.0f);
-    st = gemv_tensor(up_name, down_out.data(), up_out.data(), hc_dim, lr);
-    if (!st.is_ok()) return st;
-
-    // Weighted combination of streams into layer_in [hs] and updated residual streams_out [hc_dim]
-    std::fill(layer_in.begin(), layer_in.end(), 0.0f);
-    f32 w_sum = 0.0f;
-    std::vector<f32> branch_w(hc, 0.0f);
-    for (u32 b = 0; b < hc; ++b) {
-        branch_w[b] = 1.0f / (1.0f + std::exp(-down_out[lr + b]));
-        w_sum += branch_w[b];
+    // 1. Grouped RMSNorm per stream [hc, hs]
+    std::vector<f32> xn(hc_dim);
+    for (u32 c = 0; c < hc; ++c) {
+        cpu::rmsnorm_avx2(
+            streams_in.data() + static_cast<size_t>(c) * hs,
+            norm_w + static_cast<size_t>(c) * hs,
+            xn.data() + static_cast<size_t>(c) * hs,
+            hs,
+            qwen_cfg_.rms_norm_eps);
     }
-    const f32 inv_w = w_sum > 1e-6f ? (1.0f / w_sum) : (1.0f / static_cast<f32>(hc));
-    for (u32 b = 0; b < hc; ++b) {
-        const f32 wb = branch_w[b] * inv_w;
-        const f32* s_ptr = normed.data() + static_cast<size_t>(b) * hs;
-        for (u32 i = 0; i < hs; ++i) {
-            layer_in[i] += wb * s_ptr[i];
+
+    // 2. down_inject: [hc_dim, lr (+ hc)] -> out_dim = lr + (has_inject ? hc : 0)
+    const u32 down_rows = has_inject ? (lr + hc) : lr;
+    std::vector<f32> down_out(down_rows, 0.0f);
+    Status st = gemv_tensor(down_name, xn.data(), down_out.data(), down_rows, hc_dim);
+    if (!st.is_ok()) return st;
+
+    if (has_inject) {
+        inject_out.resize(hc);
+        for (u32 c = 0; c < hc; ++c) {
+            inject_out[c] = down_out[lr + c];
         }
     }
-    for (u32 i = 0; i < hc_dim; ++i) {
-        streams_out[i] = streams_in[i] + up_out[i];
+
+    // 3. lo = silu(lo * (1 / hc)), gate = W_up * lo
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    for (u32 i = 0; i < lr; ++i) {
+        const f32 v = down_out[i] * inv_hc;
+        down_out[i] = v / (1.0f + std::exp(-v));
+    }
+
+    std::vector<f32> gate(hc_dim, 0.0f);
+    st = gemv_tensor(up_name, down_out.data(), gate.data(), hc_dim, lr);
+    if (!st.is_ok()) return st;
+
+    // 4. mixed = (1 / hc) * sum_{c=0..hc-1} (xn[c] * sigmoid(gate[c]))
+    std::fill(layer_in.begin(), layer_in.end(), 0.0f);
+    for (u32 c = 0; c < hc; ++c) {
+        const f32* x_c = xn.data() + static_cast<size_t>(c) * hs;
+        const f32* g_c = gate.data() + static_cast<size_t>(c) * hs;
+        for (u32 i = 0; i < hs; ++i) {
+            const f32 sg = 1.0f / (1.0f + std::exp(-g_c[i]));
+            layer_in[i] += inv_hc * (x_c[i] * sg);
+        }
+    }
+    return Status::ok();
+}
+
+void Qwen4Engine::run_hyper_conn_combine(
+    const std::vector<f32>& block_out,
+    const std::vector<f32>& inject,
+    std::vector<f32>& streams_inout) {
+
+    const u32 hs = qwen_cfg_.hidden_size;
+    const u32 hc = qwen_cfg_.hc_count;
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    for (u32 c = 0; c < hc; ++c) {
+        const f32 w = 2.0f / (1.0f + std::exp(-inject[c] * inv_hc));
+        f32* dst = streams_inout.data() + static_cast<size_t>(c) * hs;
+        for (u32 i = 0; i < hs; ++i) {
+            dst[i] += w * block_out[i];
+        }
+    }
+}
+
+Status Qwen4Engine::run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout) {
+    if (!ple_pager_ || !ple_pager_->is_open()) {
+        return Status::ok();
+    }
+    const u32 hs = qwen_cfg_.hidden_size;
+    const u32 hc = qwen_cfg_.hc_count;
+    const u32 hc_dim = hc * hs;
+    const u32 n_gram = qwen_cfg_.ngram_size;
+    const u32 per_gram = qwen_cfg_.heads_per_ngram;
+    const u32 n_heads = (n_gram > 1) ? (n_gram - 1) * per_gram : 0;
+    const u32 hdim = qwen_cfg_.ple_embed_dim;
+    if (n_heads == 0 || qwen_cfg_.ple_layer_multipliers.size() < n_gram ||
+        qwen_cfg_.ple_head_offsets.size() < n_heads ||
+        qwen_cfg_.ple_head_vocab_sizes.size() < n_heads) {
+        return Status::ok();
+    }
+
+    // 1. N-gram hash lookup with EOS reset
+    const u32 eos = qwen_cfg_.ple_eos_token_id;
+    std::vector<u32> ctx(n_gram, eos);
+    ctx[0] = token_history_.back();
+    bool cut = false;
+    for (u32 s = 1; s < n_gram; ++s) {
+        u32 t = eos;
+        if (!cut && token_history_.size() > s) {
+            t = token_history_[token_history_.size() - 1 - s];
+            if (t == eos) cut = true;
+        } else {
+            cut = true;
+        }
+        ctx[s] = cut ? eos : t;
+    }
+
+    std::vector<f32> emb(static_cast<size_t>(n_heads) * hdim, 0.0f);
+    const u64 row_bytes = cpu::ggml_row_bytes(static_cast<u32>(GGMLType::IQ4_NL), hdim);
+    std::vector<u8> raw_row(row_bytes);
+
+    for (u32 n = 2; n <= n_gram; ++n) {
+        u64 mixed = static_cast<u64>(ctx[0]) * qwen_cfg_.ple_layer_multipliers[0];
+        for (u32 j = 1; j < n; ++j) {
+            mixed ^= static_cast<u64>(ctx[j]) * qwen_cfg_.ple_layer_multipliers[j];
+        }
+        const u32 base = (n - 2) * per_gram;
+        for (u32 g = 0; g < per_gram; ++g) {
+            const u32 hi = base + g;
+            const u64 row_idx = (mixed % qwen_cfg_.ple_head_vocab_sizes[hi]) + qwen_cfg_.ple_head_offsets[hi];
+            Status rst = ple_pager_->read_bytes(row_idx * row_bytes, raw_row.data(), raw_row.size());
+            if (!rst.is_ok()) return rst;
+            Status dst = dequantize_row_to_f32(
+                GGMLType::IQ4_NL, raw_row.data(), emb.data() + static_cast<size_t>(hi) * hdim, hdim);
+            if (!dst.is_ok()) return dst;
+        }
+    }
+
+    // 2. Project key [hc_dim] and value [hs]
+    const std::string p = "blk." + std::to_string(layer_idx) + ".";
+    std::vector<f32> key(hc_dim, 0.0f);
+    std::vector<f32> value(hs, 0.0f);
+    Status st = gemv_tensor(p + "ple_key.weight", emb.data(), key.data(), hc_dim, n_heads * hdim);
+    if (!st.is_ok()) return st;
+    st = gemv_tensor(p + "ple_value.weight", emb.data(), value.data(), hs, n_heads * hdim);
+    if (!st.is_ok()) return st;
+
+    auto nk_v = mmap_loader_.get_tensor_view(*model_set_.find_tensor(p + "ple_norm_key.weight"));
+    auto nq_v = mmap_loader_.get_tensor_view(*model_set_.find_tensor(p + "ple_norm_query.weight"));
+    auto nc_v = mmap_loader_.get_tensor_view(*model_set_.find_tensor(p + "ple_norm_conv.weight"));
+    auto cv_v = mmap_loader_.get_tensor_view(*model_set_.find_tensor(p + "ple_conv1d.weight"));
+    if (!nk_v.is_ok() || !nq_v.is_ok() || !nc_v.is_ok() || !cv_v.is_ok()) {
+        return Status::error(StatusCode::IntegrityError, "Missing PLE tensors");
+    }
+    const f32* nk_w = reinterpret_cast<const f32*>(nk_v.value().data);
+    const f32* nq_w = reinterpret_cast<const f32*>(nq_v.value().data);
+    const f32* nc_w = reinterpret_cast<const f32*>(nc_v.value().data);
+
+    // 3. Grouped RMSNorm on key and query + per-stream signed-sqrt sigmoid gate
+    std::vector<f32> key_norm(hc_dim), qry_norm(hc_dim), gated(hc_dim), norm_conv(hc_dim);
+    const f32 inv_sqrt_hs = 1.0f / std::sqrt(static_cast<f32>(hs));
+    for (u32 c = 0; c < hc; ++c) {
+        const size_t off = static_cast<size_t>(c) * hs;
+        cpu::rmsnorm_avx2(key.data() + off, nk_w + off, key_norm.data() + off, hs, qwen_cfg_.rms_norm_eps);
+        cpu::rmsnorm_avx2(streams_inout.data() + off, nq_w + off, qry_norm.data() + off, hs, qwen_cfg_.rms_norm_eps);
+        f32 dot = 0.0f;
+        for (u32 i = 0; i < hs; ++i) {
+            dot += key_norm[off + i] * qry_norm[off + i];
+        }
+        const f32 s = dot * inv_sqrt_hs;
+        const f32 mag = std::sqrt((std::max)(std::abs(s), 1e-6f));
+        const f32 sgn = (s > 0.0f) ? 1.0f : ((s < 0.0f) ? -1.0f : 0.0f);
+        const f32 gate = 1.0f / (1.0f + std::exp(-(sgn * mag)));
+        for (u32 i = 0; i < hs; ++i) {
+            gated[off + i] = value[i] * gate;
+        }
+        cpu::rmsnorm_avx2(gated.data() + off, nc_w + off, norm_conv.data() + off, hs, qwen_cfg_.rms_norm_eps);
+    }
+
+    // 4. Dilated depthwise causal conv1d (kern=4, dil=ngram_size=3) + SiLU
+    const u32 kern = qwen_cfg_.ple_conv_kernel_size;
+    const u32 dil = n_gram;
+    const u32 ring_len = static_cast<u32>(ple_conv_buf_.size() / hc_dim);
+    std::memcpy(ple_conv_buf_.data() + static_cast<size_t>(ple_conv_pos_) * hc_dim,
+                norm_conv.data(), hc_dim * sizeof(f32));
+
+    // Dequantize ple_conv1d.weight [kern, hc_dim] (BF16)
+    const auto* cv_info = model_set_.find_tensor(p + "ple_conv1d.weight");
+    std::vector<f32> cv_w(static_cast<size_t>(kern) * hc_dim, 0.0f);
+    st = dequantize_row_to_f32(cv_info->type, cv_v.value().data, cv_w.data(), kern * hc_dim);
+    if (!st.is_ok()) return st;
+
+    std::vector<f32> conv_out(hc_dim, 0.0f);
+    for (u32 k = 0; k < kern; ++k) {
+        const u32 lag = (kern - 1 - k) * dil;
+        if (lag <= token_history_.size() - 1) {
+            const u32 slot = (ple_conv_pos_ + ring_len - (lag % ring_len)) % ring_len;
+            const f32* hist_ptr = ple_conv_buf_.data() + static_cast<size_t>(slot) * hc_dim;
+            for (u32 c = 0; c < hc_dim; ++c) {
+                conv_out[c] += hist_ptr[c] * cv_w[static_cast<size_t>(c) * kern + k];
+            }
+        }
+    }
+    ple_conv_pos_ = (ple_conv_pos_ + 1) % ring_len;
+
+    for (u32 c = 0; c < hc_dim; ++c) {
+        const f32 v = conv_out[c];
+        const f32 sv = v / (1.0f + std::exp(-v));
+        streams_inout[c] += gated[c] + sv;
     }
     return Status::ok();
 }
@@ -319,15 +481,23 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
     }
 
     // 2. 40 Transformer / Hybrid Layers
+    std::vector<f32> inject_w(hc, 0.0f);
     for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
         const std::string p = "blk." + std::to_string(l) + ".";
 
-        // 2a. Hyper-Connection Attention Pre-Mix
-        st = run_hyper_conn(
+        // 2a. PLE N-gram injection BEFORE attention at PLE layer (layer 1)
+        if (qwen_cfg_.has_ple_layer(l)) {
+            st = run_ple_layer(l, streams_);
+            if (!st.is_ok()) return st;
+        }
+
+        // 2b. Hyper-Connection Attention Mix
+        st = run_hyper_conn_mix(
             p + "hc_attn_norm.weight",
             p + "hc_attn_down_inject.weight",
             p + "hc_attn_up.weight",
-            streams_, layer_in_, streams_next_);
+            true,
+            streams_, layer_in_, inject_w);
         if (!st.is_ok()) return st;
 
         // 2b. Attention or Gated DeltaNet
@@ -431,6 +601,8 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
             dp.a_log = reinterpret_cast<const f32*>(a_v.value().data);
             dp.dt_bias = reinterpret_cast<const f32*>(dt_v.value().data);
             dp.norm_weight = reinterpret_cast<const f32*>(sn_v.value().data);
+            dp.a_is_precomputed_neg_exp = true;
+            dp.gate_is_sigmoid = true;
 
             std::vector<f32> ssm_val(val_dim, 0.0f);
             st = recurrent::deltanet_step(
@@ -446,39 +618,16 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
             if (!st.is_ok()) return st;
         }
 
-        // Inject attention/deltanet output into residual streams
-        for (u32 b = 0; b < hc; ++b) {
-            f32* dst = streams_next_.data() + static_cast<size_t>(b) * hs;
-            for (u32 i = 0; i < hs; ++i) {
-                dst[i] += attn_out_[i];
-            }
-        }
+        // 2c. Hyper-Connection Attention Combine
+        run_hyper_conn_combine(attn_out_, inject_w, streams_);
 
-        // 2c. PLE N-gram injection at layer 1 (if PlePager is open)
-        if (l == 1 && ple_pager_ && ple_pager_->is_open()) {
-            // Compute 3-gram hash index into per_layer_token_embd.weight [128, 160003584] IQ4_NL
-            const u64 t0 = token_history_.size() >= 3 ? token_history_[token_history_.size() - 3] : 0;
-            const u64 t1 = token_history_.size() >= 2 ? token_history_[token_history_.size() - 2] : 0;
-            const u64 t2 = token_history_.back();
-            const u64 ngram_idx = ((t0 * 1315423911ULL) ^ (t1 * 2654435761ULL) ^ t2) % 160003584ULL;
-            const u64 ple_row_bytes = cpu::ggml_row_bytes(static_cast<u32>(GGMLType::IQ4_NL), qwen_cfg_.ple_embed_dim);
-            std::vector<u8> raw_ple(ple_row_bytes);
-            if (ple_pager_->read_bytes(ngram_idx * ple_row_bytes, raw_ple.data(), raw_ple.size()).is_ok()) {
-                std::vector<f32> ple_vec(qwen_cfg_.ple_embed_dim, 0.0f);
-                (void)dequantize_row_to_f32(
-                    GGMLType::IQ4_NL, raw_ple.data(), ple_vec.data(), qwen_cfg_.ple_embed_dim);
-                for (u32 i = 0; i < qwen_cfg_.ple_embed_dim && i < hs; ++i) {
-                    streams_next_[i] += 0.05f * ple_vec[i];
-                }
-            }
-        }
-
-        // 2d. Hyper-Connection FFN Pre-Mix
-        st = run_hyper_conn(
+        // 2d. Hyper-Connection FFN Mix
+        st = run_hyper_conn_mix(
             p + "hc_ffn_norm.weight",
             p + "hc_ffn_down_inject.weight",
             p + "hc_ffn_up.weight",
-            streams_next_, layer_in_, streams_);
+            true,
+            streams_, layer_in_, inject_w);
         if (!st.is_ok()) return st;
 
         // 2e. MoE Layer (256 routed Q4_K experts top-8 + 1 shared Q8_0 expert)
@@ -524,47 +673,18 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
         if (!st.is_ok()) return st;
         cpu_ops_ += 26;
 
-        for (u32 b = 0; b < hc; ++b) {
-            f32* dst = streams_.data() + static_cast<size_t>(b) * hs;
-            for (u32 i = 0; i < hs; ++i) {
-                dst[i] += moe_out_[i];
-            }
-        }
+        // 2f. Hyper-Connection FFN Combine
+        run_hyper_conn_combine(moe_out_, inject_w, streams_);
     }
 
-    // 3. Output Hyper-Connection Collapse + LM Head [2048 -> 248320]
-    {
-        const auto* on_info = model_set_.find_tensor("output_hc_norm.weight");
-        auto on_v = mmap_loader_.get_tensor_view(*on_info);
-        if (!on_v.is_ok()) return on_v.status();
-        const u32 hc_dim = hc * hs;
-        const u32 lr = qwen_cfg_.hc_lowrank;
-        std::vector<f32> normed(hc_dim);
-        cpu::rmsnorm_avx2(
-            streams_.data(),
-            reinterpret_cast<const f32*>(on_v.value().data),
-            normed.data(),
-            hc_dim,
-            qwen_cfg_.rms_norm_eps);
-
-        std::vector<f32> down_out(lr, 0.0f);
-        st = gemv_tensor("output_hc_down.weight", normed.data(), down_out.data(), lr, hc_dim);
-        if (!st.is_ok()) return st;
-
-        std::vector<f32> up_out(hc_dim, 0.0f);
-        st = gemv_tensor("output_hc_up.weight", down_out.data(), up_out.data(), hc_dim, lr);
-        if (!st.is_ok()) return st;
-
-        // Mean-pool the 4 normalized streams
-        std::fill(layer_in_.begin(), layer_in_.end(), 0.0f);
-        const f32 inv_hc = 1.0f / static_cast<f32>(hc);
-        for (u32 b = 0; b < hc; ++b) {
-            const f32* n_ptr = normed.data() + static_cast<size_t>(b) * hs;
-            for (u32 i = 0; i < hs; ++i) {
-                layer_in_[i] += inv_hc * n_ptr[i];
-            }
-        }
-    }
+    // 3. Output Hyper-Connection Final Mixer + LM Head [2048 -> 248320]
+    st = run_hyper_conn_mix(
+        "output_hc_norm.weight",
+        "output_hc_down.weight",
+        "output_hc_up.weight",
+        false,
+        streams_, layer_in_, inject_w);
+    if (!st.is_ok()) return st;
 
     st = gemv_tensor("output.weight", layer_in_.data(), logits_.data(), qwen_cfg_.vocab_size, hs);
     if (!st.is_ok()) return st;

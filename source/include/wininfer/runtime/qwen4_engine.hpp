@@ -83,13 +83,19 @@ public:
 
 private:
     Status resolve_and_validate_tensors();
-    Status run_hyper_conn(
+    Status run_hyper_conn_mix(
         const std::string& norm_name,
         const std::string& down_name,
         const std::string& up_name,
+        bool has_inject,
         const std::vector<f32>& streams_in,
         std::vector<f32>& layer_in,
-        std::vector<f32>& streams_out);
+        std::vector<f32>& inject_out);
+    void run_hyper_conn_combine(
+        const std::vector<f32>& block_out,
+        const std::vector<f32>& inject,
+        std::vector<f32>& streams_inout);
+    Status run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout);
     Status gemv_tensor(const std::string& name, const f32* x, f32* y, u64 rows, u64 cols);
 
     EngineConfig cfg_;
@@ -116,6 +122,7 @@ private:
     std::vector<f32> moe_out_;
     std::vector<f32> router_logits_;
     std::vector<f32> ple_conv_buf_;
+    u32 ple_conv_pos_ = 0;
 
     u64 cpu_ops_ = 0;
     u64 gpu_ops_ = 0;

@@ -59,6 +59,8 @@ struct DeltaNetParams {
     // Decay and learning-rate parameters per V head [num_value_heads]
     const f32* a_log = nullptr;
     const f32* dt_bias = nullptr;
+    bool a_is_precomputed_neg_exp = false;  // true when GGUF ssm_a already stores -exp(A_log)
+    bool gate_is_sigmoid = true;            // Qwen4 uses sigmoid(z_gate), Qwen3.5 used silu(z_gate)
 
     // Per-head RMSNorm weight [value_head_dim] (optional)
     const f32* norm_weight = nullptr;
