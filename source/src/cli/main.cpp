@@ -152,6 +152,9 @@ int cmd_run(int argc, char** argv) {
         if (a == "--gpu-vram-mb" && i + 1 < argc) {
             cfg.gpu_vram_budget_mb = static_cast<wininfer::u64>(std::stoull(argv[++i]));
         }
+        if (a == "--gpu-residency" && i + 1 < argc) {
+            cfg.gpu_residency_policy = argv[++i];
+        }
         if (a == "--no-hypercache") cfg.enable_hypercache = false;
         if (a == "--no-pin") cfg.pin_physical_cores = false;
         if (a == "--ple-cache-mb" && i + 1 < argc) {
@@ -171,6 +174,9 @@ int cmd_run(int argc, char** argv) {
         }
         if (a == "--mtp-drafts" && i + 1 < argc) {
             cfg.mtp_draft_steps = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
+        if (a == "--mtp-adaptive") {
+            cfg.mtp_adaptive = true;
         }
     }
     wininfer::runtime::Qwen4Engine engine;

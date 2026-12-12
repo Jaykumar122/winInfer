@@ -243,6 +243,20 @@ public:
                                     u32 rows,
                                     u32 cols);
 
+    // Fused Hyper-Connection mix: [down -> silu_scale(+inject) -> up -> gated_sum] in one GPU sync.
+    // Input: host_xn [hc * hs]. Output: host_layer_in [hs], optional host_inject [hc].
+    Status hc_mix_fused_sync(const VramAllocation& down_vram,
+                             u32 down_type_id,
+                             const VramAllocation& up_vram,
+                             u32 up_type_id,
+                             bool has_inject,
+                             const f32* host_xn,
+                             f32* host_layer_in,
+                             f32* host_inject,
+                             u32 hc,
+                             u32 hs,
+                             u32 lr);
+
 private:
     Status dispatch_resident_kernel(const VramAllocation& weight_vram,
                                     u32 ggml_type_id,
@@ -252,6 +266,7 @@ private:
     bool available_ = false;
     CudaDeviceInfo device_info_{};
     void* stream_ = nullptr;
+    void* sync_event_ = nullptr;
     VramAllocation d_x_scratch_{};
     VramAllocation d_y_scratch_{};
     PinnedAllocation h_pinned_x_{};

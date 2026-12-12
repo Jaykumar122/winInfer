@@ -373,16 +373,27 @@ void dot_q4k_q8k_4rows_avx2(
     const auto* x3 = reinterpret_cast<const cpu::BlockQ4_K*>(r3);
     const u64 nb = n / cpu::kQK_K;
     const __m256i low_mask = _mm256_set1_epi8(0x0F);
-    const __m256i ones16 = _mm256_set1_epi16(1);
 
     f32 sf0 = 0.0f, sf1 = 0.0f, sf2 = 0.0f, sf3 = 0.0f;
 
     for (u64 b = 0; b < nb; ++b) {
         if (b + 1 < nb) {
-            _mm_prefetch(reinterpret_cast<const char*>(&x0[b + 1]), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(&x1[b + 1]), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(&x2[b + 1]), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(&x3[b + 1]), _MM_HINT_T0);
+            const char* p0 = reinterpret_cast<const char*>(&x0[b + 1]);
+            const char* p1 = reinterpret_cast<const char*>(&x1[b + 1]);
+            const char* p2 = reinterpret_cast<const char*>(&x2[b + 1]);
+            const char* p3 = reinterpret_cast<const char*>(&x3[b + 1]);
+            _mm_prefetch(p0, _MM_HINT_T0);
+            _mm_prefetch(p0 + 64, _MM_HINT_T0);
+            _mm_prefetch(p0 + 128, _MM_HINT_T0);
+            _mm_prefetch(p1, _MM_HINT_T0);
+            _mm_prefetch(p1 + 64, _MM_HINT_T0);
+            _mm_prefetch(p1 + 128, _MM_HINT_T0);
+            _mm_prefetch(p2, _MM_HINT_T0);
+            _mm_prefetch(p2 + 64, _MM_HINT_T0);
+            _mm_prefetch(p2 + 128, _MM_HINT_T0);
+            _mm_prefetch(p3, _MM_HINT_T0);
+            _mm_prefetch(p3 + 64, _MM_HINT_T0);
+            _mm_prefetch(p3 + 128, _MM_HINT_T0);
         }
 
         const f32 yd = y[b].d;
@@ -404,10 +415,11 @@ void dot_q4k_q8k_4rows_avx2(
                 const __m256i q4_p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk.qs + g * 32u));
                 const __m256i q4_lo = _mm256_and_si256(q4_p, low_mask);
                 const __m256i q4_hi = _mm256_and_si256(_mm256_srli_epi16(q4_p, 4), low_mask);
-                const __m256i s32_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo, q8_lo), ones16);
-                const __m256i s32_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi, q8_hi), ones16);
-                acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(s32_lo, _mm256_set1_epi32(static_cast<i32>(sc0))));
-                acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(s32_hi, _mm256_set1_epi32(static_cast<i32>(sc1))));
+                // Exact: maddubs produces int16 in [-3810, 3810]; sc is 6-bit [0, 63]; product fits int32 safely.
+                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_lo, q8_lo), _mm256_set1_epi16(static_cast<i16>(sc0))));
+                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_hi, q8_hi), _mm256_set1_epi16(static_cast<i16>(sc1))));
                 sm += static_cast<i32>(m0) * bsum_lo + static_cast<i32>(m1) * bsum_hi;
             };
 
@@ -722,6 +734,13 @@ Status run_moe_layer(
                 // Stream contiguous gate rows first, then contiguous up rows to avoid 150MB ping-ponging.
                 for (u64 gidx = cur; gidx < k_end; ++gidx) {
                     const u64 r = (gidx % inter_groups) * 4u;
+                    if (gidx + 1u < k_end) {
+                        const u8* ahead = exp_gate_base + (r + 4u) * gate_row_bytes;
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * gate_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * gate_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * gate_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * gate_row_bytes), _MM_HINT_T0);
+                    }
                     const u8* g_base = exp_gate_base + r * gate_row_bytes;
                     f32 gv0 = 0.0f, gv1 = 0.0f, gv2 = 0.0f, gv3 = 0.0f;
                     dot_q4k_q8k_4rows_avx2(g_base, g_base + gate_row_bytes, g_base + 2u * gate_row_bytes, g_base + 3u * gate_row_bytes, q8_in, hidden, gv0, gv1, gv2, gv3);
@@ -733,6 +752,13 @@ Status run_moe_layer(
                 }
                 for (u64 gidx = cur; gidx < k_end; ++gidx) {
                     const u64 r = (gidx % inter_groups) * 4u;
+                    if (gidx + 1u < k_end) {
+                        const u8* ahead = exp_up_base + (r + 4u) * up_row_bytes;
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * up_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * up_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * up_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * up_row_bytes), _MM_HINT_T0);
+                    }
                     const u8* u_base = exp_up_base + r * up_row_bytes;
                     f32 uv0 = 0.0f, uv1 = 0.0f, uv2 = 0.0f, uv3 = 0.0f;
                     dot_q4k_q8k_4rows_avx2(u_base, u_base + up_row_bytes, u_base + 2u * up_row_bytes, u_base + 3u * up_row_bytes, q8_in, hidden, uv0, uv1, uv2, uv3);

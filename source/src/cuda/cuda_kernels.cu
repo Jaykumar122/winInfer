@@ -1121,6 +1121,66 @@ cudaError_t launch_rmsnorm_f32(const f32* x,
     return cudaGetLastError();
 }
 
+__global__ void kernel_hc_silu_scale_inject(f32* __restrict__ down_buf,
+                                            f32* __restrict__ inject_out,
+                                            u32 lr,
+                                            u32 hc,
+                                            f32 inv_hc,
+                                            bool has_inject) {
+    const u32 idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < lr) {
+        const f32 v = down_buf[idx] * inv_hc;
+        down_buf[idx] = v / (1.0f + expf(-v));
+    }
+    if (has_inject && idx < hc) {
+        inject_out[idx] = down_buf[lr + idx];
+    }
+}
+
+__global__ void kernel_hc_gated_sum(const f32* __restrict__ xn,
+                                    const f32* __restrict__ gate,
+                                    f32* __restrict__ out,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 inv_hc) {
+    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= hs) return;
+    f32 sum = 0.0f;
+    for (u32 c = 0; c < hc; ++c) {
+        const u32 off = c * hs + i;
+        const f32 g = 1.0f / (1.0f + expf(-gate[off]));
+        sum += xn[off] * g;
+    }
+    out[i] = sum * inv_hc;
+}
+
+cudaError_t launch_hc_silu_scale_inject(f32* down_buf,
+                                        f32* inject_out,
+                                        u32 lr,
+                                        u32 hc,
+                                        f32 inv_hc,
+                                        bool has_inject,
+                                        cudaStream_t stream) {
+    const u32 threads = 256;
+    const u32 blocks = (lr + threads - 1) / threads;
+    kernel_hc_silu_scale_inject<<<blocks, threads, 0, stream>>>(
+        down_buf, inject_out, lr, hc, inv_hc, has_inject);
+    return cudaGetLastError();
+}
+
+cudaError_t launch_hc_gated_sum(const f32* xn,
+                                const f32* gate,
+                                f32* out,
+                                u32 hs,
+                                u32 hc,
+                                f32 inv_hc,
+                                cudaStream_t stream) {
+    const u32 threads = 256;
+    const u32 blocks = (hs + threads - 1) / threads;
+    kernel_hc_gated_sum<<<blocks, threads, 0, stream>>>(xn, gate, out, hs, hc, inv_hc);
+    return cudaGetLastError();
+}
+
 }  // namespace wininfer::cuda::kernels
 
 #endif  // WININFER_ENABLE_CUDA

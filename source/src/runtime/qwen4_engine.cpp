@@ -513,13 +513,35 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         try_upload(lr.attn_q);
         try_upload(lr.attn_output);
     }
-    // Note: Keep smaller BF16 HC / indexer / attn_k / attn_v / ssm_beta_alpha on CPU so
-    // async GPU Q8_0 projections overlap cleanly without WDDM scratch conflicts or slowdown.
+
+    const std::string& pol = cfg_.gpu_residency_policy;
+    // Adaptive policy: when MTP is enabled, reserve VRAM headroom for mtp output.weight (Q4_0)
+    // so draft latency stays ~540 ms instead of falling back to CPU (~850 ms).
+    const bool use_auto_non_mtp = (pol == "auto" && cfg_.mtp_model_path.empty());
+    const bool upload_hc_q8 = (pol == "hc_q8" || pol == "hc_all" || use_auto_non_mtp);
+    const bool upload_hc_bf16 = (pol == "hc_all" || use_auto_non_mtp);
+
+    // Priority 5: Hyper-Connection Attention projections (40 x 4.28 MiB = 171.3 MiB Q8_0)
+    if (upload_hc_q8) {
+        for (auto& lr : layer_refs_) {
+            try_upload(lr.hc_attn_down);
+            try_upload(lr.hc_attn_up);
+        }
+    }
+    // Priority 6: Hyper-Connection FFN & Output projections (~330.5 MiB BF16)
+    if (upload_hc_bf16) {
+        for (auto& lr : layer_refs_) {
+            try_upload(lr.hc_ffn_down);
+            try_upload(lr.hc_ffn_up);
+        }
+        try_upload(output_hc_down_ref_);
+        try_upload(output_hc_up_ref_);
+    }
 
     diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
         "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
         std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
-        std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB)");
+        std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, policy=" + pol + ")");
 }
 
 void Qwen4Engine::reset_state() {
@@ -979,7 +1001,20 @@ Status Qwen4Engine::run_hyper_conn_mix_ref(
             qwen_cfg_.rms_norm_eps);
     }
 
-    // 2. down_inject: [hc_dim, lr (+ hc)] -> out_dim = lr + (has_inject ? hc : 0)
+    // 2. Fast fused GPU Hyper-Connection mix when both down and up weights are VRAM-resident
+    if (down_ref.vram.ptr != nullptr && up_ref.vram.ptr != nullptr && cuda_ && cuda_->is_available()) {
+        gpu_ops_ += 2;
+        return cuda_->hc_mix_fused_sync(
+            down_ref.vram, down_ref.type_id,
+            up_ref.vram, up_ref.type_id,
+            has_inject,
+            hc_xn_buf_.data(),
+            layer_in.data(),
+            has_inject ? inject_out.data() : nullptr,
+            hc, hs, lr);
+    }
+
+    // 2b. CPU path: down_inject: [hc_dim, lr (+ hc)] -> out_dim = lr + (has_inject ? hc : 0)
     const u32 down_rows = has_inject ? (lr + hc) : lr;
     Status st = gemv_tensor_ref(down_ref, hc_xn_buf_.data(), hc_down_buf_.data(), down_rows, hc_dim);
     if (!st.is_ok()) return st;
@@ -1817,6 +1852,8 @@ Result<std::string> Qwen4Engine::generate(
         std::memcpy(mtp_h_cur_.data(), streams_.data(), hc_dim * sizeof(f32));
 
         u32 cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
+        f64 ema_accept = 0.70;
+        u32 adaptive_pause_rem = 0u;
         std::vector<u32> batch_tokens;
         std::vector<u32> draft_tokens;
         batch_tokens.reserve(k_drafts + 1u);
@@ -1829,8 +1866,22 @@ Result<std::string> Qwen4Engine::generate(
 
             const auto t_cyc0 = std::chrono::steady_clock::now();
             const u32 rem_tokens = max_new_tokens - static_cast<u32>(generated_ids.size());
-            const u32 can_draft = (rem_tokens > 1u && pos + k_drafts + 1u < cfg_.max_seq_len)
-                ? (std::min<u32>)(k_drafts, rem_tokens - 1u)
+            u32 target_k = k_drafts;
+            if (cfg_.mtp_adaptive) {
+                if (adaptive_pause_rem > 0u) {
+                    --adaptive_pause_rem;
+                    target_k = 0u;
+                } else if (ema_accept < 0.45) {
+                    adaptive_pause_rem = 5u;
+                    target_k = 0u;
+                } else if (ema_accept < 0.65) {
+                    target_k = (std::min<u32>)(1u, k_drafts);
+                } else {
+                    target_k = (std::min<u32>)(2u, k_drafts);
+                }
+            }
+            const u32 can_draft = (target_k > 0u && rem_tokens > 1u && pos + target_k + 1u < cfg_.max_seq_len)
+                ? (std::min<u32>)(target_k, rem_tokens - 1u)
                 : 0u;
 
             if (can_draft == 0u) {
@@ -1841,6 +1892,7 @@ Result<std::string> Qwen4Engine::generate(
                 if (generated_ids.size() < max_new_tokens) {
                     Status st = forward_token(cur_tok, pos++);
                     if (!st.is_ok()) return st;
+                    std::memcpy(mtp_h_cur_.data(), streams_.data(), hc_dim * sizeof(f32));
                     cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
                 }
                 itl_ms.push_back(elapsed_ms(t_cyc0));
@@ -1888,6 +1940,10 @@ Result<std::string> Qwen4Engine::generate(
             const u32 acc = vres.value().num_draft_accepted;
             const u32 t_bonus = vres.value().accepted_tokens.back();
             out_stats.mtp_accepted_drafts += acc;
+            if (cfg_.mtp_adaptive && m_drafts > 0u) {
+                const f64 step_rate = static_cast<f64>(acc) / static_cast<f64>(m_drafts);
+                ema_accept = 0.65 * ema_accept + 0.35 * step_rate;
+            }
 
             // Emit committed cur_tok + acc accepted drafts
             auto emit_tok = [&](u32 id) -> bool {

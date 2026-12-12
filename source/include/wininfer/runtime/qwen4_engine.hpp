@@ -36,12 +36,14 @@ struct EngineConfig {
     std::filesystem::path hypercache_dir = "D:/WinInfer/cache/hypercache";
     bool enable_cuda = true;
     u64 gpu_vram_budget_mb = 0;       // 0 = auto (use CudaBackend WDDM-safe budget)
+    std::string gpu_residency_policy = "auto"; // "basic", "hc_q8", "hc_all", "auto"
     bool enable_hypercache = true;
     bool enable_async_ple = true;
     u64 ple_page_size = 16384;
     u32 prefill_batch_size = 8;
     std::filesystem::path mtp_model_path;
     u32 mtp_draft_steps = 1;
+    bool mtp_adaptive = false;
     bool dump_trace = false;
     bool raw_prompt = false;
     bool enable_profile = false;
