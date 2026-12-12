@@ -109,7 +109,6 @@ Status deltanet_step(
     const u32 kernel_dim = params.conv_kernel_dim;
     const u32 key_dim = params.key_dim();
     const u32 val_dim = params.value_dim();
-    const u32 head_group = params.num_value_heads / params.num_key_heads;
 
     // 1. Insert new token into conv1d ring buffer and compute causal depthwise conv1d + SiLU.
     f32* write_slot = state.conv_buffer.data() + static_cast<u64>(state.conv_pos) * conv_dim;
@@ -154,7 +153,7 @@ Status deltanet_step(
     std::vector<f32> o_buf(params.value_head_dim);
 
     for (u32 hv = 0; hv < params.num_value_heads; ++hv) {
-        const u32 hk = hv / head_group;
+        const u32 hk = hv % params.num_key_heads;
         const f32* q_h = q_ptr + static_cast<u64>(hk) * params.key_head_dim;
         const f32* k_h = k_ptr + static_cast<u64>(hk) * params.key_head_dim;
         const f32* v_h = v_ptr + static_cast<u64>(hv) * params.value_head_dim;

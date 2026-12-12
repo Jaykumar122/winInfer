@@ -127,6 +127,10 @@ int cmd_run(int argc, char** argv) {
             threads = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         } else if (arg == "--sample") {
             greedy = false;
+        } else if (arg == "--dump-trace") {
+            // handled below
+        } else if (arg == "--raw") {
+            // handled below
         }
     }
     if (shards.empty()) {
@@ -136,6 +140,10 @@ int cmd_run(int argc, char** argv) {
 
     wininfer::runtime::EngineConfig cfg;
     cfg.num_threads = threads;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--dump-trace") cfg.dump_trace = true;
+        if (std::string_view(argv[i]) == "--raw") cfg.raw_prompt = true;
+    }
     wininfer::runtime::Qwen4Engine engine;
 
     const auto t0 = std::chrono::steady_clock::now();

@@ -1,0 +1,13 @@
+{
+  "campaign": "003",
+  "oracle_repo_path": "D:/tp_ref/llama.cpp",
+  "oracle_revision": "b1b770d",
+  "oracle_build_dir": "D:/WinInfer/dependencies/oracle_build",
+  "oracle_binaries": [
+    "D:/WinInfer/dependencies/oracle_build/bin/llama-completion.exe",
+    "D:/WinInfer/dependencies/oracle_build/bin/llama-eval-callback.exe"
+  ],
+  "override_kv_used": "tokenizer.ggml.pre=str:qwen35",
+  "model_loaded": "ggml-org/Qwen4-35B-A3B-GGUF (Q4_K_M, rev a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11)",
+  "runtime_independence": "Zero llama.cpp or ggml headers/libraries/source in D:/WinInfer/source/"
+}

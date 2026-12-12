@@ -34,6 +34,8 @@ struct EngineConfig {
     std::filesystem::path hypercache_dir = "D:/WinInfer/cache/hypercache";
     bool enable_cuda = true;
     bool enable_hypercache = true;
+    bool dump_trace = false;
+    bool raw_prompt = false;
 };
 
 struct GenerationStats {

@@ -208,6 +208,41 @@ void test_deltanet_step() {
         diff += std::fabs(out2[i] - out1[i]);
     }
     WININFER_CHECK(diff > 1e-5f);
+
+    // Regression: cyclic head tiling (hv % n_k_heads): when n_k_heads=2, n_v_heads=4,
+    // head hv=0 and hv=2 must match (both map to hk=0), while hv=1 maps to hk=1.
+    {
+        DeltaNetLayerState st2;
+        WININFER_CHECK(st2.init(2, 4, 4, 4, 2).is_ok());
+        DeltaNetParams p2;
+        p2.num_key_heads = 2;
+        p2.num_value_heads = 4;
+        p2.key_head_dim = 4;
+        p2.value_head_dim = 4;
+        p2.conv_kernel_dim = 2;
+        std::vector<f32> cw(p2.conv_dim() * 2, 1.0f);
+        std::vector<f32> al(4, -1.0f);
+        std::vector<f32> dt(4, 0.0f);
+        std::vector<f32> nw(4, 1.0f);
+        p2.conv1d_weight = cw.data();
+        p2.a_log = al.data();
+        p2.dt_bias = dt.data();
+        p2.norm_weight = nw.data();
+        p2.a_is_precomputed_neg_exp = true;
+
+        std::vector<f32> qkv2(p2.conv_dim(), 0.0f);
+        // hk=0: Q=+1, K=+1 (q.k > 0); hk=1: Q=-1, K=+1 (q.k < 0); V=[1,2,3,4]
+        for (u32 i = 0; i < 4; ++i) { qkv2[i] = 1.0f; qkv2[8 + i] = 1.0f; }
+        for (u32 i = 0; i < 4; ++i) { qkv2[4 + i] = -1.0f; qkv2[12 + i] = 1.0f; }
+        for (u32 h = 0; h < 4; ++h) {
+            for (u32 i = 0; i < 4; ++i) qkv2[16 + h * 4 + i] = static_cast<f32>(i + 1);
+        }
+        std::vector<f32> a2(4, 0.0f), b2(4, 0.5f), z2(16, 1.0f), o2(16, 0.0f);
+        WININFER_CHECK(deltanet_step(st2, p2, qkv2.data(), a2.data(), b2.data(), z2.data(), o2.data()).is_ok());
+        // hv=0 and hv=2 both use hk=0 => identical output; hv=0 and hv=1 differ
+        WININFER_CHECK(std::fabs(o2[0] - o2[8]) < 1e-5f);
+        WININFER_CHECK(std::fabs(o2[0] - o2[4]) > 1e-3f);
+    }
 }
 
 void test_qwen_sparse_attention() {

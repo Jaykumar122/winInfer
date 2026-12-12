@@ -1,0 +1,57 @@
+﻿
+=== PROMPT: What is 2 + 2? Answer concisely. ===
+wininfer_cli.exe : 2026-12-13 00:34:58 [INFO] [Runtime] Qwen4Engine loaded in 410.504800 ms, WorkingSet=461 MB
+At line:13 char:5
++     & D:\WinInfer\build\release\wininfer_cli.exe run --model $m1 --mo ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 00:3...rkingSet=461 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 411.368 ms
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=7499.27 prefill_tok_s=2.93362 decode_tok_s=4.16044
+  median_itl_ms=237.694 p95_itl_ms=295.133
+  ple_hits=10 ple_misses=518
+  peak_ram_mb=8098 peak_vram_mb=0
+=== PROMPT: What is the capital of France? Answer with one city. ===
+wininfer_cli.exe : 2026-12-13 00:35:10 [INFO] [Runtime] Qwen4Engine loaded in 439.490900 ms, WorkingSet=461 MB
+At line:13 char:5
++     & D:\WinInfer\build\release\wininfer_cli.exe run --model $m1 --mo ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 00:3...rkingSet=461 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 440.329 ms
+Prompt: What is the capital of France? Answer with one city.
+Output: <think>The user asks a simple factual question: capital of France. Answer with one city: Paris.</think>Paris
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=22
+  ttft_ms=6920.59 prefill_tok_s=2.88993 decode_tok_s=4.13928
+  median_itl_ms=245.48 p95_itl_ms=326.108
+  ple_hits=65 ple_misses=608
+  peak_ram_mb=8720 peak_vram_mb=0
+=== PROMPT: Write a Python function that returns the square of an integer. ===
+Loaded Qwen4 model in 415.432 ms
+Prompt: Write a Python function that returns the square of an integer.
+wininfer_cli.exe : 2026-12-13 00:35:24 [INFO] [Runtime] Qwen4Engine loaded in 414.607700 ms, WorkingSet=461 MB
+At line:13 char:5
++     & D:\WinInfer\build\release\wininfer_cli.exe run --model $m1 --mo ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 00:3...rkingSet=461 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide clean code, maybe with a brief explanation and examples. Keep it concise but useful. Maybe include a couple of variations (using ** operator, using x*x, math.pow caveat about floats).
+
+Let me write a clean answer
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=5671.86 prefill_tok_s=3.52618 decode_tok_s=4.74336
+  median_itl_ms=205.199 p95_itl_ms=280.1
+  ple_hits=142 ple_misses=1186
+  peak_ram_mb=10609 peak_vram_mb=0

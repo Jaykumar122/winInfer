@@ -1,0 +1,28 @@
+{
+  "campaign": "003",
+  "baseline_commit": "3db33153edb96be31b4126f34b49644fbc53347d",
+  "date": "2026-12-13",
+  "configurations": {
+    "debug_cuda_on": {
+      "preset": "windows-msvc-debug",
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 10.12
+    },
+    "release_cuda_on": {
+      "preset": "windows-msvc-release",
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 0.98
+    },
+    "profile_cpu_only": {
+      "preset": "windows-msvc-profile (-DWININFER_ENABLE_CUDA=OFF)",
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 0.87
+    }
+  }
+}

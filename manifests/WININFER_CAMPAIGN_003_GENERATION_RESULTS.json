@@ -1,0 +1,34 @@
+{
+  "campaign": "003",
+  "model": "ggml-org/Qwen4-35B-A3B-GGUF (Q4_K_M, rev a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11)",
+  "threads": 6,
+  "prompts": [
+    {
+      "prompt": "What is 2 + 2? Answer concisely.",
+      "prompt_tokens": 22,
+      "generated_tokens": 11,
+      "output": "<think>We need answer concise. 4.</think>4",
+      "decode_tok_s": 4.16,
+      "median_itl_ms": 237.69,
+      "peak_ram_mb": 8098
+    },
+    {
+      "prompt": "What is the capital of France? Answer with one city.",
+      "prompt_tokens": 20,
+      "generated_tokens": 22,
+      "output": "<think>The user asks a simple factual question: capital of France. Answer with one city: Paris.</think>Paris",
+      "decode_tok_s": 4.14,
+      "median_itl_ms": 245.48,
+      "peak_ram_mb": 8720
+    },
+    {
+      "prompt": "Write a Python function that returns the square of an integer.",
+      "prompt_tokens": 20,
+      "generated_tokens": 160,
+      "output_excerpt": "<think>...</think>## Basic Function\n\n```python\ndef square(n):\n    \"\"\"Return the square of an integer.\"\"\"\n    return n * n\n```",
+      "decode_tok_s": 4.23,
+      "median_itl_ms": 218.71,
+      "peak_ram_mb": 13398
+    }
+  ]
+}

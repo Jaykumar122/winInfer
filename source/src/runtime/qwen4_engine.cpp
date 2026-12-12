@@ -453,6 +453,10 @@ Status Qwen4Engine::run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout
         const f32 sv = v / (1.0f + std::exp(-v));
         streams_inout[c] += gated[c] + sv;
     }
+    if (cfg_.dump_trace && token_history_.size() == 1) {
+        printf("[TRACE] L1 ple_embd=[%.4f, %.4f, %.4f] ple_val=[%.4f, %.4f, %.4f] ple_conv=[%.4f, %.4f, %.4f]\n",
+               emb[0], emb[1], emb[2], value[0], value[1], value[2], conv_out[0], conv_out[1], conv_out[2]);
+    }
     return Status::ok();
 }
 
@@ -475,6 +479,12 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
     std::vector<f32> tok_emb(hs);
     Status st = dequantize_row_to_f32(emb_info->type, row_ptr, tok_emb.data(), hs);
     if (!st.is_ok()) return st;
+
+    if (cfg_.dump_trace && pos == 0) {
+        printf("[TRACE] tok_id=%u emb=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+               token_id, tok_emb[0], tok_emb[1], tok_emb[2],
+               tok_emb[hs - 3], tok_emb[hs - 2], tok_emb[hs - 1]);
+    }
 
     for (u32 b = 0; b < hc; ++b) {
         std::memcpy(streams_.data() + static_cast<size_t>(b) * hs, tok_emb.data(), hs * sizeof(f32));
@@ -499,6 +509,12 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
             true,
             streams_, layer_in_, inject_w);
         if (!st.is_ok()) return st;
+        if (cfg_.dump_trace && pos == 0 && l < 5) {
+            printf("[TRACE] L%u hc_mixed_attn=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f] inject=[%.4f, %.4f, %.4f, %.4f]\n",
+                   l, layer_in_[0], layer_in_[1], layer_in_[2],
+                   layer_in_[hs - 3], layer_in_[hs - 2], layer_in_[hs - 1],
+                   inject_w[0], inject_w[1], inject_w[2], inject_w[3]);
+        }
 
         // 2b. Attention or Gated DeltaNet
         if (qwen_cfg_.is_full_attention_layer(l)) {
@@ -605,6 +621,14 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
             dp.gate_is_sigmoid = true;
 
             std::vector<f32> ssm_val(val_dim, 0.0f);
+            if (cfg_.dump_trace && pos == 0 && l == 0) {
+                printf("[TRACE] L0 qkvz=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                       qkv_gate[0], qkv_gate[1], qkv_gate[2],
+                       qkv_gate[conv_dim + val_dim - 3], qkv_gate[conv_dim + val_dim - 2], qkv_gate[conv_dim + val_dim - 1]);
+                printf("[TRACE] L0 ba=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                       beta_alpha[0], beta_alpha[1], beta_alpha[2],
+                       beta_alpha[61], beta_alpha[62], beta_alpha[63]);
+            }
             st = recurrent::deltanet_step(
                 deltanet_states_[l], dp,
                 qkv_gate.data(),
@@ -613,13 +637,28 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
                 qkv_gate.data() + conv_dim,
                 ssm_val.data());
             if (!st.is_ok()) return st;
+            if (cfg_.dump_trace && pos == 0 && l == 0) {
+                printf("[TRACE] L0 ssm_val=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                       ssm_val[0], ssm_val[1], ssm_val[2],
+                       ssm_val[val_dim - 3], ssm_val[val_dim - 2], ssm_val[val_dim - 1]);
+            }
 
             st = gemv_tensor(p + "ssm_out.weight", ssm_val.data(), attn_out_.data(), hs, val_dim);
             if (!st.is_ok()) return st;
         }
 
         // 2c. Hyper-Connection Attention Combine
+        if (cfg_.dump_trace && pos == 0 && l < 3) {
+            printf("[TRACE] L%u attn_out=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                   l, attn_out_[0], attn_out_[1], attn_out_[2],
+                   attn_out_[hs - 3], attn_out_[hs - 2], attn_out_[hs - 1]);
+        }
         run_hyper_conn_combine(attn_out_, inject_w, streams_);
+        if (cfg_.dump_trace && pos == 0 && l < 3) {
+            printf("[TRACE] L%u hc_combine_attn=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                   l, streams_[0], streams_[1], streams_[2],
+                   streams_[hc * hs - 3], streams_[hc * hs - 2], streams_[hc * hs - 1]);
+        }
 
         // 2d. Hyper-Connection FFN Mix
         st = run_hyper_conn_mix(
@@ -674,7 +713,17 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
         cpu_ops_ += 26;
 
         // 2f. Hyper-Connection FFN Combine
+        if (cfg_.dump_trace && pos == 0 && l < 3) {
+            printf("[TRACE] L%u moe_out=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                   l, moe_out_[0], moe_out_[1], moe_out_[2],
+                   moe_out_[hs - 3], moe_out_[hs - 2], moe_out_[hs - 1]);
+        }
         run_hyper_conn_combine(moe_out_, inject_w, streams_);
+        if (cfg_.dump_trace && pos == 0 && l < 5) {
+            printf("[TRACE] L%u l_last=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+                   l, streams_[0], streams_[1], streams_[2],
+                   streams_[hc * hs - 3], streams_[hc * hs - 2], streams_[hc * hs - 1]);
+        }
     }
 
     // 3. Output Hyper-Connection Final Mixer + LM Head [2048 -> 248320]
@@ -685,9 +734,19 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos) {
         false,
         streams_, layer_in_, inject_w);
     if (!st.is_ok()) return st;
+    if (cfg_.dump_trace && pos == 0) {
+        printf("[TRACE] result_norm=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+               layer_in_[0], layer_in_[1], layer_in_[2],
+               layer_in_[hs - 3], layer_in_[hs - 2], layer_in_[hs - 1]);
+    }
 
     st = gemv_tensor("output.weight", layer_in_.data(), logits_.data(), qwen_cfg_.vocab_size, hs);
     if (!st.is_ok()) return st;
+    if (cfg_.dump_trace && pos == 0) {
+        printf("[TRACE] result_output=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f]\n",
+               logits_[0], logits_[1], logits_[2],
+               logits_[qwen_cfg_.vocab_size - 3], logits_[qwen_cfg_.vocab_size - 2], logits_[qwen_cfg_.vocab_size - 1]);
+    }
 
     return Status::ok();
 }
@@ -702,7 +761,7 @@ Result<std::string> Qwen4Engine::generate(
     reset_state();
     out_stats = GenerationStats{};
 
-    const std::string formatted = tokenizer_.format_chatml({{"user", prompt}}, true);
+    const std::string formatted = cfg_.raw_prompt ? prompt : tokenizer_.format_chatml({{"user", prompt}}, true);
     std::vector<u32> prompt_ids = tokenizer_.encode(formatted, false);
     if (prompt_ids.empty()) {
         prompt_ids.push_back(tokenizer_.bos_token_id());

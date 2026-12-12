@@ -1,0 +1,36 @@
+{
+  "campaign": "003",
+  "prompt": "Hello (raw token_id=9419)",
+  "first_divergence_found": {
+    "layer": 0,
+    "operation": "GatedDeltaNet head tiling (hv % num_key_heads vs hv / head_group)",
+    "root_cause": "When num_value_heads=32 and num_key_heads=16, ggml_repeat_4d tiles the 16 key heads cyclically (hv % 16), whereas WinInfer previously grouped them contiguously (hv / 2), scrambling 30 of 32 heads in every DeltaNet layer."
+  },
+  "before_after_samples": {
+    "L0_attn_out_first3_last3": {
+      "oracle": [-0.5591, 0.2731, -0.0656, -0.3097, -0.2823, 0.0408],
+      "wininfer_before": [-0.4995, 0.4386, 0.0309, -0.3056, 0.0762, 0.0831],
+      "wininfer_after": [-0.5549, 0.2821, -0.0661, -0.2965, -0.2751, 0.0450]
+    },
+    "L4_l_last_first3": {
+      "oracle": [0.1451, -0.0585, -0.5205],
+      "wininfer_before": [0.0356, 0.0009, -0.3826],
+      "wininfer_after": [0.1462, -0.0613, -0.5264]
+    },
+    "result_norm_first3_last3": {
+      "oracle": [2.1339, 1.7148, -3.8293, 0.8818, -1.5611, -4.6786],
+      "wininfer_before": [-1.4042, -0.4663, -2.2453, 0.7926, -2.7768, 2.9027],
+      "wininfer_after": [2.0465, 1.5689, -3.6914, 0.9883, -1.5802, -4.5449]
+    },
+    "result_output_logits_first3_last3": {
+      "oracle": [13.5173, 2.0362, 1.8034, -1.8145, 0.5218, 2.1655],
+      "wininfer_before": [2.1409, -4.7650, 4.7310, 0.2863, -1.4503, 0.5344],
+      "wininfer_after": [13.5894, 2.2183, 1.9419, -1.8086, 0.5200, 2.1502]
+    }
+  },
+  "raw_hello_greedy_5tok_agreement": {
+    "oracle": ", I'm trying to",
+    "wininfer_after": ", I'm trying to",
+    "exact_match": true
+  }
+}
