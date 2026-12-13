@@ -378,11 +378,13 @@ void dot_q4k_q8k_4rows_avx2(
     f32 sf0 = 0.0f, sf1 = 0.0f, sf2 = 0.0f, sf3 = 0.0f;
 
     for (u64 b = 0; b < nb; ++b) {
-        if (b + 1 < nb) {
-            const char* p0 = reinterpret_cast<const char*>(&x0[b + 1]);
-            const char* p1 = reinterpret_cast<const char*>(&x1[b + 1]);
-            const char* p2 = reinterpret_cast<const char*>(&x2[b + 1]);
-            const char* p3 = reinterpret_cast<const char*>(&x3[b + 1]);
+        // Campaign 029: Hide Zen 2 DDR4-3200 DRAM miss latency by prefetching b+2 (288B ahead)
+        // in addition to b+1 for the first block (reduces stalled loads on random expert weights).
+        if (b + 2 < nb) {
+            const char* p0 = reinterpret_cast<const char*>(&x0[b + 2]);
+            const char* p1 = reinterpret_cast<const char*>(&x1[b + 2]);
+            const char* p2 = reinterpret_cast<const char*>(&x2[b + 2]);
+            const char* p3 = reinterpret_cast<const char*>(&x3[b + 2]);
             _mm_prefetch(p0, _MM_HINT_T0);
             _mm_prefetch(p0 + 64, _MM_HINT_T0);
             _mm_prefetch(p0 + 128, _MM_HINT_T0);

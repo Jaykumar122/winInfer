@@ -1,0 +1,26 @@
+{
+  "campaign": "029",
+  "baseline_commit": "53f7f72d1e063775e37493d86ddbc850d1d09c77",
+  "parent_campaign_027_commit": "025c1c0cb77926fd8244a0d8c7b4b1f942550cf2",
+  "optimization": {
+    "file": "source/src/moe/moe_router.cpp",
+    "change": "Prefetch distance b+1 (144B) -> b+2 (288B) in dot_q4k_q8k_4rows_avx2 for Zen 2 DDR4-3200 latency hiding",
+    "bit_exact": true
+  },
+  "before_vs_after_t6_nocuda": {
+    "moe_routed_gemm_ms": { "c028": 1637.11, "c029": 1624.82, "pct_change": -0.75 },
+    "prefill_moe_ms": { "c028": 733.889, "c029": 718.74, "pct_change": -2.06 },
+    "moe_grouping_ms": { "c028": 68.3753, "c029": 67.7074, "pct_change": -0.98 },
+    "ordinary_tok_s": { "c028": 8.44089, "c029": 8.49458, "pct_change": 0.64 },
+    "dflash2_adaptive_tok_s": { "c028": 9.36787, "c029": 9.33001, "p95_itl_c028": 303.76, "p95_itl_c029": 271.898 },
+    "mtp_k2_3_trials_tok_s": [10.2464, 9.61665, 10.2367],
+    "mtp_k2_median_tok_s": 10.2367
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.62 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 21.05 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.57 }
+  },
+  "functional_decision": "PASS",
+  "performance_decision": "EXPERIMENTAL (small consistent component wins: -2.1% prefill_moe, -0.8% routed GEMM, -10.5% DFlash2 p95 ITL; no regression; retain MTP K=2 --no-cuda --threads 6 as production default)"
+}
