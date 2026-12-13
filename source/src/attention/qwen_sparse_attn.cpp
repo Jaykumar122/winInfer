@@ -407,10 +407,16 @@ Status qwen_sparse_attention_step(
             const f32* bk_ptr = nullptr;
             const f32* bv_ptr = nullptr;
             u32 b_tc = 0;
-            st = cache.hierarchy->get_block_view(cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc);
+            st = cache.hierarchy->get_block_view(cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc, /*pin=*/true);
             if (!st.is_ok()) {
                 return st;
             }
+            struct BlockPinGuard {
+                kv::KvHierarchy* h;
+                u32 l;
+                u32 b;
+                ~BlockPinGuard() { h->unpin_block(l, b); }
+            } pin_guard{cache.hierarchy, cache.kv_layer_index, bidx};
             while (i < n_selected && (selected_positions[i] / block_size) == bidx) {
                 const u32 offset = selected_positions[i] % block_size;
                 if (offset >= b_tc || bk_ptr == nullptr || bv_ptr == nullptr) {
@@ -753,10 +759,16 @@ Status qwen_sparse_attention_batch(
                 const f32* bk_ptr = nullptr;
                 const f32* bv_ptr = nullptr;
                 u32 b_tc = 0;
-                st = cache.hierarchy->get_block_view(cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc);
+                st = cache.hierarchy->get_block_view(cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc, /*pin=*/true);
                 if (!st.is_ok()) {
                     return st;
                 }
+                struct BlockPinGuard {
+                    kv::KvHierarchy* h;
+                    u32 l;
+                    u32 b;
+                    ~BlockPinGuard() { h->unpin_block(l, b); }
+                } pin_guard{cache.hierarchy, cache.kv_layer_index, bidx};
                 while (i < n_selected && (selected_positions[i] / block_size) == bidx) {
                     const u32 offset = selected_positions[i] % block_size;
                     if (offset >= b_tc || bk_ptr == nullptr || bv_ptr == nullptr) {
@@ -1066,10 +1078,16 @@ Status qwen_sparse_attention_batch(
                 const f32* bv_ptr = nullptr;
                 u32 b_tc = 0;
                 st = cache.hierarchy->get_block_view(
-                    cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc);
+                    cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc, /*pin=*/true);
                 if (!st.is_ok()) {
                     return st;
                 }
+                struct BlockPinGuard {
+                    kv::KvHierarchy* h;
+                    u32 l;
+                    u32 b;
+                    ~BlockPinGuard() { h->unpin_block(l, b); }
+                } pin_guard{cache.hierarchy, cache.kv_layer_index, bidx};
                 if (b_tc > hier_block_size || bk_ptr == nullptr || bv_ptr == nullptr) {
                     return Status::error(StatusCode::BoundsError,
                                          "qwen_sparse_attention_batch: invalid block view");

@@ -1661,7 +1661,9 @@ Status run_moe_layer_batch(
                 });
         }
 
-        std::atomic<u32> next_idx{0};
+        // Campaign 033: Deterministic static round-robin over LPT-sorted unique experts.
+        // Replaces dynamic next_idx.fetch_add() which caused OS-scheduling-dependent
+        // tl_batch_out[tid] accumulation order and run-to-run greedy argmax flips.
         const u32 U_u32 = static_cast<u32>(U);
 
         pool.parallel_for(0, num_threads, [&](u64 tid_u64) {
@@ -1672,11 +1674,7 @@ Status run_moe_layer_batch(
             f32* up_buf = ws.tl_batch_up[tid].data();
             LocalBlockQ8K* act_q8k = ws.tl_batch_act_q8k[tid].data();
 
-            for (;;) {
-                const u32 idx = next_idx.fetch_add(1u, std::memory_order_relaxed);
-                if (idx >= U_u32) {
-                    break;
-                }
+            for (u32 idx = tid; idx < U_u32; idx += num_threads) {
                 const auto& grp = ws.batch_unique_experts[idx];
                 const u32 exp_id = grp.expert_idx;
                 const u32 off = grp.offset;
@@ -1728,73 +1726,121 @@ Status run_moe_layer_batch(
                     cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, moe_inter);
                 } else {
                     if (use_q4k_in) {
-                        u64 r = 0;
-                        for (; r + 1u < moe_inter; r += 2u) {
-                            const u8* gate_r0 = exp_gate_base + r * gate_row_bytes;
-                            const u8* gate_r1 = gate_r0 + gate_row_bytes;
-                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                                const u32 tc = (std::min)(4u, cnt - t0);
-                                const LocalBlockQ8K* y_ptrs[4]{};
-                                for (u32 t = 0; t < tc; ++t) {
-                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
-                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
-                                }
+                        // Campaign 033: Hoist y_ptrs[4] construction out of Gate/Up row loops
+                        // when cnt <= 4 (always true for MTP K=2 where S=3).
+                        if (cnt <= 4u) {
+                            const LocalBlockQ8K* y_ptrs[4]{};
+                            for (u32 t = 0; t < cnt; ++t) {
+                                const u32 tok_m = ws.batch_assignments[off + t].token_idx;
+                                y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                            }
+                            u64 r = 0;
+                            for (; r + 1u < moe_inter; r += 2u) {
+                                const u8* gate_r0 = exp_gate_base + r * gate_row_bytes;
+                                const u8* gate_r1 = gate_r0 + gate_row_bytes;
                                 f32 gv0[4]{}, gv1[4]{};
-                                dot_q4k_q8k_2rows_m_tokens_avx2(gate_r0, gate_r1, y_ptrs, tc, hidden, gv0, gv1);
-                                for (u32 t = 0; t < tc; ++t) {
-                                    gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = gv0[t];
-                                    gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = gv1[t];
+                                dot_q4k_q8k_2rows_m_tokens_avx2(gate_r0, gate_r1, y_ptrs, cnt, hidden, gv0, gv1);
+                                for (u32 t = 0; t < cnt; ++t) {
+                                    gate_buf[static_cast<u64>(t) * moe_inter + r + 0u] = gv0[t];
+                                    gate_buf[static_cast<u64>(t) * moe_inter + r + 1u] = gv1[t];
                                 }
                             }
-                        }
-                        for (; r < moe_inter; ++r) {
-                            const u8* gate_row = exp_gate_base + r * gate_row_bytes;
-                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                                const u32 tc = (std::min)(4u, cnt - t0);
-                                const LocalBlockQ8K* y_ptrs[4]{};
-                                for (u32 t = 0; t < tc; ++t) {
-                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
-                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
-                                }
+                            for (; r < moe_inter; ++r) {
+                                const u8* gate_row = exp_gate_base + r * gate_row_bytes;
                                 f32 gv[4]{};
-                                dot_q4k_q8k_m_tokens_avx2(gate_row, y_ptrs, tc, hidden, gv);
-                                for (u32 t = 0; t < tc; ++t) {
-                                    gate_buf[static_cast<u64>(t0 + t) * moe_inter + r] = gv[t];
+                                dot_q4k_q8k_m_tokens_avx2(gate_row, y_ptrs, cnt, hidden, gv);
+                                for (u32 t = 0; t < cnt; ++t) {
+                                    gate_buf[static_cast<u64>(t) * moe_inter + r] = gv[t];
                                 }
                             }
-                        }
-                        r = 0;
-                        for (; r + 1u < moe_inter; r += 2u) {
-                            const u8* up_r0 = exp_up_base + r * up_row_bytes;
-                            const u8* up_r1 = up_r0 + up_row_bytes;
-                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                                const u32 tc = (std::min)(4u, cnt - t0);
-                                const LocalBlockQ8K* y_ptrs[4]{};
-                                for (u32 t = 0; t < tc; ++t) {
-                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
-                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
-                                }
+                            r = 0;
+                            for (; r + 1u < moe_inter; r += 2u) {
+                                const u8* up_r0 = exp_up_base + r * up_row_bytes;
+                                const u8* up_r1 = up_r0 + up_row_bytes;
                                 f32 uv0[4]{}, uv1[4]{};
-                                dot_q4k_q8k_2rows_m_tokens_avx2(up_r0, up_r1, y_ptrs, tc, hidden, uv0, uv1);
-                                for (u32 t = 0; t < tc; ++t) {
-                                    up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = uv0[t];
-                                    up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = uv1[t];
+                                dot_q4k_q8k_2rows_m_tokens_avx2(up_r0, up_r1, y_ptrs, cnt, hidden, uv0, uv1);
+                                for (u32 t = 0; t < cnt; ++t) {
+                                    up_buf[static_cast<u64>(t) * moe_inter + r + 0u] = uv0[t];
+                                    up_buf[static_cast<u64>(t) * moe_inter + r + 1u] = uv1[t];
                                 }
                             }
-                        }
-                        for (; r < moe_inter; ++r) {
-                            const u8* up_row = exp_up_base + r * up_row_bytes;
-                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                                const u32 tc = (std::min)(4u, cnt - t0);
-                                const LocalBlockQ8K* y_ptrs[4]{};
-                                for (u32 t = 0; t < tc; ++t) {
-                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
-                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
-                                }
+                            for (; r < moe_inter; ++r) {
+                                const u8* up_row = exp_up_base + r * up_row_bytes;
                                 f32 uv[4]{};
-                                dot_q4k_q8k_m_tokens_avx2(up_row, y_ptrs, tc, hidden, uv);
-                                for (u32 t = 0; t < tc; ++t) {
-                                    up_buf[static_cast<u64>(t0 + t) * moe_inter + r] = uv[t];
+                                dot_q4k_q8k_m_tokens_avx2(up_row, y_ptrs, cnt, hidden, uv);
+                                for (u32 t = 0; t < cnt; ++t) {
+                                    up_buf[static_cast<u64>(t) * moe_inter + r] = uv[t];
+                                }
+                            }
+                        } else {
+                            u64 r = 0;
+                            for (; r + 1u < moe_inter; r += 2u) {
+                                const u8* gate_r0 = exp_gate_base + r * gate_row_bytes;
+                                const u8* gate_r1 = gate_r0 + gate_row_bytes;
+                                for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                    const u32 tc = (std::min)(4u, cnt - t0);
+                                    const LocalBlockQ8K* y_ptrs[4]{};
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                        y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                    }
+                                    f32 gv0[4]{}, gv1[4]{};
+                                    dot_q4k_q8k_2rows_m_tokens_avx2(gate_r0, gate_r1, y_ptrs, tc, hidden, gv0, gv1);
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = gv0[t];
+                                        gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = gv1[t];
+                                    }
+                                }
+                            }
+                            for (; r < moe_inter; ++r) {
+                                const u8* gate_row = exp_gate_base + r * gate_row_bytes;
+                                for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                    const u32 tc = (std::min)(4u, cnt - t0);
+                                    const LocalBlockQ8K* y_ptrs[4]{};
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                        y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                    }
+                                    f32 gv[4]{};
+                                    dot_q4k_q8k_m_tokens_avx2(gate_row, y_ptrs, tc, hidden, gv);
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        gate_buf[static_cast<u64>(t0 + t) * moe_inter + r] = gv[t];
+                                    }
+                                }
+                            }
+                            r = 0;
+                            for (; r + 1u < moe_inter; r += 2u) {
+                                const u8* up_r0 = exp_up_base + r * up_row_bytes;
+                                const u8* up_r1 = up_r0 + up_row_bytes;
+                                for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                    const u32 tc = (std::min)(4u, cnt - t0);
+                                    const LocalBlockQ8K* y_ptrs[4]{};
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                        y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                    }
+                                    f32 uv0[4]{}, uv1[4]{};
+                                    dot_q4k_q8k_2rows_m_tokens_avx2(up_r0, up_r1, y_ptrs, tc, hidden, uv0, uv1);
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = uv0[t];
+                                        up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = uv1[t];
+                                    }
+                                }
+                            }
+                            for (; r < moe_inter; ++r) {
+                                const u8* up_row = exp_up_base + r * up_row_bytes;
+                                for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                    const u32 tc = (std::min)(4u, cnt - t0);
+                                    const LocalBlockQ8K* y_ptrs[4]{};
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                        y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                    }
+                                    f32 uv[4]{};
+                                    dot_q4k_q8k_m_tokens_avx2(up_row, y_ptrs, tc, hidden, uv);
+                                    for (u32 t = 0; t < tc; ++t) {
+                                        up_buf[static_cast<u64>(t0 + t) * moe_inter + r] = uv[t];
+                                    }
                                 }
                             }
                         }
@@ -1847,39 +1893,70 @@ Status run_moe_layer_batch(
                         out_row[r + 3u] += w * d3;
                     }
                 } else if (use_q4k_down) {
-                    u64 r = 0;
-                    for (; r + 1u < hidden; r += 2u) {
-                        const u8* down_r0 = exp_down_base + r * down_row_bytes;
-                        const u8* down_r1 = down_r0 + down_row_bytes;
-                        for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                            const u32 tc = (std::min)(4u, cnt - t0);
-                            const LocalBlockQ8K* y_ptrs[4]{};
-                            for (u32 t = 0; t < tc; ++t) {
-                                y_ptrs[t] = act_q8k + static_cast<u64>(t0 + t) * act_blocks;
-                            }
+                    if (cnt <= 4u) {
+                        const LocalBlockQ8K* y_ptrs[4]{};
+                        f32* out_rows[4]{};
+                        f32 weights_tok[4]{};
+                        for (u32 t = 0; t < cnt; ++t) {
+                            y_ptrs[t] = act_q8k + static_cast<u64>(t) * act_blocks;
+                            const auto& asg = ws.batch_assignments[off + t];
+                            out_rows[t] = tl_out + static_cast<u64>(asg.token_idx) * hidden;
+                            weights_tok[t] = asg.weight;
+                        }
+                        u64 r = 0;
+                        for (; r + 1u < hidden; r += 2u) {
+                            const u8* down_r0 = exp_down_base + r * down_row_bytes;
+                            const u8* down_r1 = down_r0 + down_row_bytes;
                             f32 dv0[4]{}, dv1[4]{};
-                            dot_q4k_q8k_2rows_m_tokens_avx2(down_r0, down_r1, y_ptrs, tc, moe_inter, dv0, dv1);
-                            for (u32 t = 0; t < tc; ++t) {
-                                const auto& asg = ws.batch_assignments[off + t0 + t];
-                                f32* out_ptr = tl_out + static_cast<u64>(asg.token_idx) * hidden + r;
-                                out_ptr[0] += asg.weight * dv0[t];
-                                out_ptr[1] += asg.weight * dv1[t];
+                            dot_q4k_q8k_2rows_m_tokens_avx2(down_r0, down_r1, y_ptrs, cnt, moe_inter, dv0, dv1);
+                            for (u32 t = 0; t < cnt; ++t) {
+                                out_rows[t][r + 0u] += weights_tok[t] * dv0[t];
+                                out_rows[t][r + 1u] += weights_tok[t] * dv1[t];
                             }
                         }
-                    }
-                    for (; r < hidden; ++r) {
-                        const u8* down_row = exp_down_base + r * down_row_bytes;
-                        for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
-                            const u32 tc = (std::min)(4u, cnt - t0);
-                            const LocalBlockQ8K* y_ptrs[4]{};
-                            for (u32 t = 0; t < tc; ++t) {
-                                y_ptrs[t] = act_q8k + static_cast<u64>(t0 + t) * act_blocks;
-                            }
+                        for (; r < hidden; ++r) {
+                            const u8* down_row = exp_down_base + r * down_row_bytes;
                             f32 dv[4]{};
-                            dot_q4k_q8k_m_tokens_avx2(down_row, y_ptrs, tc, moe_inter, dv);
-                            for (u32 t = 0; t < tc; ++t) {
-                                const auto& asg = ws.batch_assignments[off + t0 + t];
-                                tl_out[static_cast<u64>(asg.token_idx) * hidden + r] += asg.weight * dv[t];
+                            dot_q4k_q8k_m_tokens_avx2(down_row, y_ptrs, cnt, moe_inter, dv);
+                            for (u32 t = 0; t < cnt; ++t) {
+                                out_rows[t][r] += weights_tok[t] * dv[t];
+                            }
+                        }
+                    } else {
+                        u64 r = 0;
+                        for (; r + 1u < hidden; r += 2u) {
+                            const u8* down_r0 = exp_down_base + r * down_row_bytes;
+                            const u8* down_r1 = down_r0 + down_row_bytes;
+                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                const u32 tc = (std::min)(4u, cnt - t0);
+                                const LocalBlockQ8K* y_ptrs[4]{};
+                                for (u32 t = 0; t < tc; ++t) {
+                                    y_ptrs[t] = act_q8k + static_cast<u64>(t0 + t) * act_blocks;
+                                }
+                                f32 dv0[4]{}, dv1[4]{};
+                                dot_q4k_q8k_2rows_m_tokens_avx2(down_r0, down_r1, y_ptrs, tc, moe_inter, dv0, dv1);
+                                for (u32 t = 0; t < tc; ++t) {
+                                    const auto& asg = ws.batch_assignments[off + t0 + t];
+                                    f32* out_ptr = tl_out + static_cast<u64>(asg.token_idx) * hidden + r;
+                                    out_ptr[0] += asg.weight * dv0[t];
+                                    out_ptr[1] += asg.weight * dv1[t];
+                                }
+                            }
+                        }
+                        for (; r < hidden; ++r) {
+                            const u8* down_row = exp_down_base + r * down_row_bytes;
+                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                const u32 tc = (std::min)(4u, cnt - t0);
+                                const LocalBlockQ8K* y_ptrs[4]{};
+                                for (u32 t = 0; t < tc; ++t) {
+                                    y_ptrs[t] = act_q8k + static_cast<u64>(t0 + t) * act_blocks;
+                                }
+                                f32 dv[4]{};
+                                dot_q4k_q8k_m_tokens_avx2(down_row, y_ptrs, tc, moe_inter, dv);
+                                for (u32 t = 0; t < tc; ++t) {
+                                    const auto& asg = ws.batch_assignments[off + t0 + t];
+                                    tl_out[static_cast<u64>(asg.token_idx) * hidden + r] += asg.weight * dv[t];
+                                }
                             }
                         }
                     }

@@ -575,7 +575,7 @@ Status KvHierarchy::ensure_ram_budget_locked(std::unique_lock<std::mutex>& lock,
         for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
             const ResidentBlock& blk = it->second;
             if (blk.tier != Tier::Ram || blk.is_active || blk.in_flight_write ||
-                blk.in_flight_prefetch || blk.ram_bytes == 0) {
+                blk.in_flight_prefetch || blk.pin_count > 0 || blk.ram_bytes == 0) {
                 continue;
             }
             if (exclude_key != nullptr && blk.key == *exclude_key) {
@@ -1037,7 +1037,8 @@ Status KvHierarchy::get_block_view(u32 layer_id,
                                    u32 block_idx,
                                    const f32*& out_k,
                                    const f32*& out_v,
-                                   u32& out_token_count) {
+                                   u32& out_token_count,
+                                   bool pin) {
     out_k = nullptr;
     out_v = nullptr;
     out_token_count = 0;
@@ -1084,6 +1085,9 @@ Status KvHierarchy::get_block_view(u32 layer_id,
     if (blk.tier == Tier::Ram) {
         ++hits_;
         if (!blk.compressed_in_ram && !blk.k_f32.empty()) {
+            if (pin) {
+                ++blk.pin_count;
+            }
             out_k = blk.k_f32.data();
             out_v = blk.v_f32.data();
             out_token_count = blk.token_count;
@@ -1187,6 +1191,9 @@ Status KvHierarchy::get_block_view(u32 layer_id,
         reloaded.tier = Tier::Ram;
         reloaded.ram_bytes = f32_block_bytes_;
         resident_ram_bytes_ += f32_block_bytes_;
+        if (pin) {
+            ++reloaded.pin_count;
+        }
         out_k = reloaded.k_f32.data();
         out_v = reloaded.v_f32.data();
         out_token_count = reloaded.token_count;
@@ -1247,11 +1254,18 @@ Status KvHierarchy::get_token_kv(u32 layer_id, u32 pos, f32* out_k, f32* out_v) 
     const f32* v_view = nullptr;
     u32 token_count = 0;
 
-    // Hold lock via get_block_view? get_block_view releases lock; copy under lock for thread safety.
-    Status s = get_block_view(layer_id, block_idx, k_view, v_view, token_count);
+    // Campaign 033: Pin block while copying so concurrent IOCP prefetch callbacks
+    // cannot evict/free k_f32/v_f32 during memcpy.
+    Status s = get_block_view(layer_id, block_idx, k_view, v_view, token_count, /*pin=*/true);
     if (!s.is_ok()) {
         return s;
     }
+    struct PinGuard {
+        KvHierarchy* self;
+        u32 layer;
+        u32 block;
+        ~PinGuard() { self->unpin_block(layer, block); }
+    } guard{this, layer_id, block_idx};
     if (offset >= token_count || k_view == nullptr || v_view == nullptr) {
         return Status::error(StatusCode::BoundsError, "Token offset out of bounds in KV block");
     }
@@ -1261,6 +1275,14 @@ Status KvHierarchy::get_token_kv(u32 layer_id, u32 pos, f32* out_k, f32* out_v) 
     std::memcpy(out_k, k_view + elem_offset, copy_bytes);
     std::memcpy(out_v, v_view + elem_offset, copy_bytes);
     return Status::ok();
+}
+
+void KvHierarchy::unpin_block(u32 layer_id, u32 block_idx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = blocks_.find(BlockKey{layer_id, block_idx});
+    if (it != blocks_.end() && it->second.pin_count > 0) {
+        --it->second.pin_count;
+    }
 }
 
 Status KvHierarchy::prefetch_blocks(u32 layer_id, const std::vector<u32>& block_indices) {
@@ -1345,8 +1367,8 @@ Status KvHierarchy::prefetch_blocks(u32 layer_id, const std::vector<u32>& block_
                             for (auto bit = blocks_.begin(); bit != blocks_.end(); ++bit) {
                                 const ResidentBlock& b = bit->second;
                                 if (b.key == key || b.tier != Tier::Ram || b.is_active ||
-                                    b.in_flight_write || b.in_flight_prefetch || b.ram_bytes == 0 ||
-                                    b.dirty || !b.on_ssd) {
+                                    b.in_flight_write || b.in_flight_prefetch || b.pin_count > 0 ||
+                                    b.ram_bytes == 0 || b.dirty || !b.on_ssd) {
                                     continue;
                                 }
                                 const u64 sc = b.last_access_tick + b.access_count * 16ULL;

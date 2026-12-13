@@ -109,7 +109,11 @@ void ThreadPool::dispatch_parallel(u64 begin, u64 end, ChunkFn fn, void* ctx) {
 
     const u64 total = end - begin;
     const u32 active = static_cast<u32>(std::min<u64>(num_threads_, total));
-    const u32 bg_workers = active - 1;
+    // Campaign 033: Require all background workers to participate in every generation
+    // barrier (workers >= active skip current_fn_ but still advance my_gen and
+    // decrement remaining_workers_) so a preempted worker can never read fields from
+    // generation G+1 while holding my_gen == G and invoke a dangling stack lambda ctx.
+    const u32 bg_workers = num_threads_ - 1;
 
     // Lock-free publish when all workers are awake and spinning.
     current_fn_ = fn;
@@ -188,8 +192,8 @@ void ThreadPool::worker_loop(u32 worker_index) {
             const u64 chunk_begin = b + (total * worker_index) / active;
             const u64 chunk_end = b + (total * (worker_index + 1)) / active;
             current_fn_(current_ctx_, chunk_begin, chunk_end);
-            remaining_workers_.fetch_sub(1, std::memory_order_acq_rel);
         }
+        remaining_workers_.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
 

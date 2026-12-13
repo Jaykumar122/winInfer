@@ -46,7 +46,10 @@ public:
                           u32 block_idx,
                           const f32*& out_k,
                           const f32*& out_v,
-                          u32& out_token_count);
+                          u32& out_token_count,
+                          bool pin = false);
+
+    void unpin_block(u32 layer_id, u32 block_idx);
 
     Status prefetch_blocks(u32 layer_id, const std::vector<u32>& block_indices);
 
@@ -97,6 +100,7 @@ private:
         bool in_flight_prefetch = false;
         bool evict_after_write = false;
         bool prefetched_unused = false;
+        u32 pin_count = 0;
 
         u64 last_access_tick = 0;
         u64 access_count = 0;
