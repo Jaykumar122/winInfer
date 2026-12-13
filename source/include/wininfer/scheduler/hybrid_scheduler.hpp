@@ -11,14 +11,26 @@
 
 namespace wininfer::scheduler {
 
+// Campaign 013: TDP-aware execution policy for laptop CPU/GPU contention management.
+enum class ExecutionPolicy : u8 {
+    CpuOnly = 0,       // Always select CPU (avoids GPU TDP contention during prefill)
+    ForcedHybrid = 1,  // Always prefer GPU when resident/available
+    Adaptive = 2,      // Cost-model + TDP contention penalty + hysteresis
+    Deterministic = 3  // Fixed threshold without online EMA adaptation
+};
+
 struct SchedulerConfig {
     // Initial throughput and bandwidth baselines (calibrated at runtime via EMA)
     f64 cpu_gflops = 40.0;              // Measured AVX2 CPU effective throughput
     f64 gpu_gflops = 1200.0;            // GTX 1650 effective throughput
-    f64 pcie_h2d_gbps = 10.0;           // PCIe 3.0 x16 pinned H2D/D2H bandwidth (GB/s)
+    f64 pcie_h2d_gbps = 10.0;           // PCIe 3.0 x8/x16 pinned H2D/D2H bandwidth (GB/s)
     f64 gpu_launch_overhead_ms = 0.015; // CUDA kernel launch overhead
     f64 ema_alpha = 0.2;                // Exponential moving average smoothing factor
     u64 min_flops_for_gpu = 65536;      // Avoid GPU dispatch for tiny ops
+    ExecutionPolicy policy = ExecutionPolicy::Adaptive;
+    f64 tdp_contention_penalty = 1.35;  // Multiplier on GPU cost when sharing laptop TDP envelope
+    u32 cpu_prefill_batch_threshold = 8; // Default batch_m threshold for Deterministic policy
+    u32 hysteresis_ops = 16;            // Cooldown count between backend switches
 };
 
 struct PlacementDecision {

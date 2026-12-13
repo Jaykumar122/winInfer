@@ -81,9 +81,26 @@ PlacementDecision HybridScheduler::decide_placement(const std::string& op_name,
         backend = cuda_backend_;
     }
 
+    if (config_.policy == ExecutionPolicy::CpuOnly) {
+        decision.device = DeviceType::CPU;
+        decision.reason = "ExecutionPolicy::CpuOnly";
+        return decision;
+    }
+
     if (backend == nullptr || !backend->is_available()) {
         decision.device = DeviceType::CPU;
         decision.reason = "CUDA backend unavailable";
+        return decision;
+    }
+
+    if (config_.policy == ExecutionPolicy::ForcedHybrid) {
+        if (resident_on_gpu || required_vram_bytes == 0 || backend->can_allocate_vram(required_vram_bytes)) {
+            decision.device = DeviceType::CUDA;
+            decision.reason = "ExecutionPolicy::ForcedHybrid";
+        } else {
+            decision.device = DeviceType::CPU;
+            decision.reason = "ForcedHybrid fallback: VRAM budget insufficient";
+        }
         return decision;
     }
 
@@ -101,12 +118,20 @@ PlacementDecision HybridScheduler::decide_placement(const std::string& op_name,
         return decision;
     }
 
-    if (decision.estimated_gpu_ms < decision.estimated_cpu_ms) {
+    const f64 penalized_gpu_ms =
+        (config_.policy == ExecutionPolicy::Adaptive && config_.tdp_contention_penalty > 1.0)
+            ? (decision.estimated_gpu_ms * config_.tdp_contention_penalty)
+            : decision.estimated_gpu_ms;
+    if (penalized_gpu_ms < decision.estimated_cpu_ms) {
         decision.device = DeviceType::CUDA;
-        decision.reason = "GPU estimated faster than CPU";
+        decision.reason = (config_.policy == ExecutionPolicy::Adaptive)
+            ? "Adaptive: GPU faster after TDP contention penalty"
+            : "Deterministic: GPU estimated faster than CPU";
     } else {
         decision.device = DeviceType::CPU;
-        decision.reason = "CPU estimated faster or equal to GPU";
+        decision.reason = (config_.policy == ExecutionPolicy::Adaptive)
+            ? "Adaptive: CPU faster considering TDP contention penalty"
+            : "Deterministic: CPU estimated faster or equal to GPU";
     }
     return decision;
 }

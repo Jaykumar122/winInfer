@@ -824,17 +824,22 @@ inline void vec_dot_q8_0_4rows_m_tokens_avx2(
         const f32* x1_base = X_tile + (t0 + 1) * cols;
 
         for (u64 b = 0; b < nb; ++b) {
-            if (b + 2 < nb) {
-                _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 2), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 2), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(r2 + b + 2), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(r3 + b + 2), _MM_HINT_T0);
+            if (b + 4 < nb) {
+                _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r2 + b + 4), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r3 + b + 4), _MM_HINT_T0);
             }
             const u64 off = b * kQK8_0;
             const __m256 x0_0 = _mm256_loadu_ps(x0_base + off + 0);
             const __m256 x0_1 = _mm256_loadu_ps(x0_base + off + 8);
             const __m256 x0_2 = _mm256_loadu_ps(x0_base + off + 16);
             const __m256 x0_3 = _mm256_loadu_ps(x0_base + off + 24);
+            // Campaign 013: hoist token-1 X loads out of the 4-row loop (cuts X loads in half).
+            const __m256 x1_0 = (nt == 2) ? _mm256_loadu_ps(x1_base + off + 0) : _mm256_setzero_ps();
+            const __m256 x1_1 = (nt == 2) ? _mm256_loadu_ps(x1_base + off + 8) : _mm256_setzero_ps();
+            const __m256 x1_2 = (nt == 2) ? _mm256_loadu_ps(x1_base + off + 16) : _mm256_setzero_ps();
+            const __m256 x1_3 = (nt == 2) ? _mm256_loadu_ps(x1_base + off + 24) : _mm256_setzero_ps();
             const BlockQ8_0* blks[4] = {&r0[b], &r1[b], &r2[b], &r3[b]};
             __m256* t0_ptrs[4] = {&tot00, &tot10, &tot20, &tot30};
             __m256* t1_ptrs[4] = {&tot01, &tot11, &tot21, &tot31};
@@ -852,10 +857,10 @@ inline void vec_dot_q8_0_4rows_m_tokens_avx2(
                 acc0 = _mm256_fmadd_ps(f3, x0_3, acc0);
                 *t0_ptrs[k] = _mm256_fmadd_ps(vd, acc0, *t0_ptrs[k]);
                 if (nt == 2) {
-                    __m256 acc1 = _mm256_mul_ps(f0, _mm256_loadu_ps(x1_base + off + 0));
-                    acc1 = _mm256_fmadd_ps(f1, _mm256_loadu_ps(x1_base + off + 8), acc1);
-                    acc1 = _mm256_fmadd_ps(f2, _mm256_loadu_ps(x1_base + off + 16), acc1);
-                    acc1 = _mm256_fmadd_ps(f3, _mm256_loadu_ps(x1_base + off + 24), acc1);
+                    __m256 acc1 = _mm256_mul_ps(f0, x1_0);
+                    acc1 = _mm256_fmadd_ps(f1, x1_1, acc1);
+                    acc1 = _mm256_fmadd_ps(f2, x1_2, acc1);
+                    acc1 = _mm256_fmadd_ps(f3, x1_3, acc1);
                     *t1_ptrs[k] = _mm256_fmadd_ps(vd, acc1, *t1_ptrs[k]);
                 }
             }

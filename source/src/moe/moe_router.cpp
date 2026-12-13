@@ -442,6 +442,107 @@ void dot_q4k_q8k_4rows_avx2(
     out3 = sf3;
 }
 
+// Register-blocked 2-row x m_count-token Q4_K x Q8_K dot (m_count in [1, 4]).
+// Keeps <= 8 __m256i accumulators pinned in ymm0..ymm7 (zero inner-loop spills)
+// and prefetches all 3 cache lines (+0, +64, +128) of both 144B weight blocks.
+void dot_q4k_q8k_2rows_m_tokens_avx2(
+    const u8* vx0,
+    const u8* vx1,
+    const LocalBlockQ8K* const* y_ptrs,
+    u32 m_count,
+    u64 n,
+    f32* out0,
+    f32* out1) noexcept {
+    const auto* x0 = reinterpret_cast<const cpu::BlockQ4_K*>(vx0);
+    const auto* x1 = reinterpret_cast<const cpu::BlockQ4_K*>(vx1);
+    const u64 nb = n / cpu::kQK_K;
+    const __m256i low_mask = _mm256_set1_epi8(0x0F);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+
+    f32 sf0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    f32 sf1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            const char* p0 = reinterpret_cast<const char*>(&x0[b + 1]);
+            const char* p1 = reinterpret_cast<const char*>(&x1[b + 1]);
+            _mm_prefetch(p0, _MM_HINT_T0);
+            _mm_prefetch(p0 + 64, _MM_HINT_T0);
+            _mm_prefetch(p0 + 128, _MM_HINT_T0);
+            _mm_prefetch(p1, _MM_HINT_T0);
+            _mm_prefetch(p1 + 64, _MM_HINT_T0);
+            _mm_prefetch(p1 + 128, _MM_HINT_T0);
+        }
+
+        const f32 xd0 = cpu::fp16_to_fp32(x0[b].d);
+        const f32 xdmin0 = cpu::fp16_to_fp32(x0[b].dmin);
+        const f32 xd1 = cpu::fp16_to_fp32(x1[b].d);
+        const f32 xdmin1 = cpu::fp16_to_fp32(x1[b].dmin);
+
+        __m256i acc0[4] = {
+            _mm256_setzero_si256(), _mm256_setzero_si256(),
+            _mm256_setzero_si256(), _mm256_setzero_si256()
+        };
+        __m256i acc1[4] = {
+            _mm256_setzero_si256(), _mm256_setzero_si256(),
+            _mm256_setzero_si256(), _mm256_setzero_si256()
+        };
+        i32 sm0[4] = {0, 0, 0, 0};
+        i32 sm1[4] = {0, 0, 0, 0};
+
+        for (u32 g = 0; g < 4; ++g) {
+            u32 sc0a = 0, sc1a = 0, m0a = 0, m1a = 0;
+            u32 sc0b = 0, sc1b = 0, m0b = 0, m1b = 0;
+            unpack_q4k_scales(x0[b].scales, sc0a, sc1a, m0a, m1a, g);
+            unpack_q4k_scales(x1[b].scales, sc0b, sc1b, m0b, m1b, g);
+
+            const __m256i q4_p0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x0[b].qs + g * 32u));
+            const __m256i q4_lo0 = _mm256_and_si256(q4_p0, low_mask);
+            const __m256i q4_hi0 = _mm256_and_si256(_mm256_srli_epi16(q4_p0, 4), low_mask);
+            const __m256i vsc0a = _mm256_set1_epi32(static_cast<i32>(sc0a));
+            const __m256i vsc1a = _mm256_set1_epi32(static_cast<i32>(sc1a));
+
+            const __m256i q4_p1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x1[b].qs + g * 32u));
+            const __m256i q4_lo1 = _mm256_and_si256(q4_p1, low_mask);
+            const __m256i q4_hi1 = _mm256_and_si256(_mm256_srli_epi16(q4_p1, 4), low_mask);
+            const __m256i vsc0b = _mm256_set1_epi32(static_cast<i32>(sc0b));
+            const __m256i vsc1b = _mm256_set1_epi32(static_cast<i32>(sc1b));
+
+            for (u32 m = 0; m < m_count; ++m) {
+                const LocalBlockQ8K& ym = y_ptrs[m][b];
+                const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u));
+                const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u + 32u));
+
+                const __m256i s32_lo0 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo0, q8_lo), ones16);
+                const __m256i s32_hi0 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi0, q8_hi), ones16);
+                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_mullo_epi32(s32_lo0, vsc0a));
+                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_mullo_epi32(s32_hi0, vsc1a));
+
+                const __m256i s32_lo1 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo1, q8_lo), ones16);
+                const __m256i s32_hi1 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi1, q8_hi), ones16);
+                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_mullo_epi32(s32_lo1, vsc0b));
+                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_mullo_epi32(s32_hi1, vsc1b));
+
+                const i32 bsum_lo = static_cast<i32>(ym.bsums[g * 4u + 0u]) + static_cast<i32>(ym.bsums[g * 4u + 1u]);
+                const i32 bsum_hi = static_cast<i32>(ym.bsums[g * 4u + 2u]) + static_cast<i32>(ym.bsums[g * 4u + 3u]);
+                sm0[m] += static_cast<i32>(m0a) * bsum_lo + static_cast<i32>(m1a) * bsum_hi;
+                sm1[m] += static_cast<i32>(m0b) * bsum_lo + static_cast<i32>(m1b) * bsum_hi;
+            }
+        }
+
+        for (u32 m = 0; m < m_count; ++m) {
+            const f32 yd = y_ptrs[m][b].d;
+            sf0[m] += (xd0 * yd) * static_cast<f32>(hsum_epi32(acc0[m])) - (xdmin0 * yd) * static_cast<f32>(sm0[m]);
+            sf1[m] += (xd1 * yd) * static_cast<f32>(hsum_epi32(acc1[m])) - (xdmin1 * yd) * static_cast<f32>(sm1[m]);
+        }
+    }
+
+    for (u32 m = 0; m < m_count; ++m) {
+        out0[m] = sf0[m];
+        out1[m] = sf1[m];
+    }
+}
+
 // Reads a single Q4_K weight row ONCE and dots it against up to 4 Q8_K activation vectors.
 void dot_q4k_q8k_m_tokens_avx2(
     const u8* vx,
@@ -1627,12 +1728,29 @@ Status run_moe_layer_batch(
                         up_buf[r + 3u] = uv3;
                     }
 
-                    for (u64 r = 0; r < moe_inter; ++r) {
-                        gate_buf[r] = silu_scalar(gate_buf[r]) * up_buf[r];
-                    }
+                    cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, moe_inter);
                 } else {
                     if (use_q4k_in) {
-                        for (u64 r = 0; r < moe_inter; ++r) {
+                        u64 r = 0;
+                        for (; r + 1u < moe_inter; r += 2u) {
+                            const u8* gate_r0 = exp_gate_base + r * gate_row_bytes;
+                            const u8* gate_r1 = gate_r0 + gate_row_bytes;
+                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                const u32 tc = (std::min)(4u, cnt - t0);
+                                const LocalBlockQ8K* y_ptrs[4]{};
+                                for (u32 t = 0; t < tc; ++t) {
+                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                }
+                                f32 gv0[4]{}, gv1[4]{};
+                                dot_q4k_q8k_2rows_m_tokens_avx2(gate_r0, gate_r1, y_ptrs, tc, hidden, gv0, gv1);
+                                for (u32 t = 0; t < tc; ++t) {
+                                    gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = gv0[t];
+                                    gate_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = gv1[t];
+                                }
+                            }
+                        }
+                        for (; r < moe_inter; ++r) {
                             const u8* gate_row = exp_gate_base + r * gate_row_bytes;
                             for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
                                 const u32 tc = (std::min)(4u, cnt - t0);
@@ -1648,7 +1766,26 @@ Status run_moe_layer_batch(
                                 }
                             }
                         }
-                        for (u64 r = 0; r < moe_inter; ++r) {
+                        r = 0;
+                        for (; r + 1u < moe_inter; r += 2u) {
+                            const u8* up_r0 = exp_up_base + r * up_row_bytes;
+                            const u8* up_r1 = up_r0 + up_row_bytes;
+                            for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                                const u32 tc = (std::min)(4u, cnt - t0);
+                                const LocalBlockQ8K* y_ptrs[4]{};
+                                for (u32 t = 0; t < tc; ++t) {
+                                    const u32 tok_m = ws.batch_assignments[off + t0 + t].token_idx;
+                                    y_ptrs[t] = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
+                                }
+                                f32 uv0[4]{}, uv1[4]{};
+                                dot_q4k_q8k_2rows_m_tokens_avx2(up_r0, up_r1, y_ptrs, tc, hidden, uv0, uv1);
+                                for (u32 t = 0; t < tc; ++t) {
+                                    up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 0u] = uv0[t];
+                                    up_buf[static_cast<u64>(t0 + t) * moe_inter + r + 1u] = uv1[t];
+                                }
+                            }
+                        }
+                        for (; r < moe_inter; ++r) {
                             const u8* up_row = exp_up_base + r * up_row_bytes;
                             for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
                                 const u32 tc = (std::min)(4u, cnt - t0);
@@ -1678,9 +1815,7 @@ Status run_moe_layer_batch(
                     }
 
                     const u64 act_elems = static_cast<u64>(cnt) * moe_inter;
-                    for (u64 i = 0; i < act_elems; ++i) {
-                        gate_buf[i] = silu_scalar(gate_buf[i]) * up_buf[i];
-                    }
+                    cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, act_elems);
                 }
 
                 // Q8_K Activation Quantization inside worker
@@ -1715,7 +1850,27 @@ Status run_moe_layer_batch(
                         out_row[r + 3u] += w * d3;
                     }
                 } else if (use_q4k_down) {
-                    for (u64 r = 0; r < hidden; ++r) {
+                    u64 r = 0;
+                    for (; r + 1u < hidden; r += 2u) {
+                        const u8* down_r0 = exp_down_base + r * down_row_bytes;
+                        const u8* down_r1 = down_r0 + down_row_bytes;
+                        for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
+                            const u32 tc = (std::min)(4u, cnt - t0);
+                            const LocalBlockQ8K* y_ptrs[4]{};
+                            for (u32 t = 0; t < tc; ++t) {
+                                y_ptrs[t] = act_q8k + static_cast<u64>(t0 + t) * act_blocks;
+                            }
+                            f32 dv0[4]{}, dv1[4]{};
+                            dot_q4k_q8k_2rows_m_tokens_avx2(down_r0, down_r1, y_ptrs, tc, moe_inter, dv0, dv1);
+                            for (u32 t = 0; t < tc; ++t) {
+                                const auto& asg = ws.batch_assignments[off + t0 + t];
+                                f32* out_ptr = tl_out + static_cast<u64>(asg.token_idx) * hidden + r;
+                                out_ptr[0] += asg.weight * dv0[t];
+                                out_ptr[1] += asg.weight * dv1[t];
+                            }
+                        }
+                    }
+                    for (; r < hidden; ++r) {
                         const u8* down_row = exp_down_base + r * down_row_bytes;
                         for (u32 t0 = 0; t0 < cnt; t0 += 4u) {
                             const u32 tc = (std::min)(4u, cnt - t0);

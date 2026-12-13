@@ -1,0 +1,10 @@
+{
+  "campaign": "013",
+  "runs": [
+    {"id": "CTX_534_CPU_TILED4X8", "mode": "cpu-only", "prompt_tokens": 534, "cold_prefill_tok_s": 25.47, "warm_prefill_tok_s": 26.05, "cold_ttft_ms": 20964.1, "warm_ttft_ms": 20498.0, "warm_decode_tok_s": 9.15, "warm_hc_ms": 2175.25, "warm_dn_ms": 6025.76, "warm_dn_proj_ms": 5323.66, "warm_moe_ms": 10321.9, "peak_ram_mb": 15189, "output": "<think>The user asks 2+2. Answer: 4.</think>4"},
+    {"id": "CTX_2K2_CPU_TILED4X8", "mode": "cpu-only", "prompt_tokens": 2236, "cold_prefill_tok_s": 21.01, "warm_prefill_tok_s": 20.24, "cold_decode_tok_s": 4.44, "warm_decode_tok_s": 5.07, "peak_ram_mb": 16139, "note": "sustained thermal throttle across all subsystems including untouched hc_ms"},
+    {"id": "CTX_4K4_CPU_TILED4X8", "mode": "cpu-only", "prompt_tokens": 4444, "cold_prefill_tok_s": 20.98, "decode_tok_s": 5.27, "peak_ram_mb": 16182, "output": "<think></think>4", "note": "sustained thermal throttle"},
+    {"id": "CTX_8K0_CPU_TILED4X8", "mode": "cpu-only", "prompt_tokens": 8032, "cold_prefill_tok_s": 24.40, "decode_tok_s": 5.62, "peak_ram_mb": 16482, "output": "<think></think>4"},
+    {"id": "SHORT_P3_UNIFIED_HYBRID_MTP", "mode": "hybrid+mtp", "prompt_tokens": 17, "cold_prefill_tok_s": 14.55, "warm_prefill_tok_s": 14.51, "cold_decode_tok_s": 9.49, "warm_decode_tok_s": 9.56, "peak_ram_mb": 9006, "peak_vram_mb": 2419, "output": "<think></think># Recursive Factorial Function in Python"}
+  ]
+}
