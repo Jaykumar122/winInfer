@@ -1,0 +1,22 @@
+{
+  "campaign": "019",
+  "baseline_commit": "5e980b62a4aed5850b3dcb42e40d6426da8b7dbf",
+  "reference_repo": "sgl-project/sglang",
+  "reference_commit": "c19e9c7d19a873498c4fee1d789596c1a2b6e6f0",
+  "archived_files": [
+    {"file": "dflash.py", "bytes": 80904, "sha256": "04166DF791CC46153164BE31B62AF448DDCB684F887DCC3A758EC77C587E0FC3"},
+    {"file": "dflash_grouped_conv.py", "bytes": 6201, "sha256": "C24E844638D5DAA4D3B4655C35DC5E9A2DA06D4C9C6CAD952CF60A8AE7C2623B"},
+    {"file": "dflash_candidates.py", "bytes": 5101, "sha256": "F97C98FCE23BFC25FCD025F30C5550600505360FA22E6932F97FCFD9378125A5"},
+    {"file": "dflash_utils.py", "bytes": 50985, "sha256": "64431B11CCC4343AF7FCE03EC2528F7549240097B454EC4F9B460BA1D1B488D1"}
+  ],
+  "semantic_corrections_vs_campaign_017": {
+    "grouped_conv": "Exact SGLang uses TWO-SIDED block-local convolution (side 0 = conv_prepare pre-sublayer, side 1 = conv_finish_add_rmsnorm post-sublayer), masked strictly to pos = t % block_size >= j with NO cross-block prev_x state.",
+    "selector": "Exact SGLang uses a FORWARD GREEDY ARGMAX WALK (NOT Viterbi DP) with pair_weight = 1.0: score[e,p,c] = unary[e,c] + dot(A[pred(e,p)] * hidden_proj[e], B[cand[e,c]]). 14.2x faster (3.58 us vs 50.95 us)."
+  },
+  "synthetic_parity_results": {
+    "conv_prepare_finish_max_diff": 1.19209e-7,
+    "selector_greedy_walk_7x16_r256_us": 3.579,
+    "selector_viterbi_dp_7x16_r256_us": 50.9535,
+    "campaign_017_ops_preserved": true
+  }
+}

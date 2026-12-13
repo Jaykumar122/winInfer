@@ -103,4 +103,77 @@ Status selector_viterbi_dp(
     bool use_avx2,
     u32* out_path);
 
+// ============================================================================
+// Campaign 019: Exact reference-faithful operators matching
+// sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0
+//   - python/sglang/kernels/ops/speculative/dflash_grouped_conv.py
+//   - python/sglang/srt/models/dflash.py (CandidateSelector)
+// Campaign 017 functions above are preserved unchanged for comparison.
+// ============================================================================
+
+// Side-0 block-local grouped dynamic convolution + side-1 delta extraction.
+// coeffs: [seq_len, 2 * taps * num_groups] laid out [side(2), tap(taps), group(num_groups)]
+// x: [seq_len, hidden_size]
+// base_side0: [taps, hidden_size]
+// out: [seq_len, hidden_size]
+// out_d1: [seq_len, taps, num_groups]
+Status conv_prepare_block_scalar(
+    const f32* coeffs,
+    const f32* x,
+    const f32* base_side0,
+    f32* out,
+    f32* out_d1,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps);
+
+Status conv_prepare_block_avx2(
+    const f32* coeffs,
+    const f32* x,
+    const f32* base_side0,
+    f32* out,
+    f32* out_d1,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps);
+
+// Side-1 block-local grouped dynamic convolution + residual add + RMSNorm.
+Status conv_finish_add_rmsnorm_block(
+    const f32* sublayer_out,
+    const f32* d1,
+    const f32* base_side1,
+    const f32* residual,
+    const f32* norm_weight,
+    f32 eps,
+    f32* out_norm,
+    f32* out_residual,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps);
+
+// Exact SGLang@c19e9c7d CandidateSelector greedy forward walk (NOT Viterbi DP):
+//   score[e, p, c] = unary[e, c] + dot(A[pred(e, p)] * hidden_proj[e], B[cand[e, c]])
+//   idx_0 = argmax_c score[0, 0, c] (pred = anchor)
+//   idx_e = argmax_c score[e, idx_{e-1}, c]
+// Ties go to lower candidate index (matching torch.argmax).
+Status selector_greedy_walk(
+    u32 num_proposals,
+    u32 top_k,
+    u32 rank,
+    const u32* cand_ids,
+    const f32* unary_logits,
+    const f32* anchor_pred_vec,
+    const f32* pred_vecs,
+    const f32* succ_vecs,
+    const f32* hidden_proj,
+    bool use_avx2,
+    u32* out_path,
+    u32* out_indices = nullptr);
+
 }  // namespace wininfer::dflash2

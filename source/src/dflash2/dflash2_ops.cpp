@@ -275,4 +275,202 @@ Status selector_viterbi_dp(
     return Status::ok();
 }
 
+// ============================================================================
+// Campaign 019: Reference-faithful sgl-project/sglang@c19e9c7d implementations
+// ============================================================================
+
+Status conv_prepare_block_scalar(
+    const f32* coeffs,
+    const f32* x,
+    const f32* base_side0,
+    f32* out,
+    f32* out_d1,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps) {
+    if (seq_len == 0 || hidden_size == 0) return Status::ok();
+    if (!coeffs || !x || !base_side0 || !out || !out_d1 ||
+        block_size == 0 || num_groups == 0 || (hidden_size % num_groups) != 0 || taps == 0) {
+        return Status::error(StatusCode::InvalidArgument, "conv_prepare_block_scalar: invalid args");
+    }
+    const u32 gs = hidden_size / num_groups;
+    const u32 nc = 2u * taps * num_groups;
+    for (u32 t = 0; t < seq_len; ++t) {
+        const u32 pos = t % block_size;
+        const f32* ct = coeffs + static_cast<size_t>(t) * nc;
+        f32* ot = out + static_cast<size_t>(t) * hidden_size;
+        f32* d1t = out_d1 + static_cast<size_t>(t) * (static_cast<size_t>(taps) * num_groups);
+        std::memset(ot, 0, static_cast<size_t>(hidden_size) * sizeof(f32));
+        for (u32 j = 0; j < taps; ++j) {
+            const f32* d0j = ct + static_cast<size_t>(j) * num_groups;
+            const f32* d1j = ct + static_cast<size_t>(taps + j) * num_groups;
+            std::memcpy(d1t + static_cast<size_t>(j) * num_groups, d1j, static_cast<size_t>(num_groups) * sizeof(f32));
+            if (pos < j) continue;
+            const f32* xj = x + static_cast<size_t>(t - j) * hidden_size;
+            const f32* bj = base_side0 + static_cast<size_t>(j) * hidden_size;
+            for (u32 g = 0; g < num_groups; ++g) {
+                const f32 d0 = d0j[g];
+                const u32 c0 = g * gs;
+                for (u32 i = 0; i < gs; ++i) {
+                    const u32 c = c0 + i;
+                    ot[c] += (bj[c] + d0) * xj[c];
+                }
+            }
+        }
+    }
+    return Status::ok();
+}
+
+Status conv_prepare_block_avx2(
+    const f32* coeffs,
+    const f32* x,
+    const f32* base_side0,
+    f32* out,
+    f32* out_d1,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps) {
+    if (seq_len == 0 || hidden_size == 0) return Status::ok();
+    if (!coeffs || !x || !base_side0 || !out || !out_d1 ||
+        block_size == 0 || num_groups == 0 || (hidden_size % num_groups) != 0 || taps == 0) {
+        return Status::error(StatusCode::InvalidArgument, "conv_prepare_block_avx2: invalid args");
+    }
+    const u32 gs = hidden_size / num_groups;
+    const u32 nc = 2u * taps * num_groups;
+    for (u32 t = 0; t < seq_len; ++t) {
+        const u32 pos = t % block_size;
+        const f32* ct = coeffs + static_cast<size_t>(t) * nc;
+        f32* ot = out + static_cast<size_t>(t) * hidden_size;
+        f32* d1t = out_d1 + static_cast<size_t>(t) * (static_cast<size_t>(taps) * num_groups);
+        std::memset(ot, 0, static_cast<size_t>(hidden_size) * sizeof(f32));
+        for (u32 j = 0; j < taps; ++j) {
+            const f32* d0j = ct + static_cast<size_t>(j) * num_groups;
+            const f32* d1j = ct + static_cast<size_t>(taps + j) * num_groups;
+            std::memcpy(d1t + static_cast<size_t>(j) * num_groups, d1j, static_cast<size_t>(num_groups) * sizeof(f32));
+            if (pos < j) continue;
+            const f32* xj = x + static_cast<size_t>(t - j) * hidden_size;
+            const f32* bj = base_side0 + static_cast<size_t>(j) * hidden_size;
+            for (u32 g = 0; g < num_groups; ++g) {
+                const __m256 vd0 = _mm256_set1_ps(d0j[g]);
+                const u32 c0 = g * gs;
+                u32 i = 0;
+                for (; i + 8u <= gs; i += 8u) {
+                    const u32 c = c0 + i;
+                    const __m256 coef = _mm256_add_ps(_mm256_loadu_ps(bj + c), vd0);
+                    const __m256 acc = _mm256_fmadd_ps(coef, _mm256_loadu_ps(xj + c), _mm256_loadu_ps(ot + c));
+                    _mm256_storeu_ps(ot + c, acc);
+                }
+                for (; i < gs; ++i) {
+                    const u32 c = c0 + i;
+                    ot[c] += (bj[c] + d0j[g]) * xj[c];
+                }
+            }
+        }
+    }
+    return Status::ok();
+}
+
+Status conv_finish_add_rmsnorm_block(
+    const f32* sublayer_out,
+    const f32* d1,
+    const f32* base_side1,
+    const f32* residual,
+    const f32* norm_weight,
+    f32 eps,
+    f32* out_norm,
+    f32* out_residual,
+    u32 seq_len,
+    u32 block_size,
+    u32 hidden_size,
+    u32 num_groups,
+    u32 taps) {
+    if (seq_len == 0 || hidden_size == 0) return Status::ok();
+    if (!sublayer_out || !d1 || !base_side1 || !residual || !norm_weight || !out_norm || !out_residual ||
+        block_size == 0 || num_groups == 0 || (hidden_size % num_groups) != 0 || taps == 0) {
+        return Status::error(StatusCode::InvalidArgument, "conv_finish_add_rmsnorm_block: invalid args");
+    }
+    const u32 gs = hidden_size / num_groups;
+    for (u32 t = 0; t < seq_len; ++t) {
+        const u32 pos = t % block_size;
+        const f32* dt = d1 + static_cast<size_t>(t) * (static_cast<size_t>(taps) * num_groups);
+        const f32* rt = residual + static_cast<size_t>(t) * hidden_size;
+        f32* rot = out_residual + static_cast<size_t>(t) * hidden_size;
+        f32* ont = out_norm + static_cast<size_t>(t) * hidden_size;
+        std::memcpy(rot, rt, static_cast<size_t>(hidden_size) * sizeof(f32));
+        for (u32 j = 0; j < taps; ++j) {
+            if (pos < j) continue;
+            const f32* dj = dt + static_cast<size_t>(j) * num_groups;
+            const f32* sj = sublayer_out + static_cast<size_t>(t - j) * hidden_size;
+            const f32* bj = base_side1 + static_cast<size_t>(j) * hidden_size;
+            for (u32 g = 0; g < num_groups; ++g) {
+                const f32 dv = dj[g];
+                const u32 c0 = g * gs;
+                for (u32 i = 0; i < gs; ++i) {
+                    const u32 c = c0 + i;
+                    rot[c] += (bj[c] + dv) * sj[c];
+                }
+            }
+        }
+        f64 ss = 0.0;
+        for (u32 c = 0; c < hidden_size; ++c) {
+            ss += static_cast<f64>(rot[c]) * static_cast<f64>(rot[c]);
+        }
+        const f32 rstd = 1.0f / std::sqrt(static_cast<f32>(ss / static_cast<f64>(hidden_size)) + eps);
+        for (u32 c = 0; c < hidden_size; ++c) {
+            ont[c] = rot[c] * rstd * norm_weight[c];
+        }
+    }
+    return Status::ok();
+}
+
+Status selector_greedy_walk(
+    u32 num_proposals,
+    u32 top_k,
+    u32 rank,
+    const u32* cand_ids,
+    const f32* unary_logits,
+    const f32* anchor_pred_vec,
+    const f32* pred_vecs,
+    const f32* succ_vecs,
+    const f32* hidden_proj,
+    bool use_avx2,
+    u32* out_path,
+    u32* out_indices) {
+    if (num_proposals == 0) return Status::ok();
+    if (top_k == 0 || rank == 0 || !cand_ids || !unary_logits || !anchor_pred_vec ||
+        !pred_vecs || !succ_vecs || !hidden_proj || !out_path) {
+        return Status::error(StatusCode::InvalidArgument, "selector_greedy_walk: invalid args");
+    }
+    auto score_fn = use_avx2 ? selector_pair_score_avx2 : selector_pair_score_scalar;
+    const size_t stride_pos = static_cast<size_t>(top_k) * rank;
+
+    u32 prev_idx = 0u;
+    for (u32 e = 0; e < num_proposals; ++e) {
+        const f32* pred_v = (e == 0u)
+            ? anchor_pred_vec
+            : (pred_vecs + static_cast<size_t>(e - 1u) * stride_pos + static_cast<size_t>(prev_idx) * rank);
+        const f32* gate_e = hidden_proj + static_cast<size_t>(e) * rank;
+        const f32* succ_e = succ_vecs + static_cast<size_t>(e) * stride_pos;
+        const f32* unary_e = unary_logits + static_cast<size_t>(e) * top_k;
+
+        u32 best_c = 0u;
+        f32 best_s = -std::numeric_limits<f32>::infinity();
+        for (u32 c = 0; c < top_k; ++c) {
+            const f32 s = unary_e[c] + score_fn(pred_v, succ_e + static_cast<size_t>(c) * rank, gate_e, rank);
+            if (s > best_s) {
+                best_s = s;
+                best_c = c;
+            }
+        }
+        prev_idx = best_c;
+        out_path[e] = cand_ids[static_cast<size_t>(e) * top_k + best_c];
+        if (out_indices) out_indices[e] = best_c;
+    }
+    return Status::ok();
+}
+
 }  // namespace wininfer::dflash2
