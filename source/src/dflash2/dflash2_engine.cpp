@@ -222,6 +222,69 @@ Status DFlash2Engine::load(const std::filesystem::path& gguf_path, u32 num_threa
 void DFlash2Engine::reset_kv() {
     std::fill(k_cache_.begin(), k_cache_.end(), 0.0f);
     std::fill(v_cache_.begin(), v_cache_.end(), 0.0f);
+    committed_ctx_len_ = 0u;
+}
+
+void DFlash2Engine::truncate_context_kv(u32 new_len) noexcept {
+    committed_ctx_len_ = (std::min)(committed_ctx_len_, new_len);
+}
+
+Status DFlash2Engine::append_context_kv(const f32* hc_features, u32 num_tokens, u32 start_pos) {
+    if (!loaded_) {
+        return Status::error(StatusCode::InvalidArgument, "DFlash2Engine not loaded");
+    }
+    if (num_tokens == 0u || !hc_features) {
+        return Status::ok();
+    }
+    const u32 hs = cfg_.hidden_size;
+    const u32 nkv = cfg_.num_kv_heads;
+    const u32 hd = cfg_.head_dim;
+    const u32 kv_dim = nkv * hd;
+    const f32 eps = 1e-6f;
+    const f32 rope_base = 10000000.0f;
+
+    std::vector<f32> fc_out(static_cast<size_t>(num_tokens) * hs);
+    std::vector<f32> ctx_norm(static_cast<size_t>(num_tokens) * hs);
+    std::vector<f32> ctx_k(static_cast<size_t>(num_tokens) * kv_dim);
+    std::vector<f32> ctx_v(static_cast<size_t>(num_tokens) * kv_dim);
+
+    Status st = cpu::gemm_quant_avx2_ex(
+        *pool_, fc_weight_.type_id, fc_weight_.data,
+        hc_features, fc_out.data(), num_tokens, hs, 5ULL * hs, cpu::GemmConfig{});
+    if (!st.is_ok()) return st;
+
+    const f32* enc_nw = reinterpret_cast<const f32*>(enc_output_norm_.data);
+    for (u32 m = 0; m < num_tokens; ++m) {
+        cpu::rmsnorm_avx2(
+            fc_out.data() + static_cast<size_t>(m) * hs,
+            enc_nw,
+            ctx_norm.data() + static_cast<size_t>(m) * hs,
+            hs, eps);
+    }
+
+    for (u32 l = 0; l < cfg_.num_layers; ++l) {
+        const auto& lr = layers_[l];
+        const f32* k_nw = reinterpret_cast<const f32*>(lr.attn_k_norm.data);
+        if (!(st = cpu::gemm_quant_avx2_ex(*pool_, lr.attn_k.type_id, lr.attn_k.data, ctx_norm.data(), ctx_k.data(), num_tokens, kv_dim, hs, cpu::GemmConfig{})).is_ok()) return st;
+        if (!(st = cpu::gemm_quant_avx2_ex(*pool_, lr.attn_v.type_id, lr.attn_v.data, ctx_norm.data(), ctx_v.data(), num_tokens, kv_dim, hs, cpu::GemmConfig{})).is_ok()) return st;
+        f32* l_kc = k_cache_.data() + static_cast<size_t>(l) * kKvCap * kv_dim;
+        f32* l_vc = v_cache_.data() + static_cast<size_t>(l) * kKvCap * kv_dim;
+        for (u32 m = 0; m < num_tokens; ++m) {
+            const u32 pos = start_pos + m;
+            f32* km = ctx_k.data() + static_cast<size_t>(m) * kv_dim;
+            f32* vm = ctx_v.data() + static_cast<size_t>(m) * kv_dim;
+            for (u32 h = 0; h < nkv; ++h) {
+                cpu::rmsnorm_avx2(km + static_cast<size_t>(h) * hd, k_nw, km + static_cast<size_t>(h) * hd, hd, eps);
+            }
+            apply_neox_rope_inplace(km, nkv, hd, pos, rope_base);
+            const u32 slot = pos % kKvCap;
+            std::memcpy(l_kc + static_cast<size_t>(slot) * kv_dim, km, kv_dim * sizeof(f32));
+            std::memcpy(l_vc + static_cast<size_t>(slot) * kv_dim, vm, kv_dim * sizeof(f32));
+        }
+    }
+
+    committed_ctx_len_ = (std::max)(committed_ctx_len_, start_pos + num_tokens);
+    return Status::ok();
 }
 
 Status DFlash2Engine::forward_block(
@@ -235,7 +298,7 @@ Status DFlash2Engine::forward_block(
     if (!loaded_) {
         return Status::error(StatusCode::InvalidArgument, "DFlash2Engine not loaded");
     }
-    if (block_m == 0 || block_m > cfg_.block_size || !hc_features || !out_hidden || !out_selector_gate) {
+    if (block_m == 0 || block_m > cfg_.block_size || (!hc_features && !input_embeds) || !out_hidden || !out_selector_gate) {
         return Status::error(StatusCode::InvalidArgument, "DFlash2Engine::forward_block invalid args");
     }
 
@@ -268,25 +331,33 @@ Status DFlash2Engine::forward_block(
     f32* up_buf = up_ws_.data();
 
     // 1. Target HC feature projection: fc [10240 -> 2048] + enc.output_norm
+    // Campaign 025: When masked-input embeddings are provided and committed context KV is already
+    // populated via append_context_kv(), skip re-projecting the anchor row if hc_features == nullptr.
     const auto t_fc = std::chrono::steady_clock::now();
-    const u32 ctx_m = (input_embeds != nullptr) ? 1u : block_m;
-    Status st = cpu::gemm_quant_avx2_ex(
-        *pool_, fc_weight_.type_id, fc_weight_.data,
-        hc_features, residual, ctx_m, hs, 5ULL * hs, cpu::GemmConfig{});
-    if (!st.is_ok()) return st;
-    const f32* enc_nw = reinterpret_cast<const f32*>(enc_output_norm_.data);
-    for (u32 m = 0; m < ctx_m; ++m) {
-        cpu::rmsnorm_avx2(residual + static_cast<size_t>(m) * hs, enc_nw, x_norm + static_cast<size_t>(m) * hs, hs, eps);
-    }
-    // Campaign 024: When masked-input embeddings [anchor, MASK, ..., MASK] are provided,
-    // keep the projected target context in x_norm[0..hs] for layer KV conditioning and
-    // initialize the draft query residual stream from input_embeds[0..block_m*hs].
     std::vector<f32> ctx_norm;
     if (input_embeds != nullptr) {
-        ctx_norm.assign(x_norm, x_norm + hs);
+        if (hc_features != nullptr) {
+            Status st = cpu::gemm_quant_avx2_ex(
+                *pool_, fc_weight_.type_id, fc_weight_.data,
+                hc_features, residual, 1u, hs, 5ULL * hs, cpu::GemmConfig{});
+            if (!st.is_ok()) return st;
+            const f32* enc_nw = reinterpret_cast<const f32*>(enc_output_norm_.data);
+            cpu::rmsnorm_avx2(residual, enc_nw, x_norm, hs, eps);
+            ctx_norm.assign(x_norm, x_norm + hs);
+        }
         std::memcpy(residual, input_embeds, static_cast<size_t>(block_m) * hs * sizeof(f32));
+    } else {
+        Status st = cpu::gemm_quant_avx2_ex(
+            *pool_, fc_weight_.type_id, fc_weight_.data,
+            hc_features, residual, block_m, hs, 5ULL * hs, cpu::GemmConfig{});
+        if (!st.is_ok()) return st;
+        const f32* enc_nw = reinterpret_cast<const f32*>(enc_output_norm_.data);
+        for (u32 m = 0; m < block_m; ++m) {
+            cpu::rmsnorm_avx2(residual + static_cast<size_t>(m) * hs, enc_nw, x_norm + static_cast<size_t>(m) * hs, hs, eps);
+        }
     }
     stats_.fc_ms = elapsed_ms(t_fc);
+    Status st = Status::ok();
 
     f64 conv_ms = 0.0, attn_ms = 0.0, ffn_ms = 0.0;
 

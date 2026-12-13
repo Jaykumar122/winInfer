@@ -1,0 +1,15 @@
+2026-12-13 21:34:09 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, policy=auto)
+2026-12-13 21:34:10 [INFO] [Runtime] Qwen4Engine loaded in 1815.539400 ms, WorkingSet=3706 MB
+Loaded Qwen4 model in 1815.7 ms
+Prompt: What is the capital of France? Answer in one word.
+Output: <think>The user asks a simple factual question and wants a one-word answer.</think>
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=16
+  ttft_ms=1733.2 prefill_tok_s=11.5393 decode_tok_s=4.55148
+  median_itl_ms=180.065 p90_itl_ms=551.427 p95_itl_ms=598.795 p99_itl_ms=598.795
+  ple_hits=73 ple_misses=975
+  peak_ram_mb=10760 peak_vram_mb=2292 cpu_ops=72280 gpu_ops=15777
+--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---
+  mode=speculative hc_capture_complete=true load_ms=123.798 draft_blocks=6 draft_ms=167.905
+  total_drafts=39 accepted_drafts=9 accept_rate=23.0769% rollbacks=6 lm_head_ms=270.427 verify_ms=3015.33

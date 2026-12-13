@@ -111,6 +111,14 @@ public:
     // Resets draft KV cache to position 0 (no cross-request leakage).
     void reset_kv();
 
+    // Campaign 025: Full sliding-window committed context-KV accumulation matching SGLang write_context_kv.
+    // Projects `num_tokens` target hc_mixed_attn rows [num_tokens, 5*hs] via fc + enc.output_norm and
+    // writes their rotated K/V into the draft ring buffer at positions [start_pos .. start_pos+num_tokens-1].
+    Status append_context_kv(const f32* hc_features, u32 num_tokens, u32 start_pos);
+    void truncate_context_kv(u32 new_len) noexcept;
+    u32 committed_ctx_len() const noexcept { return committed_ctx_len_; }
+    static constexpr u32 sliding_window_cap() noexcept { return kKvCap; }
+
     // Runs one 8-token (or block_m <= 8) reference-faithful draft forward pass.
     // hc_features: [block_m, 5 * hidden_size] (when input_embeds == nullptr) or [1, 5 * hidden_size] target context (when input_embeds != nullptr).
     // out_hidden: [block_m, hidden_size] normalized draft hidden states.
@@ -175,6 +183,7 @@ private:
     std::vector<DFlash2LayerRefs> layers_;
 
     // Draft KV ring buffers [num_layers][kKvCap][num_kv_heads * head_dim]
+    u32 committed_ctx_len_ = 0u;
     std::vector<f32> k_cache_;
     std::vector<f32> v_cache_;
 

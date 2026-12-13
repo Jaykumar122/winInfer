@@ -447,11 +447,12 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
             return Status::error(dst.code(), "DFlash2 load failed: " + dst.message());
         }
         const auto& dcfg = dflash2_engine_.config();
+        const u32 max_cap = (std::max<u32>)(dcfg.block_size, (std::max<u32>)(8u, cfg_.prefill_batch_size));
         dflash2_capture_.configure(
             {dcfg.target_layers[0], dcfg.target_layers[1], dcfg.target_layers[2],
              dcfg.target_layers[3], dcfg.target_layers[4]},
             qwen_cfg_.hidden_size,
-            dcfg.block_size);
+            max_cap);
         dflash2_hidden_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.hidden_size, 0.0f);
         dflash2_gate_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.selector_rank, 0.0f);
         if (cfg_.dflash2_speculative) {
@@ -2032,6 +2033,9 @@ Status Qwen4Engine::forward_tokens_batch(
 
         Status st = run_hc_mix_batch(lr_ref.hc_attn_norm, lr_ref.hc_attn_down, lr_ref.hc_attn_up, true);
         if (!st.is_ok()) return st;
+        if (dflash2_loaded_ && dflash2_capture_.tap_index(l) >= 0) {
+            (void)dflash2_capture_.capture_layer(l, layer_in_batch_.data(), batch_m, hs);
+        }
 
         if (qwen_cfg_.is_full_attention_layer(l)) {
             const auto t_attn0 = std::chrono::steady_clock::now();
@@ -2297,6 +2301,11 @@ Result<std::string> Qwen4Engine::generate(
         PrefillPoolGuard& operator=(const PrefillPoolGuard&) = delete;
     };
 
+    if (dflash2_loaded_) {
+        dflash2_capture_.reset();
+        dflash2_engine_.reset_kv();
+    }
+
     {
         PrefillPoolGuard pool_guard(pool_, prefill_pool_);
         if (chunk_cap > 1u && prompt_ids.size() > 1u) {
@@ -2304,8 +2313,15 @@ Result<std::string> Qwen4Engine::generate(
             while (idx < prompt_ids.size()) {
                 const u32 chunk = static_cast<u32>((std::min<size_t>)(chunk_cap, prompt_ids.size() - idx));
                 const bool is_last_chunk = (idx + chunk == prompt_ids.size());
+                if (dflash2_loaded_) {
+                    dflash2_capture_.reset();
+                }
                 Status st = forward_tokens_batch(prompt_ids.data() + idx, chunk, pos, is_last_chunk, nullptr, false);
                 if (!st.is_ok()) return st;
+                if (dflash2_loaded_ && cfg_.dflash2_speculative && dflash2_capture_.is_complete()) {
+                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), chunk, pos);
+                    if (!dst.is_ok()) return dst;
+                }
                 if (track_mtp_prefill) {
                     std::memcpy(mtp_prefill_h_hist_.data() + idx * hc_dim,
                                 streams_batch_.data(),
@@ -2317,8 +2333,16 @@ Result<std::string> Qwen4Engine::generate(
         } else {
             for (size_t i = 0; i < prompt_ids.size(); ++i) {
                 const bool need_logits = (i + 1 == prompt_ids.size());
-                Status st = forward_token(prompt_ids[i], pos++, need_logits);
+                if (dflash2_loaded_) {
+                    dflash2_capture_.reset();
+                }
+                Status st = forward_token(prompt_ids[i], pos, need_logits);
                 if (!st.is_ok()) return st;
+                if (dflash2_loaded_ && cfg_.dflash2_speculative && dflash2_capture_.is_complete()) {
+                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), 1u, pos);
+                    if (!dst.is_ok()) return dst;
+                }
+                ++pos;
                 if (track_mtp_prefill) {
                     std::memcpy(mtp_prefill_h_hist_.data() + i * hc_dim, streams_.data(), hc_dim * sizeof(f32));
                 }
@@ -2364,11 +2388,13 @@ Result<std::string> Qwen4Engine::generate(
     const bool use_mtp = mtp_loaded_ && (sampling.temperature <= 0.0f) && (cfg_.mtp_draft_steps > 0);
     const bool use_dflash2_spec = dflash2_loaded_ && cfg_.dflash2_speculative && !use_mtp && (sampling.temperature <= 0.0f);
     if (dflash2_loaded_) {
-        dflash2_capture_.reset();
-        dflash2_engine_.reset_kv();
         out_stats.dflash2_enabled = true;
         out_stats.dflash2_speculative_active = use_dflash2_spec;
         out_stats.dflash2_load_ms = dflash2_engine_.last_stats().load_ms;
+        if (!use_dflash2_spec) {
+            dflash2_capture_.reset();
+            dflash2_engine_.reset_kv();
+        }
     }
     if (use_dflash2_spec) {
         // Campaign 023: Live transactional DFlash2 speculative verify/commit/rollback loop.
@@ -2434,8 +2460,10 @@ Result<std::string> Qwen4Engine::generate(
                     dflash2_embeds_ws_.data() + static_cast<size_t>(m) * dhs, dhs);
                 if (!est.is_ok()) return est;
             }
+            // Pass nullptr for hc_features when full committed context KV is already populated!
             Status dst = dflash2_engine_.forward_block(
-                dflash2_capture_.data(), block_m, pos,
+                (dflash2_engine_.committed_ctx_len() > 0u) ? nullptr : dflash2_capture_.data(),
+                block_m, pos,
                 dflash2_hidden_ws_.data(), dflash2_gate_ws_.data(),
                 cpu::GemmConfig{}, dflash2_embeds_ws_.data());
             if (!dst.is_ok()) return dst;
@@ -2484,6 +2512,7 @@ Result<std::string> Qwen4Engine::generate(
             batch_tokens.push_back(cur_tok);
             for (u32 d : draft_tokens) batch_tokens.push_back(d);
             const u64 hist_base = token_history_.size();
+            dflash2_capture_.reset();
             dflash2_verify_logits_.resize(static_cast<size_t>(1u + m_drafts) * vocab);
             Status st = forward_tokens_batch(
                 batch_tokens.data(), 1u + m_drafts, pos, true, dflash2_verify_logits_.data(), true);
@@ -2513,6 +2542,11 @@ Result<std::string> Qwen4Engine::generate(
             if (acc < m_drafts) {
                 restore_mtp_checkpoint(acc, pos + 1u + acc, hist_base + 1u + acc);
                 out_stats.dflash2_rollbacks += 1;
+            }
+            // Campaign 025: Commit ONLY the accepted prefix (1 + acc) target hc_mixed_attn rows into draft context KV.
+            if (dflash2_capture_.is_complete()) {
+                Status cst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), 1u + acc, pos);
+                if (!cst.is_ok()) return cst;
             }
             pos += 1u + acc;
             cur_tok = t_bonus;
