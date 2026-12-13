@@ -1623,7 +1623,9 @@ Status run_moe_layer_batch(
     }
 
     if (use_q4k_in) {
-        if (batch_m >= 4u && num_threads > 1u) {
+        // Campaign 028: Avoid waking all 6 workers for small speculative-verify batches (batch_m < 16);
+        // saves 1 full thread-pool barrier per MoE layer (40 barriers/block) while staying bit-identical.
+        if (batch_m >= 16u && num_threads > 1u) {
             pool.parallel_for(0, batch_m, [&](u64 m_u64) {
                 quantize_row_q8k(
                     input_batch + m_u64 * hidden,
@@ -1653,16 +1655,26 @@ Status run_moe_layer_batch(
     u64 barriers = 0u;
 
     if (use_single_barrier) {
-        // Longest-processing-time-first load balancing
-        std::sort(
-            ws.batch_unique_experts.begin(),
-            ws.batch_unique_experts.end(),
-            [](const MoeWorkspace::UniqueExpertGroup& a, const MoeWorkspace::UniqueExpertGroup& b) {
-                if (a.count != b.count) {
-                    return a.count > b.count;
-                }
-                return a.expert_idx < b.expert_idx;
-            });
+        // Campaign 028: Skip LPT sort when every unique expert has count == 1 (uniform 1-token cost).
+        bool has_multi = false;
+        for (const auto& grp : ws.batch_unique_experts) {
+            if (grp.count > 1u) {
+                has_multi = true;
+                break;
+            }
+        }
+        if (has_multi) {
+            // Longest-processing-time-first load balancing
+            std::sort(
+                ws.batch_unique_experts.begin(),
+                ws.batch_unique_experts.end(),
+                [](const MoeWorkspace::UniqueExpertGroup& a, const MoeWorkspace::UniqueExpertGroup& b) {
+                    if (a.count != b.count) {
+                        return a.count > b.count;
+                    }
+                    return a.expert_idx < b.expert_idx;
+                });
+        }
 
         std::atomic<u32> next_idx{0};
         const u32 U_u32 = static_cast<u32>(U);
