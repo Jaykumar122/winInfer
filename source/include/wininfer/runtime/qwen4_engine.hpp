@@ -174,6 +174,7 @@ struct GenerationStats {
     bool dflash2_hc_capture_complete = false;
     f64 dflash2_load_ms = 0.0;
     f64 dflash2_draft_ms = 0.0;
+    f64 dflash2_lm_head_ms = 0.0;
     f64 dflash2_verify_ms = 0.0;
     u64 dflash2_draft_blocks = 0;
     u64 dflash2_total_drafts = 0;
@@ -475,6 +476,8 @@ private:
     dflash2::DFlash2FeatureCapture dflash2_capture_;
     std::vector<f32> dflash2_hidden_ws_;
     std::vector<f32> dflash2_gate_ws_;
+    std::vector<f32> dflash2_embeds_ws_;
+    std::vector<f32> dflash2_draft_logits_;
     std::vector<f32> dflash2_verify_logits_;
 };
 

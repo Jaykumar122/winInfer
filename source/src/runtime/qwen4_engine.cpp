@@ -455,6 +455,8 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         dflash2_hidden_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.hidden_size, 0.0f);
         dflash2_gate_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.selector_rank, 0.0f);
         if (cfg_.dflash2_speculative) {
+            dflash2_embeds_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.hidden_size, 0.0f);
+            dflash2_draft_logits_.assign(static_cast<size_t>(dcfg.block_size) * qwen_cfg_.vocab_size, 0.0f);
             dflash2_verify_logits_.assign(static_cast<size_t>(dcfg.block_size) * qwen_cfg_.vocab_size, 0.0f);
             allocate_mtp_checkpoints(dcfg.block_size);
         }
@@ -2417,24 +2419,49 @@ Result<std::string> Qwen4Engine::generate(
                 continue;
             }
 
-            // 1. Draft block using live target hc_mixed_attn features + real-weight DFlash2Engine + selector
+            // 1. Campaign 024: Full masked-input [cur_tok, MASK(248077)...] draft forward + shared target lm_head
             out_stats.dflash2_hc_capture_complete = true;
             const auto t_d0 = std::chrono::steady_clock::now();
+            const u32 block_m = 1u + can_draft;
+            const u32 dhs = dcfg.hidden_size;
+            dflash2_embeds_ws_.resize(static_cast<size_t>(block_m) * dhs);
+            // Slot 0 = anchor token embedding; slots 1..can_draft = <|MASK|> (248077) embedding.
+            for (u32 m = 0; m < block_m; ++m) {
+                const u32 tid = (m == 0u) ? cur_tok : dcfg.mask_token_id;
+                const u8* row_ptr = token_embd_ref_.data + static_cast<u64>(tid) * token_embd_row_bytes_;
+                Status est = dequantize_row_to_f32(
+                    token_embd_ref_.info->type, row_ptr,
+                    dflash2_embeds_ws_.data() + static_cast<size_t>(m) * dhs, dhs);
+                if (!est.is_ok()) return est;
+            }
             Status dst = dflash2_engine_.forward_block(
-                dflash2_capture_.data(), 1u, pos,
-                dflash2_hidden_ws_.data(), dflash2_gate_ws_.data());
+                dflash2_capture_.data(), block_m, pos,
+                dflash2_hidden_ws_.data(), dflash2_gate_ws_.data(),
+                cpu::GemmConfig{}, dflash2_embeds_ws_.data());
             if (!dst.is_ok()) return dst;
+            out_stats.dflash2_draft_ms += elapsed_ms(t_d0);
 
-            // Build top-k candidate list from live target logits (anchor position) and run exact greedy walk.
-            dflash2::select_top_k_exact(logits_.data(), vocab, top_k, cand_ids.data(), unary_logits.data());
+            // Project ALL `can_draft` draft hidden states (slots 1..can_draft) through target shared lm_head!
+            const auto t_lm0 = std::chrono::steady_clock::now();
+            dflash2_draft_logits_.resize(static_cast<size_t>(can_draft) * vocab);
+            Status lst = gemm_tensor_ref(
+                output_weight_ref_,
+                dflash2_hidden_ws_.data() + static_cast<size_t>(dhs),
+                dflash2_draft_logits_.data(),
+                can_draft, vocab, dhs);
+            if (!lst.is_ok()) return lst;
+            out_stats.dflash2_lm_head_ms += elapsed_ms(t_lm0);
+
+            // Select top-k candidates per draft position (NO anchor-logit reuse!) and run greedy walk.
             for (u32 p = 0; p < can_draft; ++p) {
-                if (p > 0u) {
-                    std::memcpy(cand_ids.data() + static_cast<size_t>(p) * top_k, cand_ids.data(), top_k * sizeof(u32));
-                    std::memcpy(unary_logits.data() + static_cast<size_t>(p) * top_k, unary_logits.data(), top_k * sizeof(f32));
-                }
+                dflash2::select_top_k_exact(
+                    dflash2_draft_logits_.data() + static_cast<size_t>(p) * vocab,
+                    vocab, top_k,
+                    cand_ids.data() + static_cast<size_t>(p) * top_k,
+                    unary_logits.data() + static_cast<size_t>(p) * top_k);
                 std::memcpy(
                     step_gate.data() + static_cast<size_t>(p) * dcfg.selector_rank,
-                    dflash2_gate_ws_.data(),
+                    dflash2_gate_ws_.data() + static_cast<size_t>(p + 1u) * dcfg.selector_rank,
                     dcfg.selector_rank * sizeof(f32));
             }
             dst = dflash2_engine_.run_selector_block(
@@ -2448,7 +2475,6 @@ Result<std::string> Qwen4Engine::generate(
                 if (sel_path[p] == tokenizer_.eos_token_id()) break;
             }
             const u32 m_drafts = static_cast<u32>(draft_tokens.size());
-            out_stats.dflash2_draft_ms += elapsed_ms(t_d0);
             out_stats.dflash2_draft_blocks += 1;
             out_stats.dflash2_total_drafts += m_drafts;
 

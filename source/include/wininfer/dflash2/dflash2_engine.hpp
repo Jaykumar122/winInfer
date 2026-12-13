@@ -112,16 +112,18 @@ public:
     void reset_kv();
 
     // Runs one 8-token (or block_m <= 8) reference-faithful draft forward pass.
-    // hc_features: [block_m, 5 * hidden_size] (concatenated layer_in_ from target layers [19,23,27,31,35]).
+    // hc_features: [block_m, 5 * hidden_size] (when input_embeds == nullptr) or [1, 5 * hidden_size] target context (when input_embeds != nullptr).
     // out_hidden: [block_m, hidden_size] normalized draft hidden states.
     // out_selector_gate: [block_m, selector_rank] projected hidden states for selector_greedy_walk.
+    // input_embeds: optional [block_m, hidden_size] target token embeddings for [anchor, MASK, ..., MASK].
     Status forward_block(
         const f32* hc_features,
         u32 block_m,
         u32 start_pos,
         f32* out_hidden,
         f32* out_selector_gate,
-        const cpu::GemmConfig& ffn_cfg = cpu::GemmConfig{});
+        const cpu::GemmConfig& ffn_cfg = cpu::GemmConfig{},
+        const f32* input_embeds = nullptr);
 
     // Campaign 021: Exact real-weight Q4_K row gather from selector_predecessor/successor [256, 248320].
     Status gather_selector_predecessor(u32 token_id, f32* out_vec) const;

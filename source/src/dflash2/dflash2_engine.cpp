@@ -230,7 +230,8 @@ Status DFlash2Engine::forward_block(
     u32 start_pos,
     f32* out_hidden,
     f32* out_selector_gate,
-    const cpu::GemmConfig& ffn_cfg) {
+    const cpu::GemmConfig& ffn_cfg,
+    const f32* input_embeds) {
     if (!loaded_) {
         return Status::error(StatusCode::InvalidArgument, "DFlash2Engine not loaded");
     }
@@ -268,13 +269,22 @@ Status DFlash2Engine::forward_block(
 
     // 1. Target HC feature projection: fc [10240 -> 2048] + enc.output_norm
     const auto t_fc = std::chrono::steady_clock::now();
+    const u32 ctx_m = (input_embeds != nullptr) ? 1u : block_m;
     Status st = cpu::gemm_quant_avx2_ex(
         *pool_, fc_weight_.type_id, fc_weight_.data,
-        hc_features, residual, block_m, hs, 5ULL * hs, cpu::GemmConfig{});
+        hc_features, residual, ctx_m, hs, 5ULL * hs, cpu::GemmConfig{});
     if (!st.is_ok()) return st;
     const f32* enc_nw = reinterpret_cast<const f32*>(enc_output_norm_.data);
-    for (u32 m = 0; m < block_m; ++m) {
+    for (u32 m = 0; m < ctx_m; ++m) {
         cpu::rmsnorm_avx2(residual + static_cast<size_t>(m) * hs, enc_nw, x_norm + static_cast<size_t>(m) * hs, hs, eps);
+    }
+    // Campaign 024: When masked-input embeddings [anchor, MASK, ..., MASK] are provided,
+    // keep the projected target context in x_norm[0..hs] for layer KV conditioning and
+    // initialize the draft query residual stream from input_embeds[0..block_m*hs].
+    std::vector<f32> ctx_norm;
+    if (input_embeds != nullptr) {
+        ctx_norm.assign(x_norm, x_norm + hs);
+        std::memcpy(residual, input_embeds, static_cast<size_t>(block_m) * hs * sizeof(f32));
     }
     stats_.fc_ms = elapsed_ms(t_fc);
 
@@ -310,8 +320,21 @@ Status DFlash2Engine::forward_block(
 
         f32* l_kc = k_cache_.data() + static_cast<size_t>(l) * kKvCap * kv_dim;
         f32* l_vc = v_cache_.data() + static_cast<size_t>(l) * kKvCap * kv_dim;
+        // Campaign 024: Write target context KV at anchor slot when masked-input mode is active.
+        if (input_embeds != nullptr && !ctx_norm.empty()) {
+            f32 ctx_k[256];  // kv_dim == 2 * 128 == 256
+            f32 ctx_v[256];
+            if (!(st = cpu::gemm_quant_avx2_ex(*pool_, lr.attn_k.type_id, lr.attn_k.data, ctx_norm.data(), ctx_k, 1u, kv_dim, hs, cpu::GemmConfig{})).is_ok()) return st;
+            if (!(st = cpu::gemm_quant_avx2_ex(*pool_, lr.attn_v.type_id, lr.attn_v.data, ctx_norm.data(), ctx_v, 1u, kv_dim, hs, cpu::GemmConfig{})).is_ok()) return st;
+            for (u32 h = 0; h < nkv; ++h) cpu::rmsnorm_avx2(ctx_k + static_cast<size_t>(h) * hd, k_nw, ctx_k + static_cast<size_t>(h) * hd, hd, eps);
+            apply_neox_rope_inplace(ctx_k, nkv, hd, start_pos, rope_base);
+            const u32 ctx_slot = start_pos % kKvCap;
+            std::memcpy(l_kc + static_cast<size_t>(ctx_slot) * kv_dim, ctx_k, kv_dim * sizeof(f32));
+            std::memcpy(l_vc + static_cast<size_t>(ctx_slot) * kv_dim, ctx_v, kv_dim * sizeof(f32));
+        }
+        const u32 kv_pos_off = (input_embeds != nullptr) ? 1u : 0u;
         for (u32 m = 0; m < block_m; ++m) {
-            const u32 pos = start_pos + m;
+            const u32 pos = start_pos + kv_pos_off + m;
             f32* qm = q_buf + static_cast<size_t>(m) * hs;
             f32* km = k_buf + static_cast<size_t>(m) * kv_dim;
             f32* vm = v_buf + static_cast<size_t>(m) * kv_dim;
@@ -326,7 +349,7 @@ Status DFlash2Engine::forward_block(
 
         const u32 q_per_kv = nq / nkv;
         for (u32 m = 0; m < block_m; ++m) {
-            const u32 cur_pos = start_pos + m;
+            const u32 cur_pos = start_pos + kv_pos_off + m;
             const u32 win_start = (cur_pos + 1u > kKvCap) ? (cur_pos + 1u - kKvCap) : 0u;
             const u32 win_len = cur_pos + 1u - win_start;
             for (u32 qh = 0; qh < nq; ++qh) {

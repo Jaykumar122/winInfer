@@ -613,6 +613,7 @@ int cmd_run(int argc, char** argv) {
                           << " accepted_drafts=" << stats.dflash2_accepted_drafts
                           << " accept_rate=" << ar << "%"
                           << " rollbacks=" << stats.dflash2_rollbacks
+                          << " lm_head_ms=" << stats.dflash2_lm_head_ms
                           << " verify_ms=" << stats.dflash2_verify_ms << "\n";
             }
         }
