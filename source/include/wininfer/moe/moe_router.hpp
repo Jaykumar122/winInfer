@@ -13,6 +13,22 @@
 
 namespace wininfer::moe {
 
+enum class MoeBackend : u8 {
+    Reference = 0,
+    CpuBatched = 1,
+    Cuda = 2,
+    Auto = 3,
+};
+
+struct MoeBatchStats {
+    f64 grouping_ms = 0.0;
+    f64 routed_gemm_ms = 0.0;
+    f64 shared_ms = 0.0;
+    u64 unique_experts = 0;
+    u64 total_assignments = 0;
+    u64 barriers = 0;
+};
+
 struct LocalBlockQ8K {
     f32 d = 0.0f;
     std::array<i8, 256> qs{};
@@ -111,6 +127,17 @@ struct MoeWorkspace {
     std::vector<LocalBlockQ8K> batch_q8k_acts;
     std::vector<ExpertTokenAssignment> batch_assignments;
     std::vector<UniqueExpertGroup> batch_unique_experts;
+    std::vector<u32> batch_expert_counts;
+    std::vector<u32> batch_expert_offsets;
+
+    // Preallocated per-thread scratch buffers for single-barrier batched MoE
+    std::vector<std::vector<f32>> tl_batch_out;
+    std::vector<std::vector<f32>> tl_batch_gate;
+    std::vector<std::vector<f32>> tl_batch_up;
+    std::vector<std::vector<LocalBlockQ8K>> tl_batch_act_q8k;
+
+    MoeBackend backend = MoeBackend::Auto;
+    MoeBatchStats batch_stats{};
 
     // Lightweight telemetry counters
     u64 total_dispatches = 0;
@@ -127,6 +154,14 @@ struct MoeWorkspace {
     bool is_speculative = false;
     std::array<CachedExpertView, 16> cached_experts{};
     std::vector<f32> shared_gpu_out;
+
+    void init(u32 num_threads) {
+        const u32 nt = (num_threads > 0u) ? num_threads : 1u;
+        if (tl_batch_out.size() < nt) tl_batch_out.resize(nt);
+        if (tl_batch_gate.size() < nt) tl_batch_gate.resize(nt);
+        if (tl_batch_up.size() < nt) tl_batch_up.resize(nt);
+        if (tl_batch_act_q8k.size() < nt) tl_batch_act_q8k.resize(nt);
+    }
 
     void reset_profile_timers() noexcept {
         router_ms = 0.0;
@@ -152,7 +187,7 @@ struct MoeWorkspace {
         if (q8k_act_blocks.size() < act_blocks) q8k_act_blocks.resize(act_blocks);
     }
 
-    void ensure_batch(u32 batch_m, u32 num_experts, u32 top_k, u32 hidden_size, u32 moe_inter, u32 shared_inter) {
+    void ensure_batch(u32 batch_m, u32 num_experts, u32 top_k, u32 hidden_size, u32 moe_inter, u32 shared_inter, u32 num_threads = 1) {
         ensure(num_experts, top_k, hidden_size, moe_inter, shared_inter);
         const u64 bm = batch_m;
         const u64 total_assign = bm * top_k;
@@ -174,8 +209,19 @@ struct MoeWorkspace {
         if (batch_q8k_inputs.size() < bm * in_blocks) batch_q8k_inputs.resize(bm * in_blocks);
         if (batch_routed_act.size() < total_assign * moe_inter) batch_routed_act.resize(total_assign * moe_inter);
         if (batch_q8k_acts.size() < total_assign * act_blocks) batch_q8k_acts.resize(total_assign * act_blocks);
+        if (batch_expert_counts.size() < num_experts) batch_expert_counts.resize(num_experts);
+        if (batch_expert_offsets.size() < num_experts) batch_expert_offsets.resize(num_experts);
         batch_assignments.reserve(total_assign);
         batch_unique_experts.reserve(total_assign);
+
+        init(num_threads);
+        const u32 nt = (num_threads > 0u) ? num_threads : 1u;
+        for (u32 t = 0; t < nt; ++t) {
+            if (tl_batch_out[t].size() < bm * hidden_size) tl_batch_out[t].resize(bm * hidden_size);
+            if (tl_batch_gate[t].size() < bm * moe_inter) tl_batch_gate[t].resize(bm * moe_inter);
+            if (tl_batch_up[t].size() < bm * moe_inter) tl_batch_up[t].resize(bm * moe_inter);
+            if (tl_batch_act_q8k[t].size() < bm * act_blocks) tl_batch_act_q8k[t].resize(bm * act_blocks);
+        }
     }
 };
 

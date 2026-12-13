@@ -1,0 +1,21 @@
+﻿{
+    "ctx_534_auto_warm":  {
+                              "moe_ms":  7275.78,
+                              "prefill_tok_s":  26.349,
+                              "ttft_ms":  20266.2
+                          },
+    "ctx_534_cpu_batched":  {
+                                "total_assignments":  170880,
+                                "ttft_ms":  22766.2,
+                                "barriers":  1360,
+                                "moe_ms":  8934.78,
+                                "unique_experts":  52890,
+                                "prefill_tok_s":  23.456
+                            },
+    "campaign":  "011",
+    "ctx_534_ref":  {
+                        "moe_ms":  14494.4,
+                        "prefill_tok_s":  18.12,
+                        "ttft_ms":  29469.9
+                    }
+}

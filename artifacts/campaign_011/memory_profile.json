@@ -1,0 +1,23 @@
+﻿{
+    "ctx_534_warm":  {
+                         "peak_ram_mb":  15513,
+                         "peak_vram_mb":  2292
+                     },
+    "ctx_16k":  {
+                    "peak_ram_mb":  17269,
+                    "peak_vram_mb":  2292
+                },
+    "ctx_4k6":  {
+                    "peak_ram_mb":  16209,
+                    "peak_vram_mb":  2292
+                },
+    "ctx_8k3":  {
+                    "peak_ram_mb":  17037,
+                    "peak_vram_mb":  2292
+                },
+    "ctx_2k3_warm":  {
+                         "peak_ram_mb":  16186,
+                         "peak_vram_mb":  2292
+                     },
+    "campaign":  "011"
+}

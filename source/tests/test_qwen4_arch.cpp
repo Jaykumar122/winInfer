@@ -584,11 +584,11 @@ void test_deltanet_batch_parity() {
 
     std::vector<f32> conv_w(conv_dim * conv_k);
     for (u32 i = 0; i < conv_dim * conv_k; ++i) {
-        conv_w[i] = 0.08f * static_cast<f32>((i % 7u) - 3);
+        conv_w[i] = 0.08f * static_cast<f32>(static_cast<i32>(i % 7u) - 3);
     }
     std::vector<f32> conv_b(conv_dim);
     for (u32 i = 0; i < conv_dim; ++i) {
-        conv_b[i] = 0.02f * static_cast<f32>((i % 5u) - 2);
+        conv_b[i] = 0.02f * static_cast<f32>(static_cast<i32>(i % 5u) - 2);
     }
     std::vector<f32> a_log(n_v_heads);
     std::vector<f32> dt_bias(n_v_heads);
@@ -630,12 +630,12 @@ void test_deltanet_batch_parity() {
         for (u32 m = 0; m < batch_m; ++m) {
             f32* qkvm = qkv_gate_batch.data() + static_cast<std::size_t>(m) * qkvz_stride;
             for (u32 i = 0; i < qkvz_stride; ++i) {
-                qkvm[i] = 0.04f * static_cast<f32>(((i + m * 5u) % 13u) - 6);
+                qkvm[i] = 0.04f * static_cast<f32>(static_cast<i32>((i + m * 5u) % 13u) - 6);
             }
             f32* bam = beta_alpha_batch.data() + static_cast<std::size_t>(m) * ba_stride;
             for (u32 hv = 0; hv < n_v_heads; ++hv) {
-                bam[hv] = 0.18f * static_cast<f32>(((hv + m * 2u) % 7u) - 3);
-                bam[n_v_heads + hv] = 0.12f * static_cast<f32>(((hv * 3u + m) % 5u) - 2);
+                bam[hv] = 0.18f * static_cast<f32>(static_cast<i32>((hv + m * 2u) % 7u) - 3);
+                bam[n_v_heads + hv] = 0.12f * static_cast<f32>(static_cast<i32>((hv * 3u + m) % 5u) - 2);
             }
 
             WININFER_CHECK(deltanet_step_mt(
@@ -690,6 +690,227 @@ void test_deltanet_batch_parity() {
     }
 
     std::cout << "[PASS] deltanet_batch_mt parity (batch_m=1,8,16,32)\n";
+}
+
+void test_deltanet_chunked_parity() {
+    using namespace wininfer;
+    using namespace wininfer::recurrent;
+
+    const u32 n_k_heads = 2;
+    const u32 n_v_heads = 4;  // tests cyclic hk = hv % n_k_heads
+    const u32 k_dim = 128;
+    const u32 v_dim = 128;
+    const u32 conv_k = 4;
+    const u32 key_dim = n_k_heads * k_dim;
+    const u32 val_dim = n_v_heads * v_dim;
+    const u32 conv_dim = 2u * key_dim + val_dim;
+    const u32 qkvz_stride = conv_dim + val_dim;
+    const u32 ba_stride = 2u * n_v_heads;
+
+    std::vector<f32> conv_w(static_cast<std::size_t>(conv_dim) * conv_k);
+    for (u32 i = 0; i < conv_dim * conv_k; ++i) {
+        conv_w[i] = 0.07f * static_cast<f32>(static_cast<i32>(i % 9u) - 4);
+    }
+    std::vector<f32> conv_b(conv_dim);
+    for (u32 i = 0; i < conv_dim; ++i) {
+        conv_b[i] = 0.015f * static_cast<f32>(static_cast<i32>(i % 7u) - 3);
+    }
+    std::vector<f32> a_log(n_v_heads);
+    std::vector<f32> dt_bias(n_v_heads);
+    for (u32 hv = 0; hv < n_v_heads; ++hv) {
+        a_log[hv] = -0.4f - 0.1f * static_cast<f32>(hv);
+        dt_bias[hv] = 0.08f * static_cast<f32>(hv % 3u);
+    }
+    std::vector<f32> norm_w(v_dim);
+    for (u32 j = 0; j < v_dim; ++j) {
+        norm_w[j] = 0.9f + 0.02f * static_cast<f32>(j % 11u);
+    }
+
+    DeltaNetParams params;
+    params.num_key_heads = n_k_heads;
+    params.num_value_heads = n_v_heads;
+    params.key_head_dim = k_dim;
+    params.value_head_dim = v_dim;
+    params.conv_kernel_dim = conv_k;
+    params.rms_norm_eps = 1e-6f;
+    params.conv1d_weight = conv_w.data();
+    params.conv1d_bias = conv_b.data();
+    params.a_log = a_log.data();
+    params.dt_bias = dt_bias.data();
+    params.a_is_precomputed_neg_exp = true;
+    params.gate_is_sigmoid = true;
+    params.norm_weight = norm_w.data();
+
+    cpu::ThreadPool pool(4);
+
+    auto compare_vecs = [](const std::vector<f32>& ref,
+                           const std::vector<f32>& test) -> std::pair<f32, f64> {
+        WININFER_CHECK(ref.size() == test.size());
+        f32 max_abs = 0.0f;
+        f64 dot = 0.0;
+        f64 norm_ref = 0.0;
+        f64 norm_test = 0.0;
+        for (std::size_t i = 0; i < ref.size(); ++i) {
+            WININFER_CHECK(std::isfinite(ref[i]));
+            WININFER_CHECK(std::isfinite(test[i]));
+            const f32 d = std::fabs(ref[i] - test[i]);
+            if (d > max_abs) {
+                max_abs = d;
+            }
+            const f64 rv = static_cast<f64>(ref[i]);
+            const f64 tv = static_cast<f64>(test[i]);
+            dot += rv * tv;
+            norm_ref += rv * rv;
+            norm_test += tv * tv;
+        }
+        const f64 denom = std::sqrt(norm_ref) * std::sqrt(norm_test);
+        const f64 cos_sim = (denom > 0.0) ? (dot / denom) : 1.0;
+        return {max_abs, cos_sim};
+    };
+
+    const u32 chunk_sizes[] = {4u, 8u, 16u, 32u};
+    const u32 batch_sizes[] = {1u, 7u, 16u, 25u, 32u, 45u};
+
+    for (u32 chunk_sz : chunk_sizes) {
+        for (u32 batch_m : batch_sizes) {
+            DeltaNetLayerState state_seq;
+            DeltaNetLayerState state_chunked;
+            WININFER_CHECK(state_seq.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+            WININFER_CHECK(state_chunked.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+
+            std::vector<f32> qkv_gate_batch(static_cast<std::size_t>(batch_m) * qkvz_stride);
+            std::vector<f32> beta_alpha_batch(static_cast<std::size_t>(batch_m) * ba_stride);
+            std::vector<f32> out_seq(static_cast<std::size_t>(batch_m) * val_dim);
+            std::vector<f32> out_chunked(static_cast<std::size_t>(batch_m) * val_dim);
+
+            for (u32 m = 0; m < batch_m; ++m) {
+                f32* qkvm = qkv_gate_batch.data() + static_cast<std::size_t>(m) * qkvz_stride;
+                for (u32 i = 0; i < qkvz_stride; ++i) {
+                    qkvm[i] = 0.05f * std::sin(static_cast<f32>(m * 17u + i * 3u) * 0.07f);
+                }
+                f32* bam = beta_alpha_batch.data() + static_cast<std::size_t>(m) * ba_stride;
+                for (u32 hv = 0; hv < n_v_heads; ++hv) {
+                    bam[hv] = 0.25f * std::cos(static_cast<f32>(m * 5u + hv * 3u) * 0.19f);
+                    bam[n_v_heads + hv] = 0.15f * std::sin(static_cast<f32>(m * 7u + hv * 5u) * 0.13f);
+                }
+
+                WININFER_CHECK(deltanet_step_mt(
+                    pool,
+                    state_seq,
+                    params,
+                    qkvm,
+                    bam + n_v_heads,
+                    bam,
+                    qkvm + conv_dim,
+                    out_seq.data() + static_cast<std::size_t>(m) * val_dim).is_ok());
+            }
+
+            DeltaNetBatchStats stats{};
+            WININFER_CHECK(deltanet_batch_mt(
+                pool,
+                params,
+                state_chunked,
+                qkv_gate_batch.data(),
+                beta_alpha_batch.data(),
+                batch_m,
+                out_chunked.data(),
+                DeltaNetBackend::Chunked,
+                chunk_sz,
+                &stats).is_ok());
+
+            WININFER_CHECK(stats.effective_chunk_size == chunk_sz);
+            WININFER_CHECK(stats.conv_norm_ms >= 0.0);
+            WININFER_CHECK(stats.recurrence_ms >= 0.0);
+
+            const auto [out_max_abs, out_cos] = compare_vecs(out_seq, out_chunked);
+            const auto [st_max_abs, st_cos] = compare_vecs(state_seq.recurrent_state, state_chunked.recurrent_state);
+            const auto [cv_max_abs, cv_cos] = compare_vecs(state_seq.conv_buffer, state_chunked.conv_buffer);
+
+            WININFER_CHECK(out_max_abs < 1e-4f);
+            WININFER_CHECK(out_cos > 0.999999);
+            WININFER_CHECK(st_max_abs < 1e-4f);
+            WININFER_CHECK(st_cos > 0.999999);
+            WININFER_CHECK(cv_max_abs < 1e-4f);
+            WININFER_CHECK(cv_cos > 0.999999);
+            WININFER_CHECK(state_seq.conv_pos == state_chunked.conv_pos);
+            WININFER_CHECK(state_seq.step_count == state_chunked.step_count);
+        }
+    }
+
+    // Multi-chunk continuity across two back-to-back deltanet_batch_mt calls (25 + 17 = 42 steps)
+    {
+        constexpr u32 kBatch1 = 25u;
+        constexpr u32 kBatch2 = 17u;
+        constexpr u32 kTotal = kBatch1 + kBatch2;
+
+        DeltaNetLayerState state_seq;
+        DeltaNetLayerState state_chunked;
+        WININFER_CHECK(state_seq.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+        WININFER_CHECK(state_chunked.init(n_k_heads, n_v_heads, k_dim, v_dim, conv_k).is_ok());
+
+        std::vector<f32> qkv_gate_all(static_cast<std::size_t>(kTotal) * qkvz_stride);
+        std::vector<f32> beta_alpha_all(static_cast<std::size_t>(kTotal) * ba_stride);
+        std::vector<f32> out_seq(static_cast<std::size_t>(kTotal) * val_dim);
+        std::vector<f32> out_chunked(static_cast<std::size_t>(kTotal) * val_dim);
+
+        for (u32 m = 0; m < kTotal; ++m) {
+            f32* qkvm = qkv_gate_all.data() + static_cast<std::size_t>(m) * qkvz_stride;
+            for (u32 i = 0; i < qkvz_stride; ++i) {
+                qkvm[i] = 0.06f * std::cos(static_cast<f32>(m * 13u + i * 7u) * 0.05f);
+            }
+            f32* bam = beta_alpha_all.data() + static_cast<std::size_t>(m) * ba_stride;
+            for (u32 hv = 0; hv < n_v_heads; ++hv) {
+                bam[hv] = 0.30f * std::sin(static_cast<f32>(m * 11u + hv * 2u) * 0.17f);
+                bam[n_v_heads + hv] = 0.20f * std::cos(static_cast<f32>(m * 3u + hv * 9u) * 0.11f);
+            }
+            WININFER_CHECK(deltanet_step_mt(
+                pool,
+                state_seq,
+                params,
+                qkvm,
+                bam + n_v_heads,
+                bam,
+                qkvm + conv_dim,
+                out_seq.data() + static_cast<std::size_t>(m) * val_dim).is_ok());
+        }
+
+        WININFER_CHECK(deltanet_batch_mt(
+            pool,
+            params,
+            state_chunked,
+            qkv_gate_all.data(),
+            beta_alpha_all.data(),
+            kBatch1,
+            out_chunked.data(),
+            DeltaNetBackend::Chunked,
+            16u).is_ok());
+
+        WININFER_CHECK(deltanet_batch_mt(
+            pool,
+            params,
+            state_chunked,
+            qkv_gate_all.data() + static_cast<std::size_t>(kBatch1) * qkvz_stride,
+            beta_alpha_all.data() + static_cast<std::size_t>(kBatch1) * ba_stride,
+            kBatch2,
+            out_chunked.data() + static_cast<std::size_t>(kBatch1) * val_dim,
+            DeltaNetBackend::Chunked,
+            8u).is_ok());
+
+        const auto [out_max_abs, out_cos] = compare_vecs(out_seq, out_chunked);
+        const auto [st_max_abs, st_cos] = compare_vecs(state_seq.recurrent_state, state_chunked.recurrent_state);
+        const auto [cv_max_abs, cv_cos] = compare_vecs(state_seq.conv_buffer, state_chunked.conv_buffer);
+
+        WININFER_CHECK(out_max_abs < 1e-4f);
+        WININFER_CHECK(out_cos > 0.999999);
+        WININFER_CHECK(st_max_abs < 1e-4f);
+        WININFER_CHECK(st_cos > 0.999999);
+        WININFER_CHECK(cv_max_abs < 1e-4f);
+        WININFER_CHECK(cv_cos > 0.999999);
+        WININFER_CHECK(state_seq.conv_pos == state_chunked.conv_pos);
+        WININFER_CHECK(state_seq.step_count == state_chunked.step_count);
+    }
+
+    std::cout << "[PASS] deltanet_chunked_parity (chunk_size=4,8,16,32; batch_m=1,7,16,25,32,45; continuity)\n";
 }
 
 void test_moe_q4k_fused_parity() {
@@ -1267,6 +1488,7 @@ int main() {
     test_real_gguf_shard();
     test_deltanet_mt_parity();
     test_deltanet_batch_parity();
+    test_deltanet_chunked_parity();
     test_moe_q4k_fused_parity();
     test_moe_batch_parity();
     test_sparse_attn_kv_hierarchy_parity();

@@ -58,7 +58,12 @@ void print_usage() {
               << "  --indexer-stats                  Print indexer & PLE telemetry\n"
               << "  --ple-prefetch / --no-ple-prefetch Enable/disable PLE prefetch\n"
               << "  --ple-ram-budget <MB>            PLE RAM cache budget in MB (default: 256)\n"
-              << "  --ple-batch-size <N>             PLE batch size (default: 32)\n";
+              << "  --ple-batch-size <N>             PLE batch size (default: 32)\n"
+              << "  --moe-backend <mode>             MoE backend: reference | cpu | cuda | auto\n"
+              << "  --moe-stats                      Print MoE batch telemetry\n"
+              << "  --deltanet-backend <mode>        DeltaNet backend: sequential | chunked | auto\n"
+              << "  --deltanet-chunk-size <N>        DeltaNet chunk size (1..32, default: 16)\n"
+              << "  --deltanet-stats                 Print DeltaNet batch telemetry\n";
 }
 
 bool validate_kv_cache_dir(const std::string& raw_path, std::string& out_normalized) {
@@ -355,6 +360,36 @@ int cmd_run(int argc, char** argv) {
             cfg.ple_cache_bytes = static_cast<wininfer::u64>(std::stoull(std::string(val))) * 1024ULL * 1024ULL;
         } else if (match_val(i, "--ple-batch-size", val)) {
             cfg.ple_batch_size = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--moe-backend", val)) {
+            if (val == "reference") cfg.moe_backend = wininfer::moe::MoeBackend::Reference;
+            else if (val == "cpu") cfg.moe_backend = wininfer::moe::MoeBackend::CpuBatched;
+            else if (val == "cuda") cfg.moe_backend = wininfer::moe::MoeBackend::Cuda;
+            else if (val == "auto") cfg.moe_backend = wininfer::moe::MoeBackend::Auto;
+            else {
+                std::cerr << "Error: invalid --moe-backend '" << val
+                          << "' (expected reference|cpu|cuda|auto)\n";
+                return 1;
+            }
+        } else if (arg == "--moe-stats") {
+            cfg.moe_stats = true;
+        } else if (match_val(i, "--deltanet-backend", val)) {
+            if (val == "sequential") cfg.deltanet_backend = wininfer::recurrent::DeltaNetBackend::Sequential;
+            else if (val == "chunked") cfg.deltanet_backend = wininfer::recurrent::DeltaNetBackend::Chunked;
+            else if (val == "auto") cfg.deltanet_backend = wininfer::recurrent::DeltaNetBackend::Auto;
+            else {
+                std::cerr << "Error: invalid --deltanet-backend '" << val
+                          << "' (expected sequential|chunked|auto)\n";
+                return 1;
+            }
+        } else if (match_val(i, "--deltanet-chunk-size", val)) {
+            const wininfer::u32 cs = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+            if (cs < 1u || cs > 32u) {
+                std::cerr << "Error: --deltanet-chunk-size must be between 1 and 32 (got " << cs << ")\n";
+                return 1;
+            }
+            cfg.deltanet_chunk_size = cs;
+        } else if (arg == "--deltanet-stats") {
+            cfg.deltanet_stats = true;
         }
         if (arg_error) {
             return 1;
@@ -620,6 +655,19 @@ int cmd_run(int argc, char** argv) {
                       << "  ple_hits=" << stats.ple_cache_hits
                       << " ple_misses=" << stats.ple_cache_misses
                       << " prefill_ple_ms=" << p.prefill_ple_ms << "\n";
+        }
+        if (cfg.moe_stats || cfg.deltanet_stats || cfg.prefill_stats || cfg.enable_profile) {
+            const auto& p = stats.profile;
+            std::cout << "--- MoE & DeltaNet Batch Stats ---\n"
+                      << "  moe_grouping_ms=" << p.moe_grouping_ms
+                      << " moe_routed_gemm_ms=" << p.moe_routed_gemm_ms
+                      << " moe_shared_ms=" << p.moe_shared_ms << "\n"
+                      << "  moe_unique_experts=" << p.moe_unique_experts
+                      << " moe_total_assignments=" << p.moe_total_assignments
+                      << " moe_barriers=" << p.moe_barriers << "\n"
+                      << "  dn_conv_norm_ms=" << p.dn_conv_norm_ms
+                      << " dn_recurrence_ms=" << p.dn_recurrence_ms
+                      << " dn_chunk_size=" << p.dn_chunk_size << "\n";
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

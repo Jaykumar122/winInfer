@@ -1,0 +1,12 @@
+﻿{
+    "vram_budget_mb":  2560,
+    "dense_resident_mb":  2292,
+    "campaign":  "011",
+    "ctx_534_cuda_fallback":  {
+                                  "moe_ms":  8356.45,
+                                  "prefill_tok_s":  23.707,
+                                  "fallback_to_cpu":  true,
+                                  "ttft_ms":  22524.8
+                              },
+    "remaining_vram_mb":  268
+}

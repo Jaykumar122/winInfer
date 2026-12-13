@@ -106,6 +106,18 @@ Status deltanet_step_mt(
     const f32* z_gate,
     f32* out_val);
 
+enum class DeltaNetBackend : u8 {
+    Sequential = 0,
+    Chunked = 1,
+    Auto = 2,
+};
+
+struct DeltaNetBatchStats {
+    f64 conv_norm_ms = 0.0;
+    f64 recurrence_ms = 0.0;
+    u32 effective_chunk_size = 0;
+};
+
 // Multi-threaded AVX2+FMA batched Gated DeltaNet prefill with a single ThreadPool barrier.
 Status deltanet_batch_mt(
     cpu::ThreadPool& pool,
@@ -114,6 +126,9 @@ Status deltanet_batch_mt(
     const f32* qkv_gate_batch,
     const f32* beta_alpha_batch,
     u32 batch_m,
-    f32* out_batch);
+    f32* out_batch,
+    DeltaNetBackend backend = DeltaNetBackend::Auto,
+    u32 chunk_size = 16,
+    DeltaNetBatchStats* stats = nullptr);
 
 }  // namespace wininfer::recurrent

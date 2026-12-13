@@ -398,6 +398,10 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         hs,
         qwen_cfg_.moe_intermediate_size,
         qwen_cfg_.shared_expert_intermediate_size);
+    moe_ws_.backend = cfg_.moe_backend;
+    moe_ws_.init((std::max<u32>)(
+        pool_->num_threads(),
+        prefill_pool_ ? prefill_pool_->num_threads() : 0u));
 
     if (cfg_.enable_expert_cache) {
         moe::ExpertCacheConfig ecc;
@@ -2094,6 +2098,8 @@ Status Qwen4Engine::forward_tokens_batch(
             dp.gate_is_sigmoid = true;
 
             if (cfg_.prefill_mode != PrefillMode::Sequential && batch_m > 1u && !save_mtp_checkpoints) {
+                recurrent::DeltaNetBatchStats dn_stats{};
+                const bool collect_dn_stats = cfg_.enable_profile || cfg_.prefill_stats || cfg_.deltanet_stats;
                 st = recurrent::deltanet_batch_mt(
                     *pool_,
                     dp,
@@ -2101,8 +2107,16 @@ Status Qwen4Engine::forward_tokens_batch(
                     qkv_gate_batch_.data(),
                     beta_alpha_batch_.data(),
                     batch_m,
-                    ssm_val_batch_.data());
+                    ssm_val_batch_.data(),
+                    cfg_.deltanet_backend,
+                    cfg_.deltanet_chunk_size,
+                    collect_dn_stats ? &dn_stats : nullptr);
                 if (!st.is_ok()) return st;
+                if (collect_dn_stats) {
+                    active_profile_.dn_conv_norm_ms += dn_stats.conv_norm_ms;
+                    active_profile_.dn_recurrence_ms += dn_stats.recurrence_ms;
+                    active_profile_.dn_chunk_size = dn_stats.effective_chunk_size;
+                }
             } else {
                 for (u32 m = 0; m < batch_m; ++m) {
                     const f32* qkvm = qkv_gate_batch_.data() + static_cast<size_t>(m) * (conv_dim + val_dim);
@@ -2133,6 +2147,7 @@ Status Qwen4Engine::forward_tokens_batch(
         const auto t_moe0 = std::chrono::steady_clock::now();
         moe_ws_.layer_idx = l;
         moe_ws_.profile_timing = false;
+        moe_ws_.batch_stats = {};
         st = moe::run_moe_layer_batch(
             *pool_, lr_ref.moe,
             layer_in_batch_.data(),
@@ -2140,6 +2155,14 @@ Status Qwen4Engine::forward_tokens_batch(
             batch_m,
             moe_ws_);
         if (!st.is_ok()) return st;
+        if (cfg_.enable_profile || cfg_.prefill_stats || cfg_.moe_stats) {
+            active_profile_.moe_grouping_ms += moe_ws_.batch_stats.grouping_ms;
+            active_profile_.moe_routed_gemm_ms += moe_ws_.batch_stats.routed_gemm_ms;
+            active_profile_.moe_shared_ms += moe_ws_.batch_stats.shared_ms;
+            active_profile_.moe_unique_experts += moe_ws_.batch_stats.unique_experts;
+            active_profile_.moe_total_assignments += moe_ws_.batch_stats.total_assignments;
+            active_profile_.moe_barriers += moe_ws_.batch_stats.barriers;
+        }
         if (prof_prefill) active_profile_.prefill_moe_ms += elapsed_ms(t_moe0);
         cpu_ops_ += 26ULL * batch_m;
 
@@ -2522,7 +2545,7 @@ Result<std::string> Qwen4Engine::generate(
     active_profile_.moe_router_ms = moe_ws_.router_ms;
     active_profile_.moe_routed_b1_ms = moe_ws_.routed_b1_ms;
     active_profile_.moe_routed_b2_ms = moe_ws_.routed_b2_ms;
-    active_profile_.moe_shared_ms = moe_ws_.shared_ms;
+    active_profile_.moe_shared_ms += moe_ws_.shared_ms;
     active_profile_.indexer_score_ms = 0.0;
     active_profile_.indexer_topk_ms = 0.0;
     active_profile_.indexer_gqa_ms = 0.0;

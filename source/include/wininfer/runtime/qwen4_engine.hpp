@@ -79,6 +79,11 @@ struct EngineConfig {
     attention::IndexerConfig indexer_config{};
     bool ple_prefetch = true;
     u32 ple_batch_size = 32;
+    moe::MoeBackend moe_backend = moe::MoeBackend::Auto;
+    bool moe_stats = false;
+    recurrent::DeltaNetBackend deltanet_backend = recurrent::DeltaNetBackend::Auto;
+    u32 deltanet_chunk_size = 16;
+    bool deltanet_stats = false;
 };
 
 struct RuntimeProfile {
@@ -114,6 +119,14 @@ struct RuntimeProfile {
     u64 indexer_scored_pairs = 0;
     u64 indexer_avx2_calls = 0;
     u64 indexer_cuda_calls = 0;
+    f64 moe_grouping_ms = 0.0;
+    f64 moe_routed_gemm_ms = 0.0;
+    u64 moe_unique_experts = 0;
+    u64 moe_total_assignments = 0;
+    u64 moe_barriers = 0;
+    f64 dn_conv_norm_ms = 0.0;
+    f64 dn_recurrence_ms = 0.0;
+    u32 dn_chunk_size = 0;
 };
 
 struct GenerationStats {
