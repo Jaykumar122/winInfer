@@ -6,6 +6,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -636,6 +637,379 @@ inline void vec_dot_q4_0_m_tokens_avx2(
 
     for (u64 t = 0; t < mt; ++t) {
         out_m[t * out_stride] = hsum_ps(totals[t]);
+    }
+}
+
+inline PrefetchPolicy resolve_prefetch_policy(PrefetchPolicy p) noexcept {
+    if (p == PrefetchPolicy::Auto) {
+        return PrefetchPolicy::Moderate;
+    }
+    return p;
+}
+
+inline GemmBackend resolve_gemm_backend(GemmBackend b) noexcept {
+    if (b == GemmBackend::Auto) {
+        return GemmBackend::Tiled4x8;
+    }
+    return b;
+}
+
+inline void prefetch_q4k_block(
+    const BlockQ4_K* base,
+    u64 b,
+    u64 nb,
+    PrefetchPolicy policy) noexcept {
+    switch (policy) {
+        case PrefetchPolicy::None:
+            return;
+        case PrefetchPolicy::Conservative:
+            if (b + 1 < nb) {
+                const char* p = reinterpret_cast<const char*>(base + b + 1);
+                _mm_prefetch(p, _MM_HINT_T0);
+                _mm_prefetch(p + 64, _MM_HINT_T0);
+            }
+            return;
+        case PrefetchPolicy::Moderate:
+        case PrefetchPolicy::Auto:
+            if (b + 2 < nb) {
+                const char* p = reinterpret_cast<const char*>(base + b + 2);
+                _mm_prefetch(p, _MM_HINT_T0);
+                _mm_prefetch(p + 64, _MM_HINT_T0);
+                _mm_prefetch(p + 128, _MM_HINT_T0);
+            }
+            return;
+        case PrefetchPolicy::Aggressive:
+            if (b + 4 < nb) {
+                const char* p4 = reinterpret_cast<const char*>(base + b + 4);
+                _mm_prefetch(p4, _MM_HINT_T1);
+                _mm_prefetch(p4 + 64, _MM_HINT_T1);
+                _mm_prefetch(p4 + 128, _MM_HINT_T1);
+            }
+            if (b + 1 < nb) {
+                const char* p1 = reinterpret_cast<const char*>(base + b + 1);
+                _mm_prefetch(p1, _MM_HINT_T0);
+                _mm_prefetch(p1 + 64, _MM_HINT_T0);
+                _mm_prefetch(p1 + 128, _MM_HINT_T0);
+            }
+            return;
+    }
+}
+
+// Local scalar reference dot product for Q4_K (used by GemmBackend::Reference).
+inline f32 vec_dot_q4_k_f32_scalar_ref(const BlockQ4_K* w_blocks, const f32* y, u64 cols) noexcept {
+    const u64 nb = cols / kQK_K;
+    f32 sum = 0.0f;
+    for (u64 b = 0; b < nb; ++b) {
+        const BlockQ4_K& xb = w_blocks[b];
+        const f32 d = f16_to_f32_avx(xb.d);
+        const f32 dmin = f16_to_f32_avx(xb.dmin);
+        i32 sc[8]{};
+        i32 m[8]{};
+        unpack_q4_k_scales(xb.scales, sc, m);
+        const f32* yb = y + b * kQK_K;
+        for (u32 j = 0; j < 4; ++j) {
+            const f32 s_lo = d * static_cast<f32>(sc[2 * j]);
+            const f32 m_lo = dmin * static_cast<f32>(m[2 * j]);
+            const f32 s_hi = d * static_cast<f32>(sc[2 * j + 1]);
+            const f32 m_hi = dmin * static_cast<f32>(m[2 * j + 1]);
+            const u8* qs = xb.qs + j * 32;
+            const f32* y_lo = yb + j * 64;
+            const f32* y_hi = yb + j * 64 + 32;
+            for (u32 l = 0; l < 32; ++l) {
+                const f32 q0 = static_cast<f32>(qs[l] & 0x0F);
+                const f32 q1 = static_cast<f32>(qs[l] >> 4);
+                sum += (s_lo * q0 - m_lo) * y_lo[l];
+                sum += (s_hi * q1 - m_hi) * y_hi[l];
+            }
+        }
+    }
+    return sum;
+}
+
+// Fast 4-row x mt-token BF16 kernel keeping __m256 accumulators in registers (2 tokens at a time).
+inline void vec_dot_bf16_4rows_m_tokens_reg_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const f32* X_tile,
+    u64 cols,
+    u64 mt,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    const u16* w0 = reinterpret_cast<const u16*>(w_base + 0 * row_bytes);
+    const u16* w1 = reinterpret_cast<const u16*>(w_base + 1 * row_bytes);
+    const u16* w2 = reinterpret_cast<const u16*>(w_base + 2 * row_bytes);
+    const u16* w3 = reinterpret_cast<const u16*>(w_base + 3 * row_bytes);
+
+    for (u64 t0 = 0; t0 < mt; t0 += 2) {
+        const u64 nt = (std::min)(u64{2}, mt - t0);
+        __m256 a00 = _mm256_setzero_ps(), a10 = _mm256_setzero_ps();
+        __m256 a20 = _mm256_setzero_ps(), a30 = _mm256_setzero_ps();
+        __m256 a01 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps();
+        __m256 a21 = _mm256_setzero_ps(), a31 = _mm256_setzero_ps();
+        const f32* x0 = X_tile + t0 * cols;
+        const f32* x1 = X_tile + (t0 + 1) * cols;
+
+        u64 i = 0;
+        for (; i + 8 <= cols; i += 8) {
+            if (i + 64 < cols) {
+                _mm_prefetch(reinterpret_cast<const char*>(w0 + i + 64), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(w1 + i + 64), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(w2 + i + 64), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(w3 + i + 64), _MM_HINT_T0);
+            }
+            const __m256 vw0 = _mm256_castsi256_ps(_mm256_slli_epi32(
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w0 + i))), 16));
+            const __m256 vw1 = _mm256_castsi256_ps(_mm256_slli_epi32(
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w1 + i))), 16));
+            const __m256 vw2 = _mm256_castsi256_ps(_mm256_slli_epi32(
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w2 + i))), 16));
+            const __m256 vw3 = _mm256_castsi256_ps(_mm256_slli_epi32(
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w3 + i))), 16));
+            const __m256 vx0 = _mm256_loadu_ps(x0 + i);
+            a00 = _mm256_fmadd_ps(vw0, vx0, a00);
+            a10 = _mm256_fmadd_ps(vw1, vx0, a10);
+            a20 = _mm256_fmadd_ps(vw2, vx0, a20);
+            a30 = _mm256_fmadd_ps(vw3, vx0, a30);
+            if (nt == 2) {
+                const __m256 vx1 = _mm256_loadu_ps(x1 + i);
+                a01 = _mm256_fmadd_ps(vw0, vx1, a01);
+                a11 = _mm256_fmadd_ps(vw1, vx1, a11);
+                a21 = _mm256_fmadd_ps(vw2, vx1, a21);
+                a31 = _mm256_fmadd_ps(vw3, vx1, a31);
+            }
+        }
+        f32 s00 = hsum_ps(a00), s10 = hsum_ps(a10), s20 = hsum_ps(a20), s30 = hsum_ps(a30);
+        f32 s01 = hsum_ps(a01), s11 = hsum_ps(a11), s21 = hsum_ps(a21), s31 = hsum_ps(a31);
+        for (; i < cols; ++i) {
+            const f32 fw0 = bf16_to_fp32(w0[i]), fw1 = bf16_to_fp32(w1[i]);
+            const f32 fw2 = bf16_to_fp32(w2[i]), fw3 = bf16_to_fp32(w3[i]);
+            const f32 xv0 = x0[i];
+            s00 += fw0 * xv0; s10 += fw1 * xv0; s20 += fw2 * xv0; s30 += fw3 * xv0;
+            if (nt == 2) {
+                const f32 xv1 = x1[i];
+                s01 += fw0 * xv1; s11 += fw1 * xv1; s21 += fw2 * xv1; s31 += fw3 * xv1;
+            }
+        }
+        f32* o0 = out_base + t0 * out_stride;
+        o0[0] = s00; o0[1] = s10; o0[2] = s20; o0[3] = s30;
+        if (nt == 2) {
+            f32* o1 = out_base + (t0 + 1) * out_stride;
+            o1[0] = s01; o1[1] = s11; o1[2] = s21; o1[3] = s31;
+        }
+    }
+}
+
+// 4-row x mt-token Q8_0 microkernel keeping 8 __m256 accumulators in registers (2 tokens per pass).
+inline void vec_dot_q8_0_4rows_m_tokens_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const f32* X_tile,
+    u64 cols,
+    u64 mt,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    const u64 nb = cols / kQK8_0;
+    const BlockQ8_0* r0 = reinterpret_cast<const BlockQ8_0*>(w_base + 0 * row_bytes);
+    const BlockQ8_0* r1 = reinterpret_cast<const BlockQ8_0*>(w_base + 1 * row_bytes);
+    const BlockQ8_0* r2 = reinterpret_cast<const BlockQ8_0*>(w_base + 2 * row_bytes);
+    const BlockQ8_0* r3 = reinterpret_cast<const BlockQ8_0*>(w_base + 3 * row_bytes);
+
+    for (u64 t0 = 0; t0 < mt; t0 += 2) {
+        const u64 nt = (std::min)(u64{2}, mt - t0);
+        __m256 tot00 = _mm256_setzero_ps(), tot10 = _mm256_setzero_ps();
+        __m256 tot20 = _mm256_setzero_ps(), tot30 = _mm256_setzero_ps();
+        __m256 tot01 = _mm256_setzero_ps(), tot11 = _mm256_setzero_ps();
+        __m256 tot21 = _mm256_setzero_ps(), tot31 = _mm256_setzero_ps();
+        const f32* x0_base = X_tile + t0 * cols;
+        const f32* x1_base = X_tile + (t0 + 1) * cols;
+
+        for (u64 b = 0; b < nb; ++b) {
+            if (b + 2 < nb) {
+                _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 2), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 2), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r2 + b + 2), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(r3 + b + 2), _MM_HINT_T0);
+            }
+            const u64 off = b * kQK8_0;
+            const __m256 x0_0 = _mm256_loadu_ps(x0_base + off + 0);
+            const __m256 x0_1 = _mm256_loadu_ps(x0_base + off + 8);
+            const __m256 x0_2 = _mm256_loadu_ps(x0_base + off + 16);
+            const __m256 x0_3 = _mm256_loadu_ps(x0_base + off + 24);
+            const BlockQ8_0* blks[4] = {&r0[b], &r1[b], &r2[b], &r3[b]};
+            __m256* t0_ptrs[4] = {&tot00, &tot10, &tot20, &tot30};
+            __m256* t1_ptrs[4] = {&tot01, &tot11, &tot21, &tot31};
+            for (u32 k = 0; k < 4; ++k) {
+                const __m256 vd = _mm256_set1_ps(f16_to_f32_avx(blks[k]->d));
+                const __m128i q_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blks[k]->qs + 0));
+                const __m128i q_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blks[k]->qs + 16));
+                const __m256 f0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q_lo));
+                const __m256 f1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q_lo, 8)));
+                const __m256 f2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q_hi));
+                const __m256 f3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q_hi, 8)));
+                __m256 acc0 = _mm256_mul_ps(f0, x0_0);
+                acc0 = _mm256_fmadd_ps(f1, x0_1, acc0);
+                acc0 = _mm256_fmadd_ps(f2, x0_2, acc0);
+                acc0 = _mm256_fmadd_ps(f3, x0_3, acc0);
+                *t0_ptrs[k] = _mm256_fmadd_ps(vd, acc0, *t0_ptrs[k]);
+                if (nt == 2) {
+                    __m256 acc1 = _mm256_mul_ps(f0, _mm256_loadu_ps(x1_base + off + 0));
+                    acc1 = _mm256_fmadd_ps(f1, _mm256_loadu_ps(x1_base + off + 8), acc1);
+                    acc1 = _mm256_fmadd_ps(f2, _mm256_loadu_ps(x1_base + off + 16), acc1);
+                    acc1 = _mm256_fmadd_ps(f3, _mm256_loadu_ps(x1_base + off + 24), acc1);
+                    *t1_ptrs[k] = _mm256_fmadd_ps(vd, acc1, *t1_ptrs[k]);
+                }
+            }
+        }
+        f32* o0 = out_base + t0 * out_stride;
+        o0[0] = hsum_ps(tot00); o0[1] = hsum_ps(tot10); o0[2] = hsum_ps(tot20); o0[3] = hsum_ps(tot30);
+        if (nt == 2) {
+            f32* o1 = out_base + (t0 + 1) * out_stride;
+            o1[0] = hsum_ps(tot01); o1[1] = hsum_ps(tot11); o1[2] = hsum_ps(tot21); o1[3] = hsum_ps(tot31);
+        }
+    }
+}
+
+// Register-blocked Q4_K x Q8_K microkernel: R weight rows x MT tokens (R in {4, 8, 16}, MT in {2, 3, 4}).
+// Uses zero-spill 2-row x MT-token inner passes over j=0..3 so all 2*MT <= 8 __m256i accumulators
+// stay pinned in ymm0..ymm7 while decoded Q4_K nibbles/scales/mins are reused across all MT tokens.
+template <u64 R, u64 MT>
+inline void vec_dot_q4_k_q8_k_tile_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const u8* q8k_tile,
+    u64 q8k_row_bytes,
+    u64 cols,
+    f32* out_base,
+    u64 out_stride,
+    PrefetchPolicy prefetch) noexcept {
+    static_assert(R % 2 == 0 && R >= 2 && R <= 16, "R must be even in [2,16]");
+    static_assert(MT >= 2 && MT <= 4, "MT must be in [2,4]");
+
+    const u64 nb = cols / kQK_K;
+    const __m256i mask_lo = _mm256_set1_epi8(0x0F);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+
+    const BlockQ4_K* w_rows[R]{};
+    for (u64 r = 0; r < R; ++r) {
+        w_rows[r] = reinterpret_cast<const BlockQ4_K*>(w_base + r * row_bytes);
+    }
+
+    f32 sums[R][MT]{};
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (prefetch != PrefetchPolicy::None) {
+            for (u64 r = 0; r < R; ++r) {
+                prefetch_q4k_block(w_rows[r], b, nb, prefetch);
+            }
+        }
+
+        const QuantizedQ8KBlock* ybs[MT]{};
+        __m256i bsum_pairs32[MT]{};
+        f32 d_y[MT]{};
+        for (u64 t = 0; t < MT; ++t) {
+            ybs[t] = reinterpret_cast<const QuantizedQ8KBlock*>(q8k_tile + t * q8k_row_bytes) + b;
+            d_y[t] = ybs[t]->d;
+            const __m256i bsums16 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(ybs[t]->bsums));
+            bsum_pairs32[t] = _mm256_madd_epi16(bsums16, ones16);
+        }
+
+        for (u64 r0 = 0; r0 < R; r0 += 2) {
+            const BlockQ4_K& xb0 = w_rows[r0 + 0][b];
+            const BlockQ4_K& xb1 = w_rows[r0 + 1][b];
+
+            i32 sc0[8]{}, m0[8]{};
+            i32 sc1[8]{}, m1[8]{};
+            unpack_q4_k_scales(xb0.scales, sc0, m0);
+            unpack_q4_k_scales(xb1.scales, sc1, m1);
+
+            __m256i acc0[MT];
+            __m256i acc1[MT];
+            for (u64 t = 0; t < MT; ++t) {
+                acc0[t] = _mm256_setzero_si256();
+                acc1[t] = _mm256_setzero_si256();
+            }
+
+            for (u32 j = 0; j < 4; ++j) {
+                const u32 is = j * 2;
+                const __m256i qb0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb0.qs + j * 32));
+                const __m256i qb1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb1.qs + j * 32));
+                const __m256i q0_lo = _mm256_and_si256(qb0, mask_lo);
+                const __m256i q1_lo = _mm256_and_si256(qb1, mask_lo);
+                const __m256i q0_hi = _mm256_and_si256(_mm256_srli_epi16(qb0, 4), mask_lo);
+                const __m256i q1_hi = _mm256_and_si256(_mm256_srli_epi16(qb1, 4), mask_lo);
+
+                const __m256i vsc0_lo = _mm256_set1_epi32(sc0[is]);
+                const __m256i vsc1_lo = _mm256_set1_epi32(sc1[is]);
+                const __m256i vsc0_hi = _mm256_set1_epi32(sc0[is + 1]);
+                const __m256i vsc1_hi = _mm256_set1_epi32(sc1[is + 1]);
+
+                for (u64 t = 0; t < MT; ++t) {
+                    const __m256i y_lo = _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i*>(ybs[t]->qs + j * 64 + 0));
+                    const __m256i s0_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q0_lo, y_lo), ones16);
+                    const __m256i s1_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q1_lo, y_lo), ones16);
+                    acc0[t] = _mm256_add_epi32(acc0[t], _mm256_mullo_epi32(s0_lo, vsc0_lo));
+                    acc1[t] = _mm256_add_epi32(acc1[t], _mm256_mullo_epi32(s1_lo, vsc1_lo));
+
+                    const __m256i y_hi = _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i*>(ybs[t]->qs + j * 64 + 32));
+                    const __m256i s0_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q0_hi, y_hi), ones16);
+                    const __m256i s1_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q1_hi, y_hi), ones16);
+                    acc0[t] = _mm256_add_epi32(acc0[t], _mm256_mullo_epi32(s0_hi, vsc0_hi));
+                    acc1[t] = _mm256_add_epi32(acc1[t], _mm256_mullo_epi32(s1_hi, vsc1_hi));
+                }
+            }
+
+            const __m256i m0_vec = _mm256_setr_epi32(
+                m0[0], m0[1], m0[2], m0[3], m0[4], m0[5], m0[6], m0[7]);
+            const __m256i m1_vec = _mm256_setr_epi32(
+                m1[0], m1[1], m1[2], m1[3], m1[4], m1[5], m1[6], m1[7]);
+            const f32 d0_w = f16_to_f32_avx(xb0.d);
+            const f32 dmin0_w = f16_to_f32_avx(xb0.dmin);
+            const f32 d1_w = f16_to_f32_avx(xb1.d);
+            const f32 dmin1_w = f16_to_f32_avx(xb1.dmin);
+
+            for (u64 t = 0; t < MT; ++t) {
+                const i32 min0 = hsum_epi32(_mm256_mullo_epi32(bsum_pairs32[t], m0_vec));
+                const i32 min1 = hsum_epi32(_mm256_mullo_epi32(bsum_pairs32[t], m1_vec));
+                sums[r0 + 0][t] += d_y[t] * (d0_w * static_cast<f32>(hsum_epi32(acc0[t]))
+                                           - dmin0_w * static_cast<f32>(min0));
+                sums[r0 + 1][t] += d_y[t] * (d1_w * static_cast<f32>(hsum_epi32(acc1[t]))
+                                           - dmin1_w * static_cast<f32>(min1));
+            }
+        }
+    }
+
+    for (u64 t = 0; t < MT; ++t) {
+        f32* out = out_base + t * out_stride;
+        for (u64 r = 0; r < R; ++r) {
+            out[r] = sums[r][t];
+        }
+    }
+}
+
+template <u64 R>
+inline void dispatch_q4_k_q8_k_tile_mt(
+    const u8* w_base,
+    u64 row_bytes,
+    const u8* q8k_tile,
+    u64 q8k_row_bytes,
+    u64 cols,
+    u64 mt,
+    f32* out_base,
+    u64 out_stride,
+    PrefetchPolicy prefetch) noexcept {
+    if (mt == 4) {
+        vec_dot_q4_k_q8_k_tile_avx2<R, 4>(w_base, row_bytes, q8k_tile, q8k_row_bytes, cols, out_base, out_stride, prefetch);
+    } else if (mt == 3) {
+        vec_dot_q4_k_q8_k_tile_avx2<R, 3>(w_base, row_bytes, q8k_tile, q8k_row_bytes, cols, out_base, out_stride, prefetch);
+    } else if (mt == 2) {
+        vec_dot_q4_k_q8_k_tile_avx2<R, 2>(w_base, row_bytes, q8k_tile, q8k_row_bytes, cols, out_base, out_stride, prefetch);
+    } else {
+        for (u64 r = 0; r < R; ++r) {
+            out_base[r] = vec_dot_q4_k_q8_k_avx2(w_base + r * row_bytes, q8k_tile, cols);
+        }
     }
 }
 
@@ -1335,11 +1709,26 @@ Status gemm_quant_avx2(
     u64 batch_m,
     u64 rows,
     u64 cols) {
+    return gemm_quant_avx2_ex(
+        pool, ggml_type_id, W, X_batch, Y_batch, batch_m, rows, cols, GemmConfig{}, nullptr);
+}
+
+Status gemm_quant_avx2_ex(
+    ThreadPool& pool,
+    u32 ggml_type_id,
+    const u8* W,
+    const f32* X_batch,
+    f32* Y_batch,
+    u64 batch_m,
+    u64 rows,
+    u64 cols,
+    const GemmConfig& cfg,
+    GemmStats* stats) {
     if (batch_m == 0 || rows == 0 || cols == 0) {
         return Status::ok();
     }
     if (W == nullptr || X_batch == nullptr || Y_batch == nullptr) {
-        return Status::error(StatusCode::InvalidArgument, "gemm_quant_avx2: null pointer");
+        return Status::error(StatusCode::InvalidArgument, "gemm_quant_avx2_ex: null pointer");
     }
     if (batch_m == 1) {
         return gemv_quant_avx2(pool, ggml_type_id, W, X_batch, Y_batch, rows, cols);
@@ -1347,8 +1736,11 @@ Status gemm_quant_avx2(
 
     const u64 row_bytes = ggml_row_bytes(ggml_type_id, cols);
     if (row_bytes == 0) {
-        return Status::error(StatusCode::UnsupportedFormat, "gemm_quant_avx2: unsupported ggml_type_id");
+        return Status::error(StatusCode::UnsupportedFormat, "gemm_quant_avx2_ex: unsupported ggml_type_id");
     }
+
+    const GemmBackend backend = resolve_gemm_backend(cfg.backend);
+    const PrefetchPolicy prefetch = resolve_prefetch_policy(cfg.prefetch);
 
     switch (ggml_type_id) {
         case kGGMLTypeF32:
@@ -1369,44 +1761,80 @@ Status gemm_quant_avx2(
             });
             return Status::ok();
 
-        case kGGMLTypeBF16:
-            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
-                for (u64 r = r_begin; r < r_end; ++r) {
-                    const u16* w_row = reinterpret_cast<const u16*>(W + r * row_bytes);
+        case kGGMLTypeBF16: {
+            const u64 num_groups = (rows + 3) / 4;
+            pool.parallel_for(0, num_groups, [&](u64 g) {
+                const u64 r_begin = g * 4;
+                const u64 r_end = (std::min)(rows, r_begin + 4);
+                if (r_end - r_begin == 4 && backend != GemmBackend::Reference && backend != GemmBackend::Avx2) {
                     for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        vec_dot_bf16_m_tokens_avx2(
-                            w_row,
+                        vec_dot_bf16_4rows_m_tokens_reg_avx2(
+                            W + r_begin * row_bytes,
+                            row_bytes,
                             X_batch + m0 * cols,
                             cols,
                             mt,
-                            Y_batch + m0 * rows + r,
+                            Y_batch + m0 * rows + r_begin,
                             rows);
+                    }
+                } else {
+                    for (u64 r = r_begin; r < r_end; ++r) {
+                        const u16* w_row = reinterpret_cast<const u16*>(W + r * row_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            vec_dot_bf16_m_tokens_avx2(
+                                w_row,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r,
+                                rows);
+                        }
                     }
                 }
             });
             return Status::ok();
+        }
 
-        case kGGMLTypeQ8_0:
+        case kGGMLTypeQ8_0: {
             if (cols % kQK8_0 != 0) {
                 return Status::error(StatusCode::InvalidArgument, "Q8_0 cols must be a multiple of 32");
             }
-            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
-                for (u64 r = r_begin; r < r_end; ++r) {
-                    const BlockQ8_0* w_row = reinterpret_cast<const BlockQ8_0*>(W + r * row_bytes);
+            const u64 num_groups = (rows + 3) / 4;
+            pool.parallel_for(0, num_groups, [&](u64 g) {
+                const u64 r_begin = g * 4;
+                const u64 r_end = (std::min)(rows, r_begin + 4);
+                if (r_end - r_begin == 4 && backend != GemmBackend::Reference && backend != GemmBackend::Avx2) {
                     for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        vec_dot_q8_0_m_tokens_avx2(
-                            w_row,
+                        vec_dot_q8_0_4rows_m_tokens_avx2(
+                            W + r_begin * row_bytes,
+                            row_bytes,
                             X_batch + m0 * cols,
                             cols,
                             mt,
-                            Y_batch + m0 * rows + r,
+                            Y_batch + m0 * rows + r_begin,
                             rows);
+                    }
+                } else {
+                    for (u64 r = r_begin; r < r_end; ++r) {
+                        const BlockQ8_0* w_row = reinterpret_cast<const BlockQ8_0*>(W + r * row_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            vec_dot_q8_0_m_tokens_avx2(
+                                w_row,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r,
+                                rows);
+                        }
                     }
                 }
             });
             return Status::ok();
+        }
 
         case kGGMLTypeQ4_0:
             if (cols % kQK4_0 != 0) {
@@ -1433,13 +1861,43 @@ Status gemm_quant_avx2(
             if (cols % kQK_K != 0) {
                 return Status::error(StatusCode::InvalidArgument, "Q4_K cols must be a multiple of 256");
             }
+            const bool collect = (stats != nullptr && cfg.stats_enabled);
+            if (collect) {
+                stats->q4k_calls += 1;
+                stats->q4k_weight_bytes += rows * row_bytes;
+            }
+
+            if (backend == GemmBackend::Reference) {
+                const auto t0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                    for (u64 r = r_begin; r < r_end; ++r) {
+                        const BlockQ4_K* w_blocks = reinterpret_cast<const BlockQ4_K*>(W + r * row_bytes);
+                        for (u64 m = 0; m < batch_m; ++m) {
+                            Y_batch[m * rows + r] = vec_dot_q4_k_f32_scalar_ref(
+                                w_blocks, X_batch + m * cols, cols);
+                        }
+                    }
+                });
+                if (collect) {
+                    stats->q4k_kernel_ns += static_cast<u64>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - t0).count());
+                }
+                return Status::ok();
+            }
+
             const u64 q8k_row_bytes = q8_k_buffer_bytes(cols);
             const u64 total_q8k_bytes = batch_m * q8k_row_bytes;
+            if (collect) {
+                stats->q8k_bytes += total_q8k_bytes;
+            }
             thread_local std::vector<u8> tl_q8k_batch;
             if (tl_q8k_batch.size() < total_q8k_bytes) {
                 tl_q8k_batch.resize(static_cast<size_t>(total_q8k_bytes));
             }
             u8* q8k_base = tl_q8k_batch.data();
+
+            const auto t_q0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             if (batch_m >= 4) {
                 pool.parallel_for(0, batch_m, [&](u64 m) {
                     quantize_row_q8_k_avx2(X_batch + m * cols, q8k_base + m * q8k_row_bytes, cols);
@@ -1449,29 +1907,101 @@ Status gemm_quant_avx2(
                     quantize_row_q8_k_avx2(X_batch + m * cols, q8k_base + m * q8k_row_bytes, cols);
                 }
             }
+            const auto t_k0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            if (collect) {
+                stats->q8k_quant_ns += static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t_k0 - t_q0).count());
+            }
 
-            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
-                for (u64 r = r_begin; r < r_end; ++r) {
-                    const u8* w_bytes = W + r * row_bytes;
-                    const BlockQ4_K* w_blocks = reinterpret_cast<const BlockQ4_K*>(w_bytes);
-                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        const u8* q8k_tile = q8k_base + m0 * q8k_row_bytes;
-                        if (mt == 1) {
-                            Y_batch[m0 * rows + r] = vec_dot_q4_k_q8_k_avx2(w_bytes, q8k_tile, cols);
-                        } else {
-                            vec_dot_q4_k_q8_k_m_tokens_avx2(
-                                w_blocks,
-                                q8k_tile,
-                                q8k_row_bytes,
-                                cols,
-                                mt,
-                                Y_batch + m0 * rows + r,
-                                rows);
+            if (backend == GemmBackend::Avx2 || rows < 4) {
+                pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                    for (u64 r = r_begin; r < r_end; ++r) {
+                        const u8* w_bytes = W + r * row_bytes;
+                        const BlockQ4_K* w_blocks = reinterpret_cast<const BlockQ4_K*>(w_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            const u8* q8k_tile = q8k_base + m0 * q8k_row_bytes;
+                            if (mt == 1) {
+                                Y_batch[m0 * rows + r] = vec_dot_q4_k_q8_k_avx2(w_bytes, q8k_tile, cols);
+                            } else {
+                                vec_dot_q4_k_q8_k_m_tokens_avx2(
+                                    w_blocks,
+                                    q8k_tile,
+                                    q8k_row_bytes,
+                                    cols,
+                                    mt,
+                                    Y_batch + m0 * rows + r,
+                                    rows);
+                            }
                         }
                     }
+                });
+            } else {
+                if (collect) {
+                    stats->tiled_calls += 1;
                 }
-            });
+                // Align worker row-group boundaries to 16 floats (64B) to avoid Y_batch false sharing.
+                const u64 group_rows = (rows >= 16) ? u64{16} : u64{4};
+                const u64 num_groups = (rows + group_rows - 1) / group_rows;
+                pool.parallel_for(0, num_groups, [&](u64 g) {
+                    const u64 r_begin = g * group_rows;
+                    const u64 r_end = (std::min)(rows, r_begin + group_rows);
+                    u64 r = r_begin;
+
+                    if (backend == GemmBackend::Tiled4x16) {
+                        for (; r + 16 <= r_end; r += 16) {
+                            const u8* w_ptr = W + r * row_bytes;
+                            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                                const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                                dispatch_q4_k_q8_k_tile_mt<16>(
+                                    w_ptr, row_bytes, q8k_base + m0 * q8k_row_bytes, q8k_row_bytes,
+                                    cols, mt, Y_batch + m0 * rows + r, rows, prefetch);
+                            }
+                        }
+                    }
+                    if (backend == GemmBackend::Tiled4x8 || backend == GemmBackend::Tiled4x16) {
+                        for (; r + 8 <= r_end; r += 8) {
+                            const u8* w_ptr = W + r * row_bytes;
+                            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                                const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                                dispatch_q4_k_q8_k_tile_mt<8>(
+                                    w_ptr, row_bytes, q8k_base + m0 * q8k_row_bytes, q8k_row_bytes,
+                                    cols, mt, Y_batch + m0 * rows + r, rows, prefetch);
+                            }
+                        }
+                    }
+                    for (; r + 4 <= r_end; r += 4) {
+                        const u8* w_ptr = W + r * row_bytes;
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            dispatch_q4_k_q8_k_tile_mt<4>(
+                                w_ptr, row_bytes, q8k_base + m0 * q8k_row_bytes, q8k_row_bytes,
+                                cols, mt, Y_batch + m0 * rows + r, rows, prefetch);
+                        }
+                    }
+                    for (; r < r_end; ++r) {
+                        const u8* w_bytes = W + r * row_bytes;
+                        const BlockQ4_K* w_blocks = reinterpret_cast<const BlockQ4_K*>(w_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            const u8* q8k_tile = q8k_base + m0 * q8k_row_bytes;
+                            if (mt == 1) {
+                                Y_batch[m0 * rows + r] = vec_dot_q4_k_q8_k_avx2(w_bytes, q8k_tile, cols);
+                            } else {
+                                vec_dot_q4_k_q8_k_m_tokens_avx2(
+                                    w_blocks, q8k_tile, q8k_row_bytes, cols, mt,
+                                    Y_batch + m0 * rows + r, rows);
+                            }
+                        }
+                    }
+                });
+            }
+
+            if (collect) {
+                stats->q4k_kernel_ns += static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - t_k0).count());
+            }
             return Status::ok();
         }
 
@@ -1486,7 +2016,7 @@ Status gemm_quant_avx2(
             return Status::ok();
 
         default:
-            return Status::error(StatusCode::UnsupportedFormat, "gemm_quant_avx2: unsupported ggml_type_id");
+            return Status::error(StatusCode::UnsupportedFormat, "gemm_quant_avx2_ex: unsupported ggml_type_id");
     }
 }
 

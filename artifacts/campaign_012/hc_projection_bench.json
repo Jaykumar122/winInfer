@@ -1,0 +1,23 @@
+{
+  "campaign": "012",
+  "stages": ["012.13", "012.14"],
+  "tensor_types": {"hc_attn_down_inject": "Q8_0 [8192,260]", "hc_attn_up": "Q8_0 [256,8192]", "hc_ffn_down_inject": "BF16 [8192,260]", "hc_ffn_up": "BF16 [256,8192]", "output_hc_down": "BF16 [8192,256]", "output_hc_up": "BF16 [256,8192]"},
+  "optimizations": [
+    "4-row register-blocked BF16 microkernel (2.77x-4.00x faster microbench)",
+    "4-row register-blocked Q8_0 microkernel (1.06x-1.12x faster microbench)",
+    "Inline silu_token in run_hc_mix_batch (removes 1 ThreadPool barrier per HC mix)",
+    "Single H2D/D2H/sync in CudaBackend::gemm_resident_batch_sync"
+  ],
+  "end_to_end_hc_ms": {
+    "534_c11_hybrid_warm": 5130.47,
+    "534_c12_hybrid_warm": 9768.03,
+    "534_c12_cpu_avx2": 4175.74,
+    "534_c12_cpu_tiled4x8_cold": 2317.97,
+    "534_c12_cpu_tiled4x8_warm": 2223.71,
+    "2k3_c11_hybrid_warm": 24186.8,
+    "2k3_c12_cpu_tiled4x8_cold": 9207.77,
+    "2k3_c12_cpu_tiled4x8_warm": 9332.13,
+    "4k6_c12_cpu_tiled4x8_cold": 18359.7,
+    "8k3_c12_cpu_tiled4x8_cold": 32239.7
+  }
+}

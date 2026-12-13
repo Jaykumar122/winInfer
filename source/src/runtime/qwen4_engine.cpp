@@ -723,7 +723,20 @@ Status Qwen4Engine::gemm_tensor_ref(
             static_cast<u32>(batch_m), static_cast<u32>(rows), static_cast<u32>(cols));
     }
     cpu_ops_ += batch_m;
-    return cpu::gemm_quant_avx2(*pool_, ref.type_id, ref.data, x_batch, y_batch, batch_m, rows, cols);
+    const bool collect = cfg_.gemm_config.stats_enabled || cfg_.enable_profile || cfg_.prefill_stats;
+    cpu::GemmStats gs{};
+    const Status st = cpu::gemm_quant_avx2_ex(
+        *pool_, ref.type_id, ref.data, x_batch, y_batch, batch_m, rows, cols,
+        cfg_.gemm_config, collect ? &gs : nullptr);
+    if (collect && gs.q4k_calls > 0) {
+        active_profile_.gemm_q4k_calls += gs.q4k_calls;
+        active_profile_.gemm_tiled_calls += gs.tiled_calls;
+        active_profile_.gemm_q8k_quant_ms += static_cast<f64>(gs.q8k_quant_ns) * 1.0e-6;
+        active_profile_.gemm_q4k_kernel_ms += static_cast<f64>(gs.q4k_kernel_ns) * 1.0e-6;
+        active_profile_.gemm_q4k_weight_bytes += gs.q4k_weight_bytes;
+        active_profile_.gemm_q8k_bytes += gs.q8k_bytes;
+    }
+    return st;
 }
 
 Status Qwen4Engine::load_mtp(const std::filesystem::path& mtp_path) {
@@ -1905,14 +1918,10 @@ Status Qwen4Engine::forward_tokens_batch(
             }
             cpu::fast_silu_inplace_avx2(dm, lr);
         };
-        if (batch_m >= 4u) {
-            pool_->parallel_for(0, batch_m, [&](u64 m_idx) {
-                silu_token(static_cast<u32>(m_idx));
-            });
-        } else {
-            for (u32 m = 0; m < batch_m; ++m) {
-                silu_token(m);
-            }
+        // Campaign 012: silu_token touches only batch_m * lr floats (32 KiB at M=32);
+        // run inline to eliminate a full ThreadPool barrier per HC mix.
+        for (u32 m = 0; m < batch_m; ++m) {
+            silu_token(m);
         }
         if (down_rows > lr) {
             for (u32 m = 1; m < batch_m; ++m) {
@@ -2080,8 +2089,10 @@ Status Qwen4Engine::forward_tokens_batch(
             const u32 val_dim = qwen_cfg_.linear_num_value_heads * qwen_cfg_.linear_value_head_dim;
             const u32 conv_dim = 2u * key_dim + val_dim;
 
+            const auto t_dp0 = prof_prefill ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             if (!(st = gemm_tensor_ref(lr_ref.attn_qkv_gate, layer_in_batch_.data(), qkv_gate_batch_.data(), batch_m, conv_dim + val_dim, hs)).is_ok()) return st;
             if (!(st = gemm_tensor_ref(lr_ref.ssm_beta_alpha, layer_in_batch_.data(), beta_alpha_batch_.data(), batch_m, qwen_cfg_.linear_num_value_heads * 2u, hs)).is_ok()) return st;
+            if (prof_prefill) active_profile_.prefill_deltanet_proj_ms += elapsed_ms(t_dp0);
 
             recurrent::DeltaNetParams dp;
             dp.num_key_heads = qwen_cfg_.linear_num_key_heads;
@@ -2135,7 +2146,9 @@ Status Qwen4Engine::forward_tokens_batch(
                     }
                 }
             }
+            const auto t_dp1 = prof_prefill ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             if (!(st = gemm_tensor_ref(lr_ref.ssm_out, ssm_val_batch_.data(), attn_out_batch_.data(), batch_m, hs, val_dim)).is_ok()) return st;
+            if (prof_prefill) active_profile_.prefill_deltanet_proj_ms += elapsed_ms(t_dp1);
             if (prof_prefill) active_profile_.prefill_deltanet_ms += elapsed_ms(t_dn0);
         }
 

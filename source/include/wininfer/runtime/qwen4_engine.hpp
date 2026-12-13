@@ -5,6 +5,7 @@
 #include "wininfer/attention/qwen_sparse_attn.hpp"
 #include "wininfer/core/status.hpp"
 #include "wininfer/core/types.hpp"
+#include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
@@ -84,6 +85,7 @@ struct EngineConfig {
     recurrent::DeltaNetBackend deltanet_backend = recurrent::DeltaNetBackend::Auto;
     u32 deltanet_chunk_size = 16;
     bool deltanet_stats = false;
+    cpu::GemmConfig gemm_config{};
 };
 
 struct RuntimeProfile {
@@ -127,6 +129,13 @@ struct RuntimeProfile {
     f64 dn_conv_norm_ms = 0.0;
     f64 dn_recurrence_ms = 0.0;
     u32 dn_chunk_size = 0;
+    f64 prefill_deltanet_proj_ms = 0.0;
+    f64 gemm_q8k_quant_ms = 0.0;
+    f64 gemm_q4k_kernel_ms = 0.0;
+    u64 gemm_q4k_calls = 0;
+    u64 gemm_tiled_calls = 0;
+    u64 gemm_q4k_weight_bytes = 0;
+    u64 gemm_q8k_bytes = 0;
 };
 
 struct GenerationStats {

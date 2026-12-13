@@ -863,24 +863,24 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
         const u32 chunk_cap = fast_q4_k ? batch_m : kMaxBatchGemmM;
         cudaStream_t stream = static_cast<cudaStream_t>(stream_);
 
+        // Campaign 012: Single H2D, back-to-back async launches across M-chunks, single D2H + sync.
+        // Eliminates 3/4 of cudaStreamSynchronize() roundtrips for Q8_0/BF16/Q4_0 when batch_m=32.
+        const u64 all_x_bytes = total_x_floats * sizeof(f32);
+        const u64 all_y_bytes = total_y_floats * sizeof(f32);
+        std::memcpy(h_pinned_x_.ptr, host_X_flat, static_cast<size_t>(all_x_bytes));
+
+        Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, all_x_bytes);
+        if (!st.is_ok()) {
+            return st;
+        }
+
+        const f32* d_X_base = static_cast<const f32*>(d_x_scratch_.ptr);
+        f32* d_Y_base = static_cast<f32*>(d_y_scratch_.ptr);
+
         for (u32 m0 = 0; m0 < batch_m; m0 += chunk_cap) {
             const u32 cur_m = (batch_m - m0 < chunk_cap) ? (batch_m - m0) : chunk_cap;
-            const u64 x_floats = static_cast<u64>(cur_m) * static_cast<u64>(cols);
-            const u64 y_floats = static_cast<u64>(cur_m) * static_cast<u64>(rows);
-            const u64 x_bytes = x_floats * sizeof(f32);
-            const u64 y_bytes = y_floats * sizeof(f32);
-            const f32* src_x = host_X_flat + static_cast<u64>(m0) * cols;
-            f32* dst_y = host_Y_flat + static_cast<u64>(m0) * rows;
-
-            std::memcpy(h_pinned_x_.ptr, src_x, static_cast<size_t>(x_bytes));
-
-            Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
-            if (!st.is_ok()) {
-                return st;
-            }
-
-            const f32* d_X = static_cast<const f32*>(d_x_scratch_.ptr);
-            f32* d_Y = static_cast<f32*>(d_y_scratch_.ptr);
+            const f32* d_X = d_X_base + static_cast<u64>(m0) * cols;
+            f32* d_Y = d_Y_base + static_cast<u64>(m0) * rows;
             cudaError_t err = cudaSuccess;
 
             switch (ggml_type_id) {
@@ -925,17 +925,17 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
             if (!st.is_ok()) {
                 return st;
             }
-
-            st = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
-            if (!st.is_ok()) {
-                return st;
-            }
-            st = synchronize();
-            if (!st.is_ok()) {
-                return st;
-            }
-            std::memcpy(dst_y, h_pinned_y_.ptr, static_cast<size_t>(y_bytes));
         }
+
+        st = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, all_y_bytes);
+        if (!st.is_ok()) {
+            return st;
+        }
+        st = synchronize();
+        if (!st.is_ok()) {
+            return st;
+        }
+        std::memcpy(host_Y_flat, h_pinned_y_.ptr, static_cast<size_t>(all_y_bytes));
         return Status::ok();
     }
 

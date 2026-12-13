@@ -55,9 +55,41 @@ Status gemv_quant_avx2(
     u64 cols
 );
 
+// Campaign 012: Quantized GEMM backend & software prefetch configuration.
+enum class GemmBackend : u8 {
+    Reference = 0,
+    Avx2 = 1,       // Baseline 1-row x 4-token kernel
+    Tiled4x4 = 2,   // 4-token x 4-row register-blocked microkernel
+    Tiled4x8 = 3,   // 4-token x 8-row register-blocked microkernel
+    Tiled4x16 = 4,  // 4-token x 16-row register-blocked microkernel
+    Auto = 5
+};
+
+enum class PrefetchPolicy : u8 {
+    None = 0,          // Pure hardware prefetcher
+    Conservative = 1,  // b+1, 2 cache lines (+0, +64), T0
+    Moderate = 2,      // b+2, 3 cache lines (+0, +64, +128), T0
+    Aggressive = 3,    // b+4 (T1, 3 CLs) + b+1 (T0, 3 CLs)
+    Auto = 4
+};
+
+struct GemmConfig {
+    GemmBackend backend = GemmBackend::Auto;
+    PrefetchPolicy prefetch = PrefetchPolicy::Auto;
+    bool stats_enabled = false;
+};
+
+struct GemmStats {
+    u64 q4k_calls = 0;
+    u64 tiled_calls = 0;
+    u64 q8k_quant_ns = 0;
+    u64 q4k_kernel_ns = 0;
+    u64 q4k_weight_bytes = 0;
+    u64 q8k_bytes = 0;
+};
+
 // Batched multi-token quantized/dense GEMM: Y_batch[m, r] = dot(W[r], X_batch[m])
 // X_batch is [batch_m, cols] row-major; Y_batch is [batch_m, rows] row-major.
-// Reads each weight row once per M-tile (up to 4 tokens) for Q4_0, Q8_0, Q4_K, BF16, F32.
 Status gemm_quant_avx2(
     ThreadPool& pool,
     u32 ggml_type_id,
@@ -67,6 +99,20 @@ Status gemm_quant_avx2(
     u64 batch_m,
     u64 rows,
     u64 cols
+);
+
+// Extended batched GEMM supporting explicit kernel backend, prefetch policy, and telemetry.
+Status gemm_quant_avx2_ex(
+    ThreadPool& pool,
+    u32 ggml_type_id,
+    const u8* W,
+    const f32* X_batch,
+    f32* Y_batch,
+    u64 batch_m,
+    u64 rows,
+    u64 cols,
+    const GemmConfig& cfg,
+    GemmStats* stats = nullptr
 );
 
 }  // namespace wininfer::cpu

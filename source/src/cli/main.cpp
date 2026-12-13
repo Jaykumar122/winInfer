@@ -390,6 +390,31 @@ int cmd_run(int argc, char** argv) {
             cfg.deltanet_chunk_size = cs;
         } else if (arg == "--deltanet-stats") {
             cfg.deltanet_stats = true;
+        } else if (match_val(i, "--gemm-backend", val)) {
+            if (val == "reference") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Reference;
+            else if (val == "avx2") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Avx2;
+            else if (val == "tiled4x4") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x4;
+            else if (val == "tiled4x8") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x8;
+            else if (val == "tiled4x16") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x16;
+            else if (val == "auto") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Auto;
+            else {
+                std::cerr << "Error: invalid --gemm-backend '" << val
+                          << "' (expected reference|avx2|tiled4x4|tiled4x8|tiled4x16|auto)\n";
+                return 1;
+            }
+        } else if (match_val(i, "--gemm-prefetch", val)) {
+            if (val == "none") cfg.gemm_config.prefetch = wininfer::cpu::PrefetchPolicy::None;
+            else if (val == "conservative") cfg.gemm_config.prefetch = wininfer::cpu::PrefetchPolicy::Conservative;
+            else if (val == "moderate") cfg.gemm_config.prefetch = wininfer::cpu::PrefetchPolicy::Moderate;
+            else if (val == "aggressive") cfg.gemm_config.prefetch = wininfer::cpu::PrefetchPolicy::Aggressive;
+            else if (val == "auto") cfg.gemm_config.prefetch = wininfer::cpu::PrefetchPolicy::Auto;
+            else {
+                std::cerr << "Error: invalid --gemm-prefetch '" << val
+                          << "' (expected none|conservative|moderate|aggressive|auto)\n";
+                return 1;
+            }
+        } else if (arg == "--gemm-stats") {
+            cfg.gemm_config.stats_enabled = true;
         }
         if (arg_error) {
             return 1;
@@ -665,9 +690,22 @@ int cmd_run(int argc, char** argv) {
                       << "  moe_unique_experts=" << p.moe_unique_experts
                       << " moe_total_assignments=" << p.moe_total_assignments
                       << " moe_barriers=" << p.moe_barriers << "\n"
-                      << "  dn_conv_norm_ms=" << p.dn_conv_norm_ms
+                      << "  dn_proj_ms=" << p.prefill_deltanet_proj_ms
+                      << " dn_conv_norm_ms=" << p.dn_conv_norm_ms
                       << " dn_recurrence_ms=" << p.dn_recurrence_ms
                       << " dn_chunk_size=" << p.dn_chunk_size << "\n";
+        }
+        if (cfg.gemm_config.stats_enabled || cfg.prefill_stats || cfg.enable_profile) {
+            const auto& p = stats.profile;
+            const double q4k_bw_gbs = (p.gemm_q4k_kernel_ms > 0.0)
+                ? (static_cast<double>(p.gemm_q4k_weight_bytes + p.gemm_q8k_bytes) / (p.gemm_q4k_kernel_ms * 1.0e6))
+                : 0.0;
+            std::cout << "--- GEMM Kernel Stats ---\n"
+                      << "  gemm_q4k_calls=" << p.gemm_q4k_calls
+                      << " gemm_tiled_calls=" << p.gemm_tiled_calls
+                      << " gemm_q8k_quant_ms=" << p.gemm_q8k_quant_ms
+                      << " gemm_q4k_kernel_ms=" << p.gemm_q4k_kernel_ms
+                      << " gemm_q4k_logical_gbs=" << q4k_bw_gbs << "\n";
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

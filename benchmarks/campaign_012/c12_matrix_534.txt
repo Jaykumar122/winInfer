@@ -1,0 +1,271 @@
+=== CPU INFO ===
+
+
+Name                      : AMD Ryzen 5 4600H with Radeon Graphics         
+NumberOfCores             : 6
+NumberOfLogicalProcessors : 12
+MaxClockSpeed             : 3000
+CurrentClockSpeed         : 3000
+LoadPercentage            : 28
+
+
+
+
+=== C12: CTX_534_AUTO_HYBRID (Run 1=cold, 2=warm) ===
+--- Run 1/2 ---
+wininfer_cli.exe : 2026-12-13 18:52:17 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:5 char:64
++ ... ntent $out; & $cli run @shards --prompt-file D:\WinInfer\temp\prompt_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 18:52:17 [INFO] [Runtime] Qwen4Engine loaded in 2242.666700 ms, WorkingSet=3115 MB
+Loaded Qwen4 model in 2242.75 ms
+Prompt: ﻿The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=534 generated_tokens=16
+  ttft_ms=34959 prefill_tok_s=15.275 decode_tok_s=9.53672
+  median_itl_ms=107.803 p90_itl_ms=123.464 p95_itl_ms=165.98 p99_itl_ms=165.98
+  ple_hits=7706 ple_misses=1079
+  peak_ram_mb=15351 peak_vram_mb=2292 cpu_ops=610488 gpu_ops=131808
+--- Prefill Breakdown (total over 534 prompt tokens) ---
+  prefill_ple_ms=214.174
+  prefill_hc_ms=9131.24
+  prefill_attn_ms=3280.59
+  prefill_deltanet_ms=8488.08
+  prefill_moe_ms=13827.4
+  prefill_lm_head_ms=5.7178
+  prefill_total_ms=34959
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=7706 ple_misses=1079 prefill_ple_ms=214.174
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=1040.96 moe_routed_gemm_ms=11014.5 moe_shared_ms=1760.99
+  moe_unique_experts=102248 moe_total_assignments=170880 moe_barriers=5360
+  dn_proj_ms=7086.51 dn_conv_norm_ms=278.243 dn_recurrence_ms=1120.56 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+
+--- Run 2/2 ---
+wininfer_cli.exe : 2026-12-13 18:52:58 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:5 char:64
++ ... ntent $out; & $cli run @shards --prompt-file D:\WinInfer\temp\prompt_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 1788.52 ms
+2026-12-13 18:52:58 [INFO] [Runtime] Qwen4Engine loaded in 1788.427600 ms, WorkingSet=3115 MB
+Prompt: ﻿The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=534 generated_tokens=16
+  ttft_ms=37080.6 prefill_tok_s=14.4011 decode_tok_s=9.66997
+  median_itl_ms=111.621 p90_itl_ms=127.124 p95_itl_ms=130.287 p99_itl_ms=130.287
+  ple_hits=7706 ple_misses=1079
+  peak_ram_mb=15342 peak_vram_mb=2292 cpu_ops=610488 gpu_ops=131808
+--- Prefill Breakdown (total over 534 prompt tokens) ---
+  prefill_ple_ms=231.153
+  prefill_hc_ms=9768.03
+  prefill_attn_ms=2835.91
+  prefill_deltanet_ms=8684.67
+  prefill_moe_ms=15544.5
+  prefill_lm_head_ms=5.8515
+  prefill_total_ms=37080.6
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=7706 ple_misses=1079 prefill_ple_ms=231.153
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=1330.01 moe_routed_gemm_ms=11643.9 moe_shared_ms=2551.05
+  moe_unique_experts=102009 moe_total_assignments=170880 moe_barriers=5360
+  dn_proj_ms=7083.48 dn_conv_norm_ms=291.324 dn_recurrence_ms=1307.06 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+
+=== C12: CTX_534_CPU_AVX2 (no-cuda) ===
+wininfer_cli.exe : 2026-12-13 18:53:41 [INFO] [Runtime] Qwen4Engine loaded in 409.397000 ms, WorkingSet=695 MB
+At line:7 char:1
++ & $cli run @shards --prompt-file D:\WinInfer\temp\prompt_534.txt --ma ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...rkingSet=695 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 410.403 ms
+Prompt: ﻿The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2
+
+--- Stats ---
+  prompt_tokens=534 generated_tokens=8
+  ttft_ms=26263.1 prefill_tok_s=20.3327 decode_tok_s=7.49503
+  median_itl_ms=149.585 p90_itl_ms=174.864 p95_itl_ms=174.864 p99_itl_ms=174.864
+  ple_hits=7706 ple_misses=951
+  peak_ram_mb=15009 peak_vram_mb=0 cpu_ops=731456 gpu_ops=0
+--- Prefill Breakdown (total over 534 prompt tokens) ---
+  prefill_ple_ms=171.494
+  prefill_hc_ms=4175.74
+  prefill_attn_ms=2289.7
+  prefill_deltanet_ms=7579.46
+  prefill_moe_ms=11965.1
+  prefill_lm_head_ms=71.3543
+  prefill_total_ms=26263.1
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=7706 ple_misses=951 prefill_ple_ms=171.494
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=454.366 moe_routed_gemm_ms=9957.07 moe_shared_ms=1544.55
+  moe_unique_experts=102205 moe_total_assignments=170880 moe_barriers=5360
+  dn_proj_ms=6468.35 dn_conv_norm_ms=271.679 dn_recurrence_ms=836.694 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+
+=== C12: CTX_534_CPU_TILED4X8 (no-cuda) ===
+wininfer_cli.exe : 2026-12-13 18:54:12 [INFO] [Runtime] Qwen4Engine loaded in 331.892600 ms, WorkingSet=695 MB
+At line:9 char:1
++ & $cli run @shards --prompt-file D:\WinInfer\temp\prompt_534.txt --ma ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...rkingSet=695 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 332.875 ms
+Prompt: ﻿The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2
+
+--- Stats ---
+  prompt_tokens=534 generated_tokens=8
+  ttft_ms=22794.1 prefill_tok_s=23.4271 decode_tok_s=8.41874
+  median_itl_ms=134.237 p90_itl_ms=144.858 p95_itl_ms=144.858 p99_itl_ms=144.858
+  ple_hits=7706 ple_misses=951
+  peak_ram_mb=14992 peak_vram_mb=0 cpu_ops=731456 gpu_ops=0
+--- Prefill Breakdown (total over 534 prompt tokens) ---
+  prefill_ple_ms=208.705
+  prefill_hc_ms=2496.63
+  prefill_attn_ms=2004.79
+  prefill_deltanet_ms=7003.47
+  prefill_moe_ms=11011.1
+  prefill_lm_head_ms=59.9272
+  prefill_total_ms=22794.1
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=7706 ple_misses=951 prefill_ple_ms=208.705
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=366.872 moe_routed_gemm_ms=9455.91 moe_shared_ms=1179.7
+  moe_unique_experts=102575 moe_total_assignments=170880 moe_barriers=5360
+  dn_proj_ms=6178.3 dn_conv_norm_ms=266.142 dn_recurrence_ms=556.575 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+
+=== C12: SHORT_P3_UNIFIED_HYBRID_MTP (Run 1=cold, 2=warm) ===
+--- Run 1/2 ---
+wininfer_cli.exe : 2026-12-13 18:54:40 [INFO] [CUDA] Uploaded 363 resident tensors (2419 MiB / budget 2560 MiB, 
+policy=auto)
+At line:11 char:64
++ ... ntent $out; & $cli run @shards @mtp --mode unified-adaptive --prompt  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 18:54:40 [INFO] [Runtime] Qwen4Engine loaded in 1720.794000 ms, WorkingSet=3244 MB
+Loaded Qwen4 model in 1720.87 ms
+Prompt: Write a Python function to compute factorial recursively.
+Output: <think></think># Recursive Factorial in Python
+
+Here's a clean recursive implementation of factorial:
+
+```python
+def factorial
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=24
+  ttft_ms=1753.36 prefill_tok_s=9.69567 decode_tok_s=7.25248
+  median_itl_ms=131.089 p90_itl_ms=190.157 p95_itl_ms=192.291 p99_itl_ms=210.958
+  ple_hits=0 ple_misses=641
+  peak_ram_mb=9071 peak_vram_mb=2419 cpu_ops=44480 gpu_ops=9672
+--- Routing & Predictor Stats ---
+  total_selections=7680 adjacent_reuse=38.9193% avg_unique_per_layer=58.4
+  pred_issued=4246 pred_hits=2056 precision=48.422% recall=26.7708%
+  bytes_useful_mb=4626 bytes_wasted_mb=4927.5 predictor_ms=2.8901
+  verify_avg_unique=33.2625 verify_steps=80
+--- Expert Cache (cost_aware) ---
+  lookups=7680 hits=0 misses=7680 hit_rate=0%
+  evictions=7453 spec_blocks=0 staging_copy_mb=0
+--- Prefill Breakdown (total over 17 prompt tokens) ---
+  prefill_ple_ms=17.1931
+  prefill_hc_ms=261.254
+  prefill_attn_ms=87.5805
+  prefill_deltanet_ms=250.64
+  prefill_moe_ms=1128.33
+  prefill_lm_head_ms=6.8106
+  prefill_total_ms=1753.36
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=0 ple_misses=641 prefill_ple_ms=17.1931
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=28.9592 moe_routed_gemm_ms=937.732 moe_shared_ms=79.9455
+  moe_unique_experts=2661 moe_total_assignments=5120 moe_barriers=160
+  dn_proj_ms=183.56 dn_conv_norm_ms=10.0083 dn_recurrence_ms=20.6177 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+
+--- Run 2/2 ---
+wininfer_cli.exe : 2026-12-13 18:54:49 [INFO] [CUDA] Uploaded 363 resident tensors (2419 MiB / budget 2560 MiB, 
+policy=auto)
+At line:11 char:64
++ ... ntent $out; & $cli run @shards @mtp --mode unified-adaptive --prompt  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 18:5...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 18:54:49 [INFO] [Runtime] Qwen4Engine loaded in 1623.497500 ms, WorkingSet=3244 MB
+Loaded Qwen4 model in 1623.59 ms
+Prompt: Write a Python function to compute factorial recursively.
+Output: <think></think># Recursive Factorial Function in Python
+
+Here's a clean implementation of factorial using recursion:
+
+```python
+
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=24
+  ttft_ms=1207.87 prefill_tok_s=14.0743 decode_tok_s=8.92873
+  median_itl_ms=114.389 p90_itl_ms=132.3 p95_itl_ms=134.787 p99_itl_ms=136.335
+  ple_hits=1 ple_misses=640
+  peak_ram_mb=8960 peak_vram_mb=2419 cpu_ops=44480 gpu_ops=9672
+--- Routing & Predictor Stats ---
+  total_selections=7680 adjacent_reuse=38.4896% avg_unique_per_layer=57.85
+  pred_issued=4249 pred_hits=2051 precision=48.2702% recall=26.7057%
+  bytes_useful_mb=4614.75 bytes_wasted_mb=4945.5 predictor_ms=2.762
+  verify_avg_unique=33.2 verify_steps=80
+--- Expert Cache (cost_aware) ---
+  lookups=7680 hits=0 misses=7680 hit_rate=0%
+  evictions=7453 spec_blocks=0 staging_copy_mb=0
+--- Prefill Breakdown (total over 17 prompt tokens) ---
+  prefill_ple_ms=10.3963
+  prefill_hc_ms=214.577
+  prefill_attn_ms=61.8398
+  prefill_deltanet_ms=224.333
+  prefill_moe_ms=689.681
+  prefill_lm_head_ms=5.8813
+  prefill_total_ms=1207.87
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=1 ple_misses=640 prefill_ple_ms=10.3963
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=27.4574 moe_routed_gemm_ms=583.728 moe_shared_ms=29.2303
+  moe_unique_experts=2656 moe_total_assignments=5120 moe_barriers=160
+  dn_proj_ms=172.406 dn_conv_norm_ms=8.337 dn_recurrence_ms=21.2209 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+

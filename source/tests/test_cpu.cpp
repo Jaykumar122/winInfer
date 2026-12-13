@@ -788,6 +788,130 @@ void test_gemm_quant_large_batches(std::mt19937& rng) {
     std::cout << "[PASS] gemm_quant_avx2 differential tests (Q4_K/Q8_0/F32, M=8,16,32)\n";
 }
 
+void test_gemm_quant_q4k_tiled_parity(std::mt19937& rng) {
+    ThreadPool pool(6, true);
+    std::uniform_real_distribution<f32> fdist(-1.0f, 1.0f);
+    std::uniform_real_distribution<f32> sdist(0.01f, 0.25f);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+
+    const u64 row_sizes[] = {1, 3, 7, 8, 9, 15, 67, 131};
+    const u64 batch_sizes[] = {1, 2, 3, 4, 5, 7, 8, 9, 17, 32};
+    const u64 cols = 512;
+    const u64 rb = ggml_row_bytes(kGGMLTypeQ4_K, cols);
+
+    const GemmBackend backends[] = {
+        GemmBackend::Avx2,
+        GemmBackend::Tiled4x4,
+        GemmBackend::Tiled4x8,
+        GemmBackend::Tiled4x16,
+    };
+    const PrefetchPolicy prefetches[] = {
+        PrefetchPolicy::None,
+        PrefetchPolicy::Conservative,
+        PrefetchPolicy::Moderate,
+        PrefetchPolicy::Aggressive,
+    };
+
+    for (u64 rows : row_sizes) {
+        std::vector<u8> W(static_cast<size_t>(rows * rb));
+        for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+        auto* blks = reinterpret_cast<BlockQ4_K*>(W.data());
+        for (u64 i = 0; i < W.size() / sizeof(BlockQ4_K); ++i) {
+            blks[i].d = fp32_to_fp16(sdist(rng));
+            blks[i].dmin = fp32_to_fp16(sdist(rng));
+        }
+
+        for (u64 bm : batch_sizes) {
+            std::vector<f32> X(static_cast<size_t>(bm * cols));
+            for (auto& v : X) v = fdist(rng);
+
+            std::vector<f32> Y_base(static_cast<size_t>(bm * rows), 0.0f);
+            GemmConfig cfg_base{};
+            cfg_base.backend = GemmBackend::Avx2;
+            cfg_base.prefetch = PrefetchPolicy::Moderate;
+            WININFER_CHECK(gemm_quant_avx2_ex(
+                pool, kGGMLTypeQ4_K, W.data(), X.data(), Y_base.data(), bm, rows, cols, cfg_base).is_ok());
+
+            for (GemmBackend bk : backends) {
+                for (PrefetchPolicy pf : prefetches) {
+                    if (bk == GemmBackend::Avx2 && pf != PrefetchPolicy::Moderate) continue;
+                    if (bk != GemmBackend::Tiled4x8 && pf != PrefetchPolicy::Moderate) continue;
+                    std::vector<f32> Y_test(static_cast<size_t>(bm * rows), 0.0f);
+                    GemmConfig cfg{};
+                    cfg.backend = bk;
+                    cfg.prefetch = pf;
+                    cfg.stats_enabled = true;
+                    GemmStats st{};
+                    WININFER_CHECK(gemm_quant_avx2_ex(
+                        pool, kGGMLTypeQ4_K, W.data(), X.data(), Y_test.data(), bm, rows, cols, cfg, &st).is_ok());
+
+                    const auto err = compute_error(Y_base, Y_test);
+                    // Tiled integer dot products match Avx2 to ~0 ULP.
+                    WININFER_CHECK(err.max_abs < 1e-4f);
+                    WININFER_CHECK(err.cos_sim > 0.999999);
+                }
+            }
+        }
+    }
+
+    // Verify Q4_K Reference scalar path vs Tiled4x8 on a representative shape.
+    {
+        const u64 rows = 20, bm = 6;
+        std::vector<u8> W(static_cast<size_t>(rows * rb));
+        for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+        auto* blks = reinterpret_cast<BlockQ4_K*>(W.data());
+        for (u64 i = 0; i < W.size() / sizeof(BlockQ4_K); ++i) {
+            blks[i].d = fp32_to_fp16(sdist(rng));
+            blks[i].dmin = fp32_to_fp16(sdist(rng));
+        }
+        std::vector<f32> X(static_cast<size_t>(bm * cols));
+        for (auto& v : X) v = fdist(rng);
+        std::vector<f32> Y_ref(static_cast<size_t>(bm * rows), 0.0f);
+        std::vector<f32> Y_tiled(static_cast<size_t>(bm * rows), 0.0f);
+        WININFER_CHECK(gemm_quant_avx2_ex(
+            pool, kGGMLTypeQ4_K, W.data(), X.data(), Y_ref.data(), bm, rows, cols,
+            GemmConfig{GemmBackend::Reference, PrefetchPolicy::None, false}).is_ok());
+        WININFER_CHECK(gemm_quant_avx2_ex(
+            pool, kGGMLTypeQ4_K, W.data(), X.data(), Y_tiled.data(), bm, rows, cols,
+            GemmConfig{GemmBackend::Tiled4x8, PrefetchPolicy::Moderate, false}).is_ok());
+        const auto err = compute_error(Y_ref, Y_tiled);
+        WININFER_CHECK(err.rel_err < 2e-2f);
+        WININFER_CHECK(err.cos_sim > 0.9999);
+    }
+
+    // Verify Q8_0 and BF16 4-row tiled GEMM vs Avx2 1-row GEMM across row/batch tails.
+    for (u32 t : {kGGMLTypeQ8_0, kGGMLTypeBF16}) {
+        const u64 trb = ggml_row_bytes(t, cols);
+        for (u64 rows : {u64{3}, u64{4}, u64{7}, u64{67}}) {
+            std::vector<u8> W(static_cast<size_t>(rows * trb));
+            for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+            if (t == kGGMLTypeQ8_0) {
+                auto* blks = reinterpret_cast<BlockQ8_0*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ8_0); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                }
+            }
+            for (u64 bm : {u64{2}, u64{3}, u64{5}, u64{17}}) {
+                std::vector<f32> X(static_cast<size_t>(bm * cols));
+                for (auto& v : X) v = fdist(rng);
+                std::vector<f32> Y_a(static_cast<size_t>(bm * rows), 0.0f);
+                std::vector<f32> Y_t(static_cast<size_t>(bm * rows), 0.0f);
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, t, W.data(), X.data(), Y_a.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Avx2, PrefetchPolicy::Moderate, false}).is_ok());
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, t, W.data(), X.data(), Y_t.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Tiled4x8, PrefetchPolicy::Moderate, false}).is_ok());
+                const auto err = compute_error(Y_a, Y_t);
+                WININFER_CHECK(err.max_abs < 1e-4f);
+                WININFER_CHECK(err.cos_sim > 0.999999);
+            }
+        }
+    }
+
+    std::cout << "[PASS] gemm_quant_avx2_ex Q4_K tiled (4x4/4x8/4x16) + prefetch + Q8_0/BF16 4-row parity\n";
+}
+
 }  // namespace
 
 int main() {
@@ -802,6 +926,7 @@ int main() {
     test_gemv_quant_accuracy_and_activations(rng);
     test_q4_0_and_gemm_quant(rng);
     test_gemm_quant_large_batches(rng);
+    test_gemm_quant_q4k_tiled_parity(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }
