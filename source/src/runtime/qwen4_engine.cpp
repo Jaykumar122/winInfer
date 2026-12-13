@@ -142,6 +142,7 @@ Qwen4Engine::~Qwen4Engine() {
     if (ple_async_io_) {
         ple_async_io_->shutdown();
     }
+    kv_hierarchy_.shutdown();
     if (cuda_) {
         cuda_->shutdown();
     }
@@ -241,10 +242,70 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     }
 
     // Allocate layer states
+    kv_hierarchy_.shutdown();
     deltanet_states_.resize(qwen_cfg_.num_hidden_layers);
     kv_states_.resize(qwen_cfg_.num_hidden_layers);
     layer_to_dn_idx_.assign(qwen_cfg_.num_hidden_layers, UINT32_MAX);
     num_dn_layers_ = 0;
+
+    u32 num_kv_layers = 0;
+    for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+        if (qwen_cfg_.is_full_attention_layer(l)) {
+            ++num_kv_layers;
+        }
+    }
+
+    const bool use_kv_hierarchy =
+        (cfg_.kv_config.mode != kv::KvCacheMode::RamOnly ||
+         cfg_.kv_config.compression != kv::KvCompression::NoneF32 ||
+         cfg_.kv_config.stats_enabled) &&
+        num_kv_layers > 0;
+
+    if (use_kv_hierarchy) {
+        auto fnv1a_bytes = [](u64 h, const void* data, size_t len) -> u64 {
+            const auto* p = static_cast<const u8*>(data);
+            for (size_t i = 0; i < len; ++i) {
+                h ^= static_cast<u64>(p[i]);
+                h *= 1099511628211ULL;
+            }
+            return h;
+        };
+        constexpr u64 kFnvOffset = 14695981039346656037ULL;
+        std::string arch = "qwen4";
+        if (!model_set_.shards().empty()) {
+            const auto& meta = model_set_.shards()[0].metadata();
+            if (auto it = meta.find("general.architecture"); it != meta.end()) {
+                if (const auto* s = it->second.as_string()) {
+                    arch = *s;
+                }
+            }
+        }
+        u64 model_rev_hash = kFnvOffset;
+        model_rev_hash = fnv1a_bytes(model_rev_hash, arch.data(), arch.size());
+        model_rev_hash = fnv1a_bytes(model_rev_hash, &qwen_cfg_.num_hidden_layers, sizeof(qwen_cfg_.num_hidden_layers));
+        model_rev_hash = fnv1a_bytes(model_rev_hash, &qwen_cfg_.hidden_size, sizeof(qwen_cfg_.hidden_size));
+        model_rev_hash = fnv1a_bytes(model_rev_hash, &qwen_cfg_.vocab_size, sizeof(qwen_cfg_.vocab_size));
+
+        u64 kv_layout_hash = kFnvOffset;
+        kv_layout_hash = fnv1a_bytes(kv_layout_hash, &num_kv_layers, sizeof(num_kv_layers));
+        kv_layout_hash = fnv1a_bytes(kv_layout_hash, &qwen_cfg_.num_key_value_heads, sizeof(qwen_cfg_.num_key_value_heads));
+        kv_layout_hash = fnv1a_bytes(kv_layout_hash, &qwen_cfg_.head_dim, sizeof(qwen_cfg_.head_dim));
+        kv_layout_hash = fnv1a_bytes(kv_layout_hash, &cfg_.kv_config.block_size_tokens, sizeof(cfg_.kv_config.block_size_tokens));
+        const u8 comp_u8 = static_cast<u8>(cfg_.kv_config.compression);
+        kv_layout_hash = fnv1a_bytes(kv_layout_hash, &comp_u8, sizeof(comp_u8));
+
+        Status kh_st = kv_hierarchy_.init(
+            cfg_.kv_config,
+            num_kv_layers,
+            qwen_cfg_.num_key_value_heads,
+            qwen_cfg_.head_dim,
+            model_rev_hash,
+            kv_layout_hash,
+            0);
+        if (!kh_st.is_ok()) return kh_st;
+    }
+
+    u32 kv_idx = 0;
     for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
         if (qwen_cfg_.is_full_attention_layer(l)) {
             Status st = kv_states_[l].init(
@@ -252,7 +313,9 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
                 qwen_cfg_.num_key_value_heads,
                 qwen_cfg_.head_dim,
                 qwen_cfg_.indexer_kv_heads,
-                qwen_cfg_.indexer_head_dim);
+                qwen_cfg_.indexer_head_dim,
+                use_kv_hierarchy ? &kv_hierarchy_ : nullptr,
+                kv_idx++);
             if (!st.is_ok()) return st;
         } else {
             layer_to_dn_idx_[l] = num_dn_layers_++;
@@ -595,6 +658,9 @@ void Qwen4Engine::reset_state() {
     for (auto& kv : kv_states_) {
         kv.reset();
     }
+    if (kv_hierarchy_.is_initialized()) {
+        (void)kv_hierarchy_.truncate(0);
+    }
     if (mtp_loaded_) {
         mtp_kv_state_.reset();
     }
@@ -860,10 +926,11 @@ void Qwen4Engine::restore_mtp_checkpoint(u32 slot, u32 rollback_seq_len, u64 rol
             deltanet_states_[l].conv_pos = ck.conv_pos;
             deltanet_states_[l].step_count = ck.step_count;
         } else {
-            if (kv_states_[l].seq_len > rollback_seq_len) {
-                kv_states_[l].seq_len = rollback_seq_len;
-            }
+            kv_states_[l].truncate(rollback_seq_len);
         }
+    }
+    if (kv_hierarchy_.is_initialized()) {
+        (void)kv_hierarchy_.truncate(rollback_seq_len);
     }
     std::memcpy(ple_conv_buf_.data(), mtp_ple_conv_ckpts_[slot].data(), ple_conv_buf_.size() * sizeof(f32));
     ple_conv_pos_ = mtp_ple_pos_ckpts_[slot];
@@ -2163,6 +2230,20 @@ Result<std::string> Qwen4Engine::generate(
         out_stats.peak_vram_mb = cuda_->vram_allocated_bytes() / (1024ULL * 1024ULL);
     }
     return output_text;
+}
+
+kv::KvCacheTelemetry Qwen4Engine::kv_telemetry() const {
+    if (kv_hierarchy_.is_initialized()) {
+        return kv_hierarchy_.telemetry();
+    }
+    return kv::KvCacheTelemetry{};
+}
+
+kv::KvCacheMode Qwen4Engine::kv_effective_mode() const {
+    if (kv_hierarchy_.is_initialized()) {
+        return kv_hierarchy_.effective_mode();
+    }
+    return cfg_.kv_config.mode;
 }
 
 }  // namespace wininfer::runtime

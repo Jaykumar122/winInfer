@@ -1,0 +1,20 @@
+﻿{
+    "benchmarks":  [
+                       "D:\\WinInfer\\benchmarks\\campaign_008_c07_repro.txt",
+                       "D:\\WinInfer\\benchmarks\\campaign_008_matrix.txt"
+                   ],
+    "new_sources":  [
+                        "D:\\WinInfer\\source\\include\\wininfer\\kv\\kv_types.hpp",
+                        "D:\\WinInfer\\source\\include\\wininfer\\kv\\kv_block_store.hpp",
+                        "D:\\WinInfer\\source\\include\\wininfer\\kv\\kv_quant.hpp",
+                        "D:\\WinInfer\\source\\include\\wininfer\\kv\\kv_hierarchy.hpp",
+                        "D:\\WinInfer\\source\\src\\kv\\kv_block_store.cpp",
+                        "D:\\WinInfer\\source\\src\\kv\\kv_quant.cpp",
+                        "D:\\WinInfer\\source\\src\\kv\\kv_hierarchy.cpp",
+                        "D:\\WinInfer\\source\\tests\\test_kv_block_store.cpp",
+                        "D:\\WinInfer\\source\\tests\\test_kv_quant.cpp",
+                        "D:\\WinInfer\\source\\tests\\test_kv_hierarchy.cpp"
+                    ],
+    "campaign":  "008",
+    "final_report":  "D:\\WinInfer\\WININFER_CAMPAIGN_008_FINAL_REPORT.md"
+}

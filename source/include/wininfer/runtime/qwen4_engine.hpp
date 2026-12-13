@@ -9,6 +9,7 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
+#include "wininfer/kv/kv_hierarchy.hpp"
 #include "wininfer/moe/expert_cache.hpp"
 #include "wininfer/moe/expert_predictor.hpp"
 #include "wininfer/moe/moe_router.hpp"
@@ -62,6 +63,7 @@ struct EngineConfig {
     bool dump_trace = false;
     bool raw_prompt = false;
     bool enable_profile = false;
+    kv::KvMemoryConfig kv_config{};
 };
 
 struct RuntimeProfile {
@@ -166,6 +168,8 @@ public:
     const qwen4::Qwen4Config& config() const noexcept { return qwen_cfg_; }
     const tokenizer::BpeTokenizer& tokenizer() const noexcept { return tokenizer_; }
     const std::vector<f32>& logits() const noexcept { return logits_; }
+    kv::KvCacheTelemetry kv_telemetry() const;
+    kv::KvCacheMode kv_effective_mode() const;
     void reset_state();
 
 private:
@@ -295,6 +299,7 @@ private:
 
     std::vector<recurrent::DeltaNetLayerState> deltanet_states_;
     std::vector<attention::KvCacheLayer> kv_states_;
+    kv::KvHierarchy kv_hierarchy_;
     std::vector<u32> token_history_;
     std::vector<f32> logits_;
 

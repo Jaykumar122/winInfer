@@ -8,6 +8,10 @@
 #include <utility>
 #include <vector>
 
+namespace wininfer::kv {
+class KvHierarchy;
+}
+
 namespace wininfer::attention {
 
 struct KvCacheLayer {
@@ -17,6 +21,10 @@ struct KvCacheLayer {
     u32 indexer_kv_heads = 0;
     u32 indexer_head_dim = 0;
     u32 seq_len = 0;
+
+    // Optional hierarchical KV cache (when non-null, k_cache/v_cache are not allocated)
+    kv::KvHierarchy* hierarchy = nullptr;
+    u32 kv_layer_index = 0;
 
     // [max_seq, num_kv_heads, head_dim]
     std::vector<f32> k_cache;
@@ -37,15 +45,25 @@ struct KvCacheLayer {
     std::vector<f32> gate_proj_scratch;
     std::vector<f32> idx_q_scratch;
     std::vector<f32> idx_k_scratch;
+    std::vector<u32> block_prefetch_scratch;
+    std::vector<f32> k_gather_scratch;
+    std::vector<f32> v_gather_scratch;
 
     Status init(
         u32 in_max_seq,
         u32 in_num_kv_heads = 2,
         u32 in_head_dim = 256,
         u32 in_indexer_kv_heads = 0,
-        u32 in_indexer_head_dim = 0);
+        u32 in_indexer_head_dim = 0,
+        kv::KvHierarchy* in_hierarchy = nullptr,
+        u32 in_kv_layer_index = 0);
 
     void reset() noexcept { seq_len = 0; }
+    void truncate(u32 new_seq_len) noexcept {
+        if (seq_len > new_seq_len) {
+            seq_len = new_seq_len;
+        }
+    }
 
     bool has_indexer() const noexcept {
         return indexer_kv_heads > 0 && indexer_head_dim > 0 && !indexer_k_cache.empty();

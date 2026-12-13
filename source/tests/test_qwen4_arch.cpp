@@ -5,6 +5,7 @@
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
+#include "wininfer/kv/kv_hierarchy.hpp"
 #include "wininfer/cpu/ops_ref.hpp"
 #include "wininfer/cpu/quant_types.hpp"
 #include "wininfer/moe/moe_router.hpp"
@@ -764,6 +765,159 @@ void test_moe_batch_parity() {
     WININFER_CHECK(max_abs < 1e-4f);
 }
 
+void test_sparse_attn_kv_hierarchy_parity() {
+    using namespace wininfer;
+    using namespace wininfer::attention;
+    using namespace wininfer::kv;
+
+    constexpr u32 kNumTokens = 192;  // 3 blocks of 64
+    QwenSparseAttnParams params;
+    params.num_heads = 4;
+    params.num_kv_heads = 2;
+    params.head_dim = 128;
+    params.rot_dim = 32;
+    params.rope_theta = 10000.0f;
+    params.rope_interleaved = true;
+    params.apply_qk_norm = true;
+    params.indexer_n_heads = 2;
+    params.indexer_kv_heads = 1;
+    params.indexer_head_dim = 32;
+    params.indexer_budget = 96;
+
+    const u32 q_dim = params.num_heads * params.head_dim;
+    const u32 kv_dim = params.num_kv_heads * params.head_dim;
+    const u32 iq_dim = params.indexer_n_heads * params.indexer_head_dim;
+    const u32 ik_dim = params.indexer_kv_heads * params.indexer_head_dim;
+
+    // Generate deterministic inputs per token
+    std::vector<f32> q_inputs(static_cast<size_t>(kNumTokens) * q_dim);
+    std::vector<f32> k_inputs(static_cast<size_t>(kNumTokens) * kv_dim);
+    std::vector<f32> v_inputs(static_cast<size_t>(kNumTokens) * kv_dim);
+    std::vector<f32> iq_inputs(static_cast<size_t>(kNumTokens) * iq_dim);
+    std::vector<f32> ik_inputs(static_cast<size_t>(kNumTokens) * ik_dim);
+
+    for (u32 t = 0; t < kNumTokens; ++t) {
+        for (u32 i = 0; i < q_dim; ++i) {
+            q_inputs[static_cast<size_t>(t) * q_dim + i] =
+                0.25f * std::sin(static_cast<f32>(t * 17u + i * 3u) * 0.13f);
+        }
+        for (u32 i = 0; i < kv_dim; ++i) {
+            k_inputs[static_cast<size_t>(t) * kv_dim + i] =
+                0.25f * std::cos(static_cast<f32>(t * 13u + i * 5u) * 0.11f);
+            v_inputs[static_cast<size_t>(t) * kv_dim + i] =
+                0.30f * std::sin(static_cast<f32>(t * 7u + i * 11u) * 0.09f);
+        }
+        for (u32 i = 0; i < iq_dim; ++i) {
+            iq_inputs[static_cast<size_t>(t) * iq_dim + i] =
+                0.20f * std::sin(static_cast<f32>(t * 5u + i * 7u) * 0.17f);
+        }
+        for (u32 i = 0; i < ik_dim; ++i) {
+            ik_inputs[static_cast<size_t>(t) * ik_dim + i] =
+                0.20f * std::cos(static_cast<f32>(t * 11u + i * 3u) * 0.19f);
+        }
+    }
+
+    // 1. Reference run (hierarchy == nullptr)
+    KvCacheLayer ref_cache;
+    WININFER_CHECK(ref_cache.init(
+        kNumTokens, params.num_kv_heads, params.head_dim,
+        params.indexer_kv_heads, params.indexer_head_dim).is_ok());
+
+    std::vector<f32> ref_outputs(static_cast<size_t>(kNumTokens) * q_dim, 0.0f);
+    std::vector<f32> q_buf(q_dim);
+    std::vector<f32> k_buf(kv_dim);
+    for (u32 t = 0; t < kNumTokens; ++t) {
+        std::copy_n(q_inputs.data() + static_cast<size_t>(t) * q_dim, q_dim, q_buf.data());
+        std::copy_n(k_inputs.data() + static_cast<size_t>(t) * kv_dim, kv_dim, k_buf.data());
+        WININFER_CHECK(qwen_sparse_attention_step(
+            ref_cache,
+            params,
+            t,
+            q_buf.data(),
+            k_buf.data(),
+            v_inputs.data() + static_cast<size_t>(t) * kv_dim,
+            nullptr,
+            iq_inputs.data() + static_cast<size_t>(t) * iq_dim,
+            ik_inputs.data() + static_cast<size_t>(t) * ik_dim,
+            ref_outputs.data() + static_cast<size_t>(t) * q_dim).is_ok());
+    }
+
+    const std::filesystem::path base_dir("D:\\WinInfer\\temp\\test_qwen4_attn_kv");
+    std::error_code ec;
+    std::filesystem::remove_all(base_dir, ec);
+
+    auto run_and_compare = [&](const char* label, KvCacheMode mode, KvCompression comp, f32 tol, const char* sub) {
+        const std::filesystem::path dir = base_dir / sub;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+
+        KvMemoryConfig cfg;
+        cfg.mode = mode;
+        cfg.compression = comp;
+        cfg.ram_budget_bytes = 128ULL * 1024ULL;  // 128 KB -> 3 blocks (192 KB) spill to SSD
+        cfg.ssd_budget_bytes = 64ULL * 1024ULL * 1024ULL;
+        cfg.block_size_tokens = 64;
+        cfg.prefetch_enabled = true;
+        cfg.prefetch_budget_blocks = 4;
+        cfg.stats_enabled = true;
+        cfg.cache_dir = dir.string();
+
+        KvHierarchy hier;
+        WININFER_CHECK(hier.init(cfg, 1, params.num_kv_heads, params.head_dim, 0x1234ULL, 0x5678ULL, 1).is_ok());
+
+        KvCacheLayer cache;
+        WININFER_CHECK(cache.init(
+            kNumTokens, params.num_kv_heads, params.head_dim,
+            params.indexer_kv_heads, params.indexer_head_dim, &hier, 0).is_ok());
+        WININFER_CHECK(cache.k_cache.empty());
+        WININFER_CHECK(cache.v_cache.empty());
+
+        std::vector<f32> out_buf(q_dim, 0.0f);
+        f32 max_abs = 0.0f;
+        for (u32 t = 0; t < kNumTokens; ++t) {
+            std::copy_n(q_inputs.data() + static_cast<size_t>(t) * q_dim, q_dim, q_buf.data());
+            std::copy_n(k_inputs.data() + static_cast<size_t>(t) * kv_dim, kv_dim, k_buf.data());
+            WININFER_CHECK(qwen_sparse_attention_step(
+                cache,
+                params,
+                t,
+                q_buf.data(),
+                k_buf.data(),
+                v_inputs.data() + static_cast<size_t>(t) * kv_dim,
+                nullptr,
+                iq_inputs.data() + static_cast<size_t>(t) * iq_dim,
+                ik_inputs.data() + static_cast<size_t>(t) * ik_dim,
+                out_buf.data()).is_ok());
+
+            const f32* ref_t = ref_outputs.data() + static_cast<size_t>(t) * q_dim;
+            for (u32 i = 0; i < q_dim; ++i) {
+                WININFER_CHECK(std::isfinite(out_buf[i]));
+                const f32 d = std::fabs(out_buf[i] - ref_t[i]);
+                if (d > max_abs) {
+                    max_abs = d;
+                }
+            }
+        }
+
+        const KvCacheTelemetry tel = hier.telemetry();
+        std::cout << "[INFO] sparse_attn_kv_hierarchy_parity (" << label << ")"
+                  << " max_abs=" << max_abs
+                  << " ssd_writes=" << tel.ssd_writes
+                  << " ssd_reads=" << tel.ssd_reads << "\n";
+        WININFER_CHECK(tel.ssd_writes > 0);
+        WININFER_CHECK(tel.ssd_reads > 0);
+        WININFER_CHECK(max_abs < tol);
+
+        WININFER_CHECK(hier.shutdown().is_ok());
+    };
+
+    run_and_compare("Hybrid+NoneF32", KvCacheMode::Hybrid, KvCompression::NoneF32, 1e-5f, "hybrid_f32");
+    run_and_compare("Hybrid+Fp16", KvCacheMode::Hybrid, KvCompression::Fp16, 5e-3f, "hybrid_fp16");
+    run_and_compare("SsdBacked+Int8", KvCacheMode::SsdBacked, KvCompression::Int8, 5e-2f, "ssd_int8");
+
+    std::filesystem::remove_all(base_dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -777,6 +931,7 @@ int main() {
     test_deltanet_mt_parity();
     test_moe_q4k_fused_parity();
     test_moe_batch_parity();
+    test_sparse_attn_kv_hierarchy_parity();
 
     std::cout << "[PASS] wininfer_test_qwen4_arch\n";
     return 0;

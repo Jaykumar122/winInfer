@@ -1,0 +1,43 @@
+﻿{
+    "deltanet_layer_count":  30,
+    "indexer_head_dim":  128,
+    "theoretical_kv_bytes":  {
+                                 "262144":  12079595520,
+                                 "4096":  188743680,
+                                 "131072":  6039797760,
+                                 "2048":  94371840,
+                                 "8192":  377487360,
+                                 "32768":  1509949440,
+                                 "16384":  754974720,
+                                 "512":  23592960,
+                                 "65536":  3019898880
+                             },
+    "indexer_kv_heads":  1,
+    "total_layers":  40,
+    "campaign":  "008",
+    "indexer_n_heads":  4,
+    "kv_layer_count":  10,
+    "kv_dtype_ref":  "f32",
+    "rot_dim":  64,
+    "indexer_budget":  2048,
+    "rope_interleaved":  true,
+    "rope_theta":  10000000,
+    "bytes_per_token_all_10_layers_f32":  46080,
+    "mtp_kv_layer":  40,
+    "num_kv_heads":  2,
+    "head_dim":  256,
+    "num_attention_heads":  16,
+    "kv_layer_indices":  [
+                             3,
+                             7,
+                             11,
+                             15,
+                             19,
+                             23,
+                             27,
+                             31,
+                             35,
+                             39
+                         ],
+    "bytes_per_token_per_layer_f32":  4608
+}

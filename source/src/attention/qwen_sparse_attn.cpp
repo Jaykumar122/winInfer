@@ -4,12 +4,14 @@
 
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/ops_ref.hpp"
+#include "wininfer/kv/kv_hierarchy.hpp"
 
 #include <immintrin.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -74,7 +76,9 @@ Status KvCacheLayer::init(
     u32 in_num_kv_heads,
     u32 in_head_dim,
     u32 in_indexer_kv_heads,
-    u32 in_indexer_head_dim) {
+    u32 in_indexer_head_dim,
+    kv::KvHierarchy* in_hierarchy,
+    u32 in_kv_layer_index) {
     if (in_max_seq == 0 || in_num_kv_heads == 0 || in_head_dim == 0) {
         return Status::error(StatusCode::InvalidArgument, "KvCacheLayer::init: dimensions must be non-zero");
     }
@@ -85,10 +89,17 @@ Status KvCacheLayer::init(
     indexer_kv_heads = in_indexer_kv_heads;
     indexer_head_dim = in_indexer_head_dim;
     seq_len = 0;
+    hierarchy = in_hierarchy;
+    kv_layer_index = in_kv_layer_index;
 
-    const u64 kv_elems = static_cast<u64>(max_seq) * num_kv_heads * head_dim;
-    k_cache.assign(kv_elems, 0.0f);
-    v_cache.assign(kv_elems, 0.0f);
+    if (hierarchy == nullptr) {
+        const u64 kv_elems = static_cast<u64>(max_seq) * num_kv_heads * head_dim;
+        k_cache.assign(kv_elems, 0.0f);
+        v_cache.assign(kv_elems, 0.0f);
+    } else {
+        k_cache.clear();
+        v_cache.clear();
+    }
 
     if (indexer_kv_heads > 0 && indexer_head_dim > 0) {
         const u64 idx_elems = static_cast<u64>(max_seq) * indexer_kv_heads * indexer_head_dim;
@@ -113,9 +124,16 @@ Status KvCacheLayer::append(const f32* k, const f32* v, const f32* idx_k) {
         return Status::error(StatusCode::BoundsError, "KvCacheLayer::append: KV cache capacity exceeded");
     }
 
-    const u64 kv_stride = static_cast<u64>(num_kv_heads) * head_dim;
-    std::memcpy(k_at(seq_len), k, kv_stride * sizeof(f32));
-    std::memcpy(v_at(seq_len), v, kv_stride * sizeof(f32));
+    if (hierarchy != nullptr) {
+        Status st = hierarchy->append_token(kv_layer_index, seq_len, k, v);
+        if (!st.is_ok()) {
+            return st;
+        }
+    } else {
+        const u64 kv_stride = static_cast<u64>(num_kv_heads) * head_dim;
+        std::memcpy(k_at(seq_len), k, kv_stride * sizeof(f32));
+        std::memcpy(v_at(seq_len), v, kv_stride * sizeof(f32));
+    }
 
     if (has_indexer() && idx_k != nullptr) {
         const u64 idx_stride = static_cast<u64>(indexer_kv_heads) * indexer_head_dim;
@@ -252,25 +270,104 @@ Status qwen_sparse_attention_step(
     f32* probs = cache.probs_scratch.data();
 
     // 5. GQA attention + softmax + AVX2 weighted V sum
-    for (u32 h = 0; h < params.num_heads; ++h) {
-        const u32 kv_h = h / group_size;
-        const f32* q_h = q + static_cast<u64>(h) * params.head_dim;
+    if (cache.hierarchy == nullptr) {
+        for (u32 h = 0; h < params.num_heads; ++h) {
+            const u32 kv_h = h / group_size;
+            const f32* q_h = q + static_cast<u64>(h) * params.head_dim;
 
-        for (u32 i = 0; i < n_selected; ++i) {
-            const u32 t = selected_positions[i];
-            const f32* k_t = cache.k_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-            logits[i] = dot_f32_avx2(q_h, k_t, params.head_dim) * attn_scale;
+            for (u32 i = 0; i < n_selected; ++i) {
+                const u32 t = selected_positions[i];
+                const f32* k_t = cache.k_at(t) + static_cast<u64>(kv_h) * params.head_dim;
+                logits[i] = dot_f32_avx2(q_h, k_t, params.head_dim) * attn_scale;
+            }
+
+            cpu::softmax_f32(logits, probs, n_selected);
+
+            f32* out_h = out + static_cast<u64>(h) * params.head_dim;
+            std::memset(out_h, 0, static_cast<u64>(params.head_dim) * sizeof(f32));
+
+            for (u32 i = 0; i < n_selected; ++i) {
+                const u32 t = selected_positions[i];
+                const f32* v_t = cache.v_at(t) + static_cast<u64>(kv_h) * params.head_dim;
+                fmadd_vec_f32_avx2(out_h, v_t, probs[i], params.head_dim);
+            }
+        }
+    } else if (n_selected > 0) {
+        const u32 block_size = cache.hierarchy->block_size_tokens();
+        if (block_size == 0) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "qwen_sparse_attention_step: invalid KvHierarchy block_size_tokens");
         }
 
-        cpu::softmax_f32(logits, probs, n_selected);
-
-        f32* out_h = out + static_cast<u64>(h) * params.head_dim;
-        std::memset(out_h, 0, static_cast<u64>(params.head_dim) * sizeof(f32));
-
+        auto& unique_blocks = cache.block_prefetch_scratch;
+        unique_blocks.clear();
+        u32 prev_bidx = (std::numeric_limits<u32>::max)();
         for (u32 i = 0; i < n_selected; ++i) {
-            const u32 t = selected_positions[i];
-            const f32* v_t = cache.v_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-            fmadd_vec_f32_avx2(out_h, v_t, probs[i], params.head_dim);
+            const u32 bidx = selected_positions[i] / block_size;
+            if (bidx != prev_bidx) {
+                unique_blocks.push_back(bidx);
+                prev_bidx = bidx;
+            }
+        }
+
+        st = cache.hierarchy->prefetch_blocks(cache.kv_layer_index, unique_blocks);
+        if (!st.is_ok()) {
+            return st;
+        }
+
+        const u64 kv_stride = static_cast<u64>(params.num_kv_heads) * params.head_dim;
+        cache.k_gather_scratch.resize(static_cast<size_t>(n_selected) * kv_stride);
+        cache.v_gather_scratch.resize(static_cast<size_t>(n_selected) * kv_stride);
+        f32* k_gathered = cache.k_gather_scratch.data();
+        f32* v_gathered = cache.v_gather_scratch.data();
+
+        u32 i = 0;
+        while (i < n_selected) {
+            const u32 bidx = selected_positions[i] / block_size;
+            const f32* bk_ptr = nullptr;
+            const f32* bv_ptr = nullptr;
+            u32 b_tc = 0;
+            st = cache.hierarchy->get_block_view(cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc);
+            if (!st.is_ok()) {
+                return st;
+            }
+            while (i < n_selected && (selected_positions[i] / block_size) == bidx) {
+                const u32 offset = selected_positions[i] % block_size;
+                if (offset >= b_tc || bk_ptr == nullptr || bv_ptr == nullptr) {
+                    return Status::error(StatusCode::BoundsError,
+                                         "qwen_sparse_attention_step: token offset out of block bounds");
+                }
+                std::memcpy(
+                    k_gathered + static_cast<u64>(i) * kv_stride,
+                    bk_ptr + static_cast<u64>(offset) * kv_stride,
+                    kv_stride * sizeof(f32));
+                std::memcpy(
+                    v_gathered + static_cast<u64>(i) * kv_stride,
+                    bv_ptr + static_cast<u64>(offset) * kv_stride,
+                    kv_stride * sizeof(f32));
+                ++i;
+            }
+        }
+
+        for (u32 h = 0; h < params.num_heads; ++h) {
+            const u32 kv_h = h / group_size;
+            const f32* q_h = q + static_cast<u64>(h) * params.head_dim;
+            const u64 head_off = static_cast<u64>(kv_h) * params.head_dim;
+
+            for (u32 j = 0; j < n_selected; ++j) {
+                const f32* k_t = k_gathered + static_cast<u64>(j) * kv_stride + head_off;
+                logits[j] = dot_f32_avx2(q_h, k_t, params.head_dim) * attn_scale;
+            }
+
+            cpu::softmax_f32(logits, probs, n_selected);
+
+            f32* out_h = out + static_cast<u64>(h) * params.head_dim;
+            std::memset(out_h, 0, static_cast<u64>(params.head_dim) * sizeof(f32));
+
+            for (u32 j = 0; j < n_selected; ++j) {
+                const f32* v_t = v_gathered + static_cast<u64>(j) * kv_stride + head_off;
+                fmadd_vec_f32_avx2(out_h, v_t, probs[j], params.head_dim);
+            }
         }
     }
 

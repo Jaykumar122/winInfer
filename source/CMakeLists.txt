@@ -71,6 +71,19 @@ add_library(wininfer_hypercache STATIC
 )
 target_link_libraries(wininfer_hypercache PUBLIC wininfer_core)
 
+# KV Cache Hierarchy, BlockStore & Compression (Campaign 008)
+add_library(wininfer_kv STATIC
+    src/kv/kv_block_store.cpp
+    src/kv/kv_quant.cpp
+    src/kv/kv_hierarchy.cpp
+)
+target_link_libraries(wininfer_kv PUBLIC wininfer_hypercache)
+if(WININFER_ENABLE_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    target_compile_definitions(wininfer_kv PUBLIC WININFER_ENABLE_CUDA WININFER_HAS_CUDA)
+    target_link_libraries(wininfer_kv PUBLIC CUDA::cudart)
+endif()
+
 # CUDA & Hybrid Scheduler (Agent F)
 set(WININFER_CUDA_SOURCES
     src/cuda/cuda_backend.cpp
@@ -107,7 +120,7 @@ if(MSVC)
         PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
     )
 endif()
-target_link_libraries(wininfer_qwen4 PUBLIC wininfer_core wininfer_gguf_quant wininfer_cpu wininfer_cuda_sched)
+target_link_libraries(wininfer_qwen4 PUBLIC wininfer_core wininfer_gguf_quant wininfer_cpu wininfer_cuda_sched wininfer_kv)
 
 # MTP Speculative Verification (Agent A)
 add_library(wininfer_mtp STATIC
@@ -189,6 +202,18 @@ if(WININFER_BUILD_TESTS)
     add_executable(wininfer_test_expert_cache tests/test_expert_cache.cpp)
     target_link_libraries(wininfer_test_expert_cache PRIVATE wininfer_qwen4)
     add_test(NAME wininfer_test_expert_cache COMMAND wininfer_test_expert_cache)
+
+    add_executable(wininfer_test_kv_block_store tests/test_kv_block_store.cpp)
+    target_link_libraries(wininfer_test_kv_block_store PRIVATE wininfer_kv)
+    add_test(NAME wininfer_test_kv_block_store COMMAND wininfer_test_kv_block_store)
+
+    add_executable(wininfer_test_kv_quant tests/test_kv_quant.cpp)
+    target_link_libraries(wininfer_test_kv_quant PRIVATE wininfer_kv)
+    add_test(NAME wininfer_test_kv_quant COMMAND wininfer_test_kv_quant)
+
+    add_executable(wininfer_test_kv_hierarchy tests/test_kv_hierarchy.cpp)
+    target_link_libraries(wininfer_test_kv_hierarchy PRIVATE wininfer_kv)
+    add_test(NAME wininfer_test_kv_hierarchy COMMAND wininfer_test_kv_hierarchy)
 endif()
 
 if(WININFER_BUILD_BENCHMARKS)

@@ -9,6 +9,7 @@
 #include "wininfer/runtime/qwen4_engine.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -18,6 +19,68 @@
 #include <vector>
 
 namespace {
+
+void print_usage() {
+    std::cout << "WinInfer v0.1.0 - Independent Windows-Native Qwen4 Inference Runtime\n"
+              << "Usage:\n"
+              << "  wininfer_cli sysinfo\n"
+              << "  wininfer_cli inspect-gguf [--tensors] <path> [shard2 ...]\n"
+              << "  wininfer_cli run --model <shard1> [--model <shard2> ...] --prompt <text> [options]\n\n"
+              << "Run options:\n"
+              << "  --max-tokens <N>                 Maximum tokens to generate (default: 32)\n"
+              << "  --max-seq <tokens>               Maximum context sequence length (default: 4096)\n"
+              << "  --threads <T>                    CPU worker threads (default: 6)\n"
+              << "  --repeat <N>                     Repeat generation N times\n"
+              << "  --sample                         Enable sampling (default: greedy)\n"
+              << "  --kv-cache-mode <mode>           KV mode: ram-only | ssd-backed | hybrid | auto\n"
+              << "  --kv-cache-budget <MB>           Default KV RAM budget in MB (if --kv-ram-budget unset)\n"
+              << "  --kv-ram-budget <MB>             KV RAM tier budget in MB\n"
+              << "  --kv-vram-budget <MB>            KV VRAM staging budget in MB\n"
+              << "  --kv-ssd-budget <MB>             KV SSD tier budget in MB\n"
+              << "  --kv-block-size <tokens>         KV block size in tokens (16..1024, default: 64)\n"
+              << "  --kv-prefetch / --no-kv-prefetch Enable/disable KV block prefetching\n"
+              << "  --kv-prefetch-budget <blocks>    Max KV blocks per prefetch batch (default: 8)\n"
+              << "  --kv-compression <type>          KV compression: none | fp16 | int8\n"
+              << "  --kv-stats                       Print KV Cache Hierarchy telemetry\n"
+              << "  --kv-cache-directory <path>      KV SSD cache directory (must be under D:\\WinInfer\\)\n";
+}
+
+bool validate_kv_cache_dir(const std::string& raw_path, std::string& out_normalized) {
+    if (raw_path.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::path abs_p = std::filesystem::absolute(std::filesystem::path(raw_path), ec).lexically_normal();
+    if (ec) {
+        return false;
+    }
+    std::filesystem::path canon = std::filesystem::weakly_canonical(abs_p, ec);
+    if (!ec) {
+        abs_p = canon.lexically_normal();
+    }
+    std::string lower = abs_p.generic_string();
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    constexpr std::string_view kAllowedPrefix = "d:/wininfer/";
+    constexpr std::string_view kAllowedRoot = "d:/wininfer";
+    if (lower != kAllowedRoot &&
+        (lower.size() < kAllowedPrefix.size() || lower.compare(0, kAllowedPrefix.size(), kAllowedPrefix) != 0)) {
+        return false;
+    }
+    out_normalized = abs_p.string();
+    return true;
+}
+
+const char* kv_mode_name(wininfer::kv::KvCacheMode mode) {
+    switch (mode) {
+        case wininfer::kv::KvCacheMode::RamOnly: return "ram-only";
+        case wininfer::kv::KvCacheMode::SsdBacked: return "ssd-backed";
+        case wininfer::kv::KvCacheMode::Hybrid: return "hybrid";
+        case wininfer::kv::KvCacheMode::Auto: return "auto";
+    }
+    return "unknown";
+}
 
 int cmd_inspect_gguf(int argc, char** argv) {
     if (argc < 3) {
@@ -115,10 +178,37 @@ int cmd_run(int argc, char** argv) {
     wininfer::u32 threads = 6;
     wininfer::u32 repeats = 1;
     bool greedy = true;
+    wininfer::runtime::EngineConfig cfg;
+    bool kv_ram_budget_explicit = false;
+    bool has_kv_cache_budget = false;
+    wininfer::u64 kv_cache_budget_mb = 0;
+    bool arg_error = false;
+
+    auto match_val = [&](int& idx, std::string_view flag, std::string_view& out_val) -> bool {
+        const std::string_view cur(argv[idx]);
+        if (cur == flag) {
+            if (idx + 1 >= argc) {
+                std::cerr << "Error: missing value for " << flag << "\n";
+                arg_error = true;
+                return false;
+            }
+            out_val = argv[++idx];
+            return true;
+        }
+        if (cur.size() > flag.size() && cur.substr(0, flag.size()) == flag && cur[flag.size()] == '=') {
+            out_val = cur.substr(flag.size() + 1);
+            return true;
+        }
+        return false;
+    };
 
     for (int i = 2; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if (arg == "--model" && i + 1 < argc) {
+        std::string_view val;
+        if (arg == "--help" || arg == "-h") {
+            print_usage();
+            return 0;
+        } else if (arg == "--model" && i + 1 < argc) {
             shards.emplace_back(argv[++i]);
         } else if (arg == "--prompt" && i + 1 < argc) {
             prompt = argv[++i];
@@ -130,18 +220,71 @@ int cmd_run(int argc, char** argv) {
             repeats = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         } else if (arg == "--sample") {
             greedy = false;
-        } else if (arg == "--dump-trace") {
-            // handled below
-        } else if (arg == "--raw") {
-            // handled below
+        } else if (match_val(i, "--kv-cache-mode", val)) {
+            if (val == "ram-only") cfg.kv_config.mode = wininfer::kv::KvCacheMode::RamOnly;
+            else if (val == "ssd-backed") cfg.kv_config.mode = wininfer::kv::KvCacheMode::SsdBacked;
+            else if (val == "hybrid") cfg.kv_config.mode = wininfer::kv::KvCacheMode::Hybrid;
+            else if (val == "auto") cfg.kv_config.mode = wininfer::kv::KvCacheMode::Auto;
+            else {
+                std::cerr << "Error: invalid --kv-cache-mode '" << val
+                          << "' (expected ram-only|ssd-backed|hybrid|auto)\n";
+                return 1;
+            }
+        } else if (match_val(i, "--kv-cache-budget", val)) {
+            kv_cache_budget_mb = static_cast<wininfer::u64>(std::stoull(std::string(val)));
+            has_kv_cache_budget = true;
+        } else if (match_val(i, "--kv-ram-budget", val)) {
+            cfg.kv_config.ram_budget_bytes = static_cast<wininfer::u64>(std::stoull(std::string(val))) * 1024ULL * 1024ULL;
+            kv_ram_budget_explicit = true;
+        } else if (match_val(i, "--kv-vram-budget", val)) {
+            cfg.kv_config.vram_budget_bytes = static_cast<wininfer::u64>(std::stoull(std::string(val))) * 1024ULL * 1024ULL;
+        } else if (match_val(i, "--kv-ssd-budget", val)) {
+            cfg.kv_config.ssd_budget_bytes = static_cast<wininfer::u64>(std::stoull(std::string(val))) * 1024ULL * 1024ULL;
+        } else if (match_val(i, "--kv-block-size", val)) {
+            const wininfer::u64 bs = static_cast<wininfer::u64>(std::stoull(std::string(val)));
+            if (bs < 16ULL || bs > 1024ULL) {
+                std::cerr << "Error: --kv-block-size must be between 16 and 1024 (got " << bs << ")\n";
+                return 1;
+            }
+            cfg.kv_config.block_size_tokens = static_cast<wininfer::u32>(bs);
+        } else if (arg == "--kv-prefetch") {
+            cfg.kv_config.prefetch_enabled = true;
+        } else if (arg == "--no-kv-prefetch") {
+            cfg.kv_config.prefetch_enabled = false;
+        } else if (match_val(i, "--kv-prefetch-budget", val)) {
+            cfg.kv_config.prefetch_budget_blocks = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--kv-compression", val)) {
+            if (val == "none") cfg.kv_config.compression = wininfer::kv::KvCompression::NoneF32;
+            else if (val == "fp16") cfg.kv_config.compression = wininfer::kv::KvCompression::Fp16;
+            else if (val == "int8") cfg.kv_config.compression = wininfer::kv::KvCompression::Int8;
+            else {
+                std::cerr << "Error: invalid --kv-compression '" << val << "' (expected none|fp16|int8)\n";
+                return 1;
+            }
+        } else if (arg == "--kv-stats") {
+            cfg.kv_config.stats_enabled = true;
+        } else if (match_val(i, "--kv-cache-directory", val)) {
+            std::string normalized;
+            if (!validate_kv_cache_dir(std::string(val), normalized)) {
+                std::cerr << "Error: --kv-cache-directory must be under D:\\WinInfer\\ (rejected: " << val << ")\n";
+                return 1;
+            }
+            cfg.kv_config.cache_dir = normalized;
+        } else if (match_val(i, "--max-seq", val)) {
+            cfg.max_seq_len = static_cast<wininfer::u32>(std::stoul(std::string(val)));
         }
+        if (arg_error) {
+            return 1;
+        }
+    }
+    if (has_kv_cache_budget && !kv_ram_budget_explicit) {
+        cfg.kv_config.ram_budget_bytes = kv_cache_budget_mb * 1024ULL * 1024ULL;
     }
     if (shards.empty()) {
         std::cerr << "Usage: wininfer_cli run --model <shard1> [--model <shard2> ...] --prompt <text> [--max-tokens N] [--threads T]\n";
         return 1;
     }
 
-    wininfer::runtime::EngineConfig cfg;
     cfg.num_threads = threads;
     for (int i = 2; i < argc; ++i) {
         const std::string_view a(argv[i]);
@@ -346,6 +489,34 @@ int cmd_run(int argc, char** argv) {
                       << " ple_ssd_mb=" << (static_cast<double>(ms.ple_ssd_bytes_decode) / (1024.0 * 1024.0))
                       << " ws_mb=" << ms.decode_working_set_mb << "\n";
         }
+        if (cfg.kv_config.stats_enabled) {
+            const auto kt = engine.kv_telemetry();
+            std::cout << "--- KV Cache Hierarchy Stats ---\n"
+                      << "  mode=" << kv_mode_name(engine.kv_effective_mode())
+                      << " allocated_mb=" << (static_cast<double>(kt.allocated_bytes) / (1024.0 * 1024.0))
+                      << " ram_mb=" << (static_cast<double>(kt.resident_ram_bytes) / (1024.0 * 1024.0))
+                      << " vram_mb=" << (static_cast<double>(kt.resident_vram_bytes) / (1024.0 * 1024.0))
+                      << " ssd_mb=" << (static_cast<double>(kt.resident_ssd_bytes) / (1024.0 * 1024.0)) << "\n"
+                      << "  active_blocks=" << kt.active_blocks
+                      << " dirty_blocks=" << kt.dirty_blocks
+                      << " hits=" << kt.hits
+                      << " misses=" << kt.misses
+                      << " evictions=" << kt.evictions << "\n"
+                      << "  ssd_reads=" << kt.ssd_reads
+                      << " ssd_writes=" << kt.ssd_writes
+                      << " ssd_read_mb=" << (static_cast<double>(kt.ssd_read_bytes) / (1024.0 * 1024.0))
+                      << " ssd_write_mb=" << (static_cast<double>(kt.ssd_write_bytes) / (1024.0 * 1024.0))
+                      << " ssd_queue_depth=" << kt.ssd_queue_depth << "\n"
+                      << "  prefetch_issued=" << kt.prefetch_issued
+                      << " prefetch_hits=" << kt.prefetch_hits
+                      << " prefetch_wasted=" << kt.prefetch_wasted << "\n"
+                      << "  encode_ms=" << (static_cast<double>(kt.encode_us) / 1000.0)
+                      << " decode_ms=" << (static_cast<double>(kt.decode_us) / 1000.0)
+                      << " ssd_read_ms=" << (static_cast<double>(kt.ssd_read_us) / 1000.0)
+                      << " ssd_write_ms=" << (static_cast<double>(kt.ssd_write_us) / 1000.0) << "\n"
+                      << "  checksum_errors=" << kt.checksum_errors
+                      << " model_mismatches=" << kt.model_mismatches << "\n";
+        }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);
             const auto& p = stats.profile;
@@ -378,15 +549,15 @@ int main(int argc, char** argv) {
     using namespace wininfer;
 
     if (argc < 2) {
-        std::cout << "WinInfer v0.1.0 - Independent Windows-Native Qwen4 Inference Runtime\n"
-                  << "Usage:\n"
-                  << "  wininfer_cli sysinfo\n"
-                  << "  wininfer_cli inspect-gguf [--tensors] <path> [shard2 ...]\n"
-                  << "  wininfer_cli run --model <shard1> [--model <shard2> ...] --prompt <text>\n";
+        print_usage();
         return 0;
     }
 
     const std::string_view cmd = argv[1];
+    if (cmd == "--help" || cmd == "-h") {
+        print_usage();
+        return 0;
+    }
     if (cmd == "sysinfo") {
         auto hw = diag::query_hardware_info();
         std::cout << diag::format_hardware_info(hw);
