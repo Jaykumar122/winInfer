@@ -1,0 +1,15 @@
+{
+  "campaign": "015",
+  "stage": "015.23",
+  "baseline_commit": "66c16535bb3d00b2aad45261b039a4f3ed1c1181",
+  "final_decision": "BLOCKED — APPROVAL",
+  "checks": {
+    "git_lineage_verified": "PASS",
+    "protected_gguf_and_mtp_hashes_unchanged": "PASS (all 4 SHA-256 matched)",
+    "no_download_without_approval": "PASS",
+    "no_llama_cpp_or_ggml_runtime_deps": "PASS",
+    "compatibility_evidence": "PARTIAL (metadata CONDITIONALLY_COMPATIBLE; tensor inventory UNVERIFIED_PENDING_APPROVAL)",
+    "baseline_reproduction": "PARTIAL (SHORT_MTP 9.42 vs 9.37 tok/s exact; 534 cold overlapped SHA-256 I/O)",
+    "weight_dependent_draft_and_verification": "BLOCKED_PENDING_APPROVAL"
+  }
+}
