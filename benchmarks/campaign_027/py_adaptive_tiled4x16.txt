@@ -1,0 +1,15 @@
+2026-12-13 21:48:29 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, policy=auto)
+2026-12-13 21:48:29 [INFO] [Runtime] Qwen4Engine loaded in 1733.559000 ms, WorkingSet=3706 MB
+Loaded Qwen4 model in 1733.71 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1326.81 prefill_tok_s=12.8127 decode_tok_s=7.79131
+  median_itl_ms=86.4261 p90_itl_ms=277.099 p95_itl_ms=381.503 p99_itl_ms=403.407
+  ple_hits=128 ple_misses=929
+  peak_ram_mb=10380 peak_vram_mb=2292 cpu_ops=73392 gpu_ops=16026
+--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---
+  mode=speculative hc_capture_complete=true load_ms=123.703 draft_blocks=13 draft_ms=212.936
+  width=adaptive total_drafts=36 accepted_drafts=19 accept_rate=52.7778% rollbacks=7 lm_head_ms=170.928 verify_ms=3642.87 commit_rollback_ms=65.2041

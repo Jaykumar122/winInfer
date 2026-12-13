@@ -1,0 +1,14 @@
+2026-12-13 21:49:30 [INFO] [Runtime] Qwen4Engine loaded in 568.172500 ms, WorkingSet=1284 MB
+Loaded Qwen4 model in 569.226 ms
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1499.46 prefill_tok_s=14.672 decode_tok_s=5.57483
+  median_itl_ms=221.506 p90_itl_ms=247.691 p95_itl_ms=254.406 p99_itl_ms=254.406
+  ple_hits=32 ple_misses=705
+  peak_ram_mb=9864 peak_vram_mb=0 cpu_ops=62283 gpu_ops=0
+--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---
+  mode=speculative hc_capture_complete=true load_ms=125.466 draft_blocks=8 draft_ms=107.964
+  width=adaptive total_drafts=16 accepted_drafts=3 accept_rate=18.75% rollbacks=7 lm_head_ms=116.25 verify_ms=1689.87 commit_rollback_ms=52.5325
