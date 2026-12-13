@@ -441,6 +441,22 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         }
     }
 
+    if (!cfg_.dflash2_model_path.empty()) {
+        Status dst = dflash2_engine_.load(cfg_.dflash2_model_path, cfg_.dflash2_threads);
+        if (!dst.is_ok()) {
+            return Status::error(dst.code(), "DFlash2 load failed: " + dst.message());
+        }
+        const auto& dcfg = dflash2_engine_.config();
+        dflash2_capture_.configure(
+            {dcfg.target_layers[0], dcfg.target_layers[1], dcfg.target_layers[2],
+             dcfg.target_layers[3], dcfg.target_layers[4]},
+            qwen_cfg_.hidden_size,
+            dcfg.block_size);
+        dflash2_hidden_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.hidden_size, 0.0f);
+        dflash2_gate_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.selector_rank, 0.0f);
+        dflash2_loaded_ = true;
+    }
+
     diag::Logger::instance().log(diag::LogLevel::Info, "Runtime",
         "Qwen4Engine loaded in " + std::to_string(elapsed_ms(t_start)) + " ms, WorkingSet=" +
         std::to_string(get_process_working_set_mb()) + " MB");
@@ -1591,6 +1607,9 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos, bool compute_logits) {
         if (!st.is_ok()) return st;
         if (prof) active_profile_.hc_mix_combine_ms += elapsed_ms(t_hc0);
         if (prof_prefill) active_profile_.prefill_hc_ms += elapsed_ms(t_hc0);
+        if (dflash2_loaded_ && dflash2_capture_.tap_index(l) >= 0) {
+            (void)dflash2_capture_.capture_layer(l, layer_in_.data(), 1u, hs);
+        }
         if (cfg_.dump_trace && pos == 0 && l < 5) {
             printf("[TRACE] L%u hc_mixed_attn=[%.4f, %.4f, %.4f ... %.4f, %.4f, %.4f] inject=[%.4f, %.4f, %.4f, %.4f]\n",
                    l, layer_in_[0], layer_in_[1], layer_in_[2],
@@ -2337,6 +2356,12 @@ Result<std::string> Qwen4Engine::generate(
         if (ple_pager_) ple_bytes0 = ple_pager_->stats().bytes_paged_in;
     }
     const bool use_mtp = mtp_loaded_ && (sampling.temperature <= 0.0f) && (cfg_.mtp_draft_steps > 0);
+    if (dflash2_loaded_) {
+        dflash2_capture_.reset();
+        dflash2_engine_.reset_kv();
+        out_stats.dflash2_enabled = true;
+        out_stats.dflash2_load_ms = dflash2_engine_.last_stats().load_ms;
+    }
     if (!use_mtp) {
         for (u32 step = 0; step < max_new_tokens; ++step) {
             const auto t_tok0 = std::chrono::steady_clock::now();
@@ -2353,12 +2378,25 @@ Result<std::string> Qwen4Engine::generate(
                 on_token(piece);
             }
             if (step + 1 < max_new_tokens) {
+                if (dflash2_loaded_) {
+                    dflash2_capture_.reset();
+                }
                 const auto t_fwd0 = std::chrono::steady_clock::now();
-                Status st = forward_token(next_id, pos++);
+                const u32 cur_pos = pos++;
+                Status st = forward_token(next_id, cur_pos);
                 if (!st.is_ok()) return st;
                 if (cfg_.enable_profile) {
                     active_profile_.decode_forward_ms += elapsed_ms(t_fwd0);
                     active_profile_.decode_tokens += 1;
+                }
+                if (dflash2_loaded_ && dflash2_capture_.is_complete()) {
+                    out_stats.dflash2_hc_capture_complete = true;
+                    Status dst = dflash2_engine_.forward_block(
+                        dflash2_capture_.data(), 1u, cur_pos,
+                        dflash2_hidden_ws_.data(), dflash2_gate_ws_.data());
+                    if (!dst.is_ok()) return dst;
+                    out_stats.dflash2_draft_ms += dflash2_engine_.last_stats().total_draft_ms;
+                    out_stats.dflash2_draft_blocks += 1;
                 }
             }
             itl_ms.push_back(elapsed_ms(t_tok0));

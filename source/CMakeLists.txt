@@ -128,6 +128,14 @@ add_library(wininfer_mtp STATIC
 )
 target_link_libraries(wininfer_mtp PUBLIC wininfer_core)
 
+# Campaign 017/020/021: DFlash2 draft operators + 5-layer engine
+add_library(wininfer_dflash2 STATIC src/dflash2/dflash2_ops.cpp src/dflash2/dflash2_engine.cpp)
+target_include_directories(wininfer_dflash2 PUBLIC include)
+target_link_libraries(wininfer_dflash2 PUBLIC wininfer_core wininfer_cpu wininfer_gguf_quant)
+if(MSVC)
+    target_compile_options(wininfer_dflash2 PRIVATE /arch:AVX2)
+endif()
+
 # Qwen4 Runtime Engine (Agent A)
 add_library(wininfer_runtime STATIC
     src/runtime/qwen4_engine.cpp
@@ -143,6 +151,7 @@ target_link_libraries(wininfer_runtime PUBLIC
     wininfer_cuda_sched
     wininfer_qwen4
     wininfer_mtp
+    wininfer_dflash2
 )
 if(WIN32)
     target_link_libraries(wininfer_runtime PUBLIC psapi)
@@ -230,13 +239,7 @@ if(WININFER_BUILD_BENCHMARKS)
     target_link_libraries(wininfer_bench_gpu PRIVATE wininfer_cuda_sched)
 endif()
 
-# Campaign 017/020: Isolated DFlash2 draft operators + 5-layer engine
-add_library(wininfer_dflash2 STATIC src/dflash2/dflash2_ops.cpp src/dflash2/dflash2_engine.cpp)
-target_include_directories(wininfer_dflash2 PUBLIC include)
-target_link_libraries(wininfer_dflash2 PUBLIC wininfer_core wininfer_cpu wininfer_gguf_quant)
-if(MSVC)
-    target_compile_options(wininfer_dflash2 PRIVATE /arch:AVX2)
-endif()
+# Campaign 017/020/021: DFlash2 tests
 
 add_executable(wininfer_test_dflash2_ops tests/test_dflash2_ops.cpp)
 target_link_libraries(wininfer_test_dflash2_ops PRIVATE wininfer_dflash2)

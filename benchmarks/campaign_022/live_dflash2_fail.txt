@@ -1,0 +1,2 @@
+2026-12-13 21:16:34 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, policy=auto)
+Load failed: IoError: DFlash2 load failed: Failed to stat GGUF file 'D:\WinInfer\models\dflash2\missing_file.gguf': The system cannot find the file specified.

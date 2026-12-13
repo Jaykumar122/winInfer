@@ -8,6 +8,7 @@
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/cuda/cuda_backend.hpp"
+#include "wininfer/dflash2/dflash2_engine.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
 #include "wininfer/kv/kv_hierarchy.hpp"
@@ -61,6 +62,8 @@ struct EngineConfig {
     u32 mtp_draft_steps = 1;
     bool mtp_adaptive = false;
     bool mtp_cascade_utility = false;
+    std::filesystem::path dflash2_model_path;  // Campaign 022: opt-in only; empty = disabled (MTP K=2 default)
+    u32 dflash2_threads = 6;
     bool enable_expert_predictor = false;
     bool enable_routing_stats = false;
     bool enable_speculative_prefetch = false;
@@ -165,6 +168,11 @@ struct GenerationStats {
     f64 mtp_verify_ms = 0.0;
     f64 mtp_accept_rate = 0.0;
     f64 mtp_accept_tok_per_s = 0.0;
+    bool dflash2_enabled = false;
+    bool dflash2_hc_capture_complete = false;
+    f64 dflash2_load_ms = 0.0;
+    f64 dflash2_draft_ms = 0.0;
+    u64 dflash2_draft_blocks = 0;
     moe::PredictorStats routing_stats{};
     moe::ExpertCacheStats expert_cache_stats{};
     struct PhysicalMemoryStats {
@@ -454,6 +462,13 @@ private:
     moe::ExpertCache expert_cache_;
     RuntimeProfile active_profile_{};
     bool profiling_decode_phase_ = false;
+
+    // Campaign 022: Opt-in DFlash2 live feature capture & draft engine
+    bool dflash2_loaded_ = false;
+    dflash2::DFlash2Engine dflash2_engine_;
+    dflash2::DFlash2FeatureCapture dflash2_capture_;
+    std::vector<f32> dflash2_hidden_ws_;
+    std::vector<f32> dflash2_gate_ws_;
 };
 
 }  // namespace wininfer::runtime

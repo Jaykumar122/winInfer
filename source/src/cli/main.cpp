@@ -465,6 +465,12 @@ int cmd_run(int argc, char** argv) {
         if (a == "--mtp-cascade") {
             cfg.mtp_cascade_utility = true;
         }
+        if (a == "--dflash2-model" && i + 1 < argc) {
+            cfg.dflash2_model_path = argv[++i];
+        }
+        if (a == "--dflash2-threads" && i + 1 < argc) {
+            cfg.dflash2_threads = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
         if (a == "--routing-stats") {
             cfg.enable_routing_stats = true;
         }
@@ -588,6 +594,13 @@ int cmd_run(int argc, char** argv) {
                       << "  draft_ms=" << stats.mtp_draft_ms
                       << " verify_ms=" << stats.mtp_verify_ms
                       << " accepted_tok_s=" << stats.mtp_accept_tok_per_s << "\n";
+        }
+        if (stats.dflash2_enabled) {
+            std::cout << "--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---\n"
+                      << "  hc_capture_complete=" << (stats.dflash2_hc_capture_complete ? "true" : "false")
+                      << " load_ms=" << stats.dflash2_load_ms
+                      << " draft_blocks=" << stats.dflash2_draft_blocks
+                      << " draft_ms=" << stats.dflash2_draft_ms << "\n";
         }
         if (cfg.enable_routing_stats && stats.routing_stats.total_steps > 0) {
             const auto& rs = stats.routing_stats;
