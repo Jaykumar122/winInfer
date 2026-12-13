@@ -1,0 +1,32 @@
+{
+  "campaign": "026",
+  "baseline_commit": "c615dda20b4338bcfa7274c769d440d6b14fd038",
+  "parent_campaign_024_commit": "2fb98d50eeca51abf94fe886a1c8e733540685df",
+  "reference": "sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0",
+  "adapter": "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+  "prompt": "Write a Python function to add two numbers.",
+  "max_tokens": 32,
+  "threads": 6,
+  "python_7way_benchmark": {
+    "ordinary": { "decode_tok_s": 9.67033, "median_itl_ms": 105.464, "p95_itl_ms": 121.2, "peak_ram_mb": 9263, "peak_vram_mb": 2292 },
+    "mtp_k2": { "decode_tok_s": 10.643, "median_itl_ms": 86.1129, "p95_itl_ms": 104.693, "drafts": 22, "accepted": 20, "accept_rate": 0.909091, "draft_ms": 252.903, "verify_ms": 2659.63, "peak_ram_mb": 10045, "peak_vram_mb": 2088 },
+    "dflash2_w2": { "decode_tok_s": 7.28071, "median_itl_ms": 98.0172, "p95_itl_ms": 290.034, "blocks": 16, "drafts": 31, "accepted": 16, "accept_rate": 0.516129, "rollbacks": 8, "draft_ms": 208.462, "lm_head_ms": 175.137, "verify_ms": 3919.02, "commit_rollback_ms": 76.5051, "peak_ram_mb": 10458, "peak_vram_mb": 2292 },
+    "dflash2_w3": { "decode_tok_s": 7.60717, "median_itl_ms": 98.853, "p95_itl_ms": 313.973, "blocks": 13, "drafts": 37, "accepted": 19, "accept_rate": 0.513514, "rollbacks": 8, "draft_ms": 207.915, "lm_head_ms": 187.387, "verify_ms": 3724.69, "commit_rollback_ms": 70.8875, "peak_ram_mb": 10573, "peak_vram_mb": 2292 },
+    "dflash2_w4": { "decode_tok_s": 6.94726, "median_itl_ms": 83.8001, "p95_itl_ms": 388.785, "blocks": 11, "drafts": 43, "accepted": 21, "accept_rate": 0.488372, "rollbacks": 7, "draft_ms": 221.511, "lm_head_ms": 183.442, "verify_ms": 4122.97, "commit_rollback_ms": 61.2853, "peak_ram_mb": 10583, "peak_vram_mb": 2292 },
+    "dflash2_w7": { "decode_tok_s": 6.28269, "median_itl_ms": 84.2142, "p95_itl_ms": 525.55, "blocks": 10, "drafts": 64, "accepted": 22, "accept_rate": 0.34375, "rollbacks": 9, "draft_ms": 309.803, "lm_head_ms": 421.889, "verify_ms": 4266.48, "commit_rollback_ms": 75.4446, "peak_ram_mb": 10891, "peak_vram_mb": 2292 },
+    "dflash2_adaptive": { "decode_tok_s": 7.95247, "median_itl_ms": 93.8902, "p95_itl_ms": 326.92, "blocks": 13, "drafts": 35, "accepted": 19, "accept_rate": 0.542857, "rollbacks": 8, "draft_ms": 213.831, "lm_head_ms": 168.502, "verify_ms": 3527.89, "commit_rollback_ms": 98.032, "peak_ram_mb": 10435, "peak_vram_mb": 2292 }
+  },
+  "dflash2_arc_python_tok_s": {
+    "c023_anchor_reuse": 1.61,
+    "c024_no_history_kv": 2.678,
+    "c025_full_ctx_kv_w7": 5.928,
+    "c026_adaptive_w2_4": 7.952
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.59 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 20.73 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.77 }
+  },
+  "functional_decision": "PASS (opt-in adaptive width + fixed 2/3/4/7; causal EMA policy with zero future leakage)",
+  "performance_decision": "EXPERIMENTAL_OPT_IN (7.952 tok/s beats all fixed widths; still behind MTP K=2 10.643 tok/s and Ordinary 9.670 tok/s)"
+}

@@ -474,6 +474,9 @@ int cmd_run(int argc, char** argv) {
         if (a == "--dflash2-speculative") {
             cfg.dflash2_speculative = true;
         }
+        if (a == "--dflash2-width" && i + 1 < argc) {
+            cfg.dflash2_draft_width = static_cast<wininfer::u32>(std::stoul(argv[++i]));
+        }
         if (a == "--routing-stats") {
             cfg.enable_routing_stats = true;
         }
@@ -609,12 +612,14 @@ int cmd_run(int argc, char** argv) {
                 const double ar = (stats.dflash2_total_drafts > 0)
                     ? (100.0 * static_cast<double>(stats.dflash2_accepted_drafts) / static_cast<double>(stats.dflash2_total_drafts))
                     : 0.0;
-                std::cout << "  total_drafts=" << stats.dflash2_total_drafts
+                std::cout << "  width=" << (stats.dflash2_width_cfg == 0u ? std::string("adaptive") : std::to_string(stats.dflash2_width_cfg))
+                          << " total_drafts=" << stats.dflash2_total_drafts
                           << " accepted_drafts=" << stats.dflash2_accepted_drafts
                           << " accept_rate=" << ar << "%"
                           << " rollbacks=" << stats.dflash2_rollbacks
                           << " lm_head_ms=" << stats.dflash2_lm_head_ms
-                          << " verify_ms=" << stats.dflash2_verify_ms << "\n";
+                          << " verify_ms=" << stats.dflash2_verify_ms
+                          << " commit_rollback_ms=" << stats.dflash2_commit_rollback_ms << "\n";
             }
         }
         if (cfg.enable_routing_stats && stats.routing_stats.total_steps > 0) {

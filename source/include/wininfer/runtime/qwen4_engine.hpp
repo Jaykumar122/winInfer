@@ -65,6 +65,7 @@ struct EngineConfig {
     std::filesystem::path dflash2_model_path;  // Campaign 022: opt-in only; empty = disabled (MTP K=2 default)
     u32 dflash2_threads = 6;
     bool dflash2_speculative = false;          // Campaign 023: opt-in actual speculative verify/commit/rollback
+    u32 dflash2_draft_width = 7;               // Campaign 026: 1..7 fixed width, 0 = causal EMA adaptive {2,3,4}
     bool enable_expert_predictor = false;
     bool enable_routing_stats = false;
     bool enable_speculative_prefetch = false;
@@ -176,6 +177,8 @@ struct GenerationStats {
     f64 dflash2_draft_ms = 0.0;
     f64 dflash2_lm_head_ms = 0.0;
     f64 dflash2_verify_ms = 0.0;
+    f64 dflash2_commit_rollback_ms = 0.0;
+    u32 dflash2_width_cfg = 7;
     u64 dflash2_draft_blocks = 0;
     u64 dflash2_total_drafts = 0;
     u64 dflash2_accepted_drafts = 0;

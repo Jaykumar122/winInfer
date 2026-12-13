@@ -2391,6 +2391,7 @@ Result<std::string> Qwen4Engine::generate(
         out_stats.dflash2_enabled = true;
         out_stats.dflash2_speculative_active = use_dflash2_spec;
         out_stats.dflash2_load_ms = dflash2_engine_.last_stats().load_ms;
+        out_stats.dflash2_width_cfg = cfg_.dflash2_draft_width;
         if (!use_dflash2_spec) {
             dflash2_capture_.reset();
             dflash2_engine_.reset_kv();
@@ -2425,12 +2426,18 @@ Result<std::string> Qwen4Engine::generate(
             return true;
         };
 
+        const bool adaptive_width = (cfg_.dflash2_draft_width == 0u);
+        const u32 fixed_width = adaptive_width ? 2u : (std::min<u32>)(max_draft_w, (std::max<u32>)(1u, cfg_.dflash2_draft_width));
+        f64 df_ema_accept = 0.50;
+        u32 df_cur_width = fixed_width;
+
         u32 cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
         while (generated_ids.size() < max_new_tokens && cur_tok != tokenizer_.eos_token_id()) {
             const auto t_cyc0 = std::chrono::steady_clock::now();
             const u32 rem_tokens = max_new_tokens - static_cast<u32>(generated_ids.size());
-            const u32 can_draft = (rem_tokens > 1u && pos + max_draft_w + 1u < cfg_.max_seq_len)
-                ? (std::min<u32>)(max_draft_w, rem_tokens - 1u)
+            const u32 req_w = adaptive_width ? df_cur_width : fixed_width;
+            const u32 can_draft = (rem_tokens > 1u && pos + req_w + 1u < cfg_.max_seq_len)
+                ? (std::min<u32>)(req_w, rem_tokens - 1u)
                 : 0u;
 
             if (can_draft == 0u || !dflash2_capture_.is_complete()) {
@@ -2539,6 +2546,7 @@ Result<std::string> Qwen4Engine::generate(
             if (!keep_going || generated_ids.size() >= max_new_tokens) {
                 break;
             }
+            const auto t_cr0 = std::chrono::steady_clock::now();
             if (acc < m_drafts) {
                 restore_mtp_checkpoint(acc, pos + 1u + acc, hist_base + 1u + acc);
                 out_stats.dflash2_rollbacks += 1;
@@ -2547,6 +2555,18 @@ Result<std::string> Qwen4Engine::generate(
             if (dflash2_capture_.is_complete()) {
                 Status cst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), 1u + acc, pos);
                 if (!cst.is_ok()) return cst;
+            }
+            out_stats.dflash2_commit_rollback_ms += elapsed_ms(t_cr0);
+            if (adaptive_width && m_drafts > 0u) {
+                const f64 step_rate = static_cast<f64>(acc) / static_cast<f64>(m_drafts);
+                df_ema_accept = 0.65 * df_ema_accept + 0.35 * step_rate;
+                if (df_ema_accept >= 0.70) {
+                    df_cur_width = 4u;
+                } else if (df_ema_accept >= 0.45) {
+                    df_cur_width = 3u;
+                } else {
+                    df_cur_width = 2u;
+                }
             }
             pos += 1u + acc;
             cur_tok = t_bonus;
