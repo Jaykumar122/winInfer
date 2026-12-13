@@ -4,6 +4,7 @@
 #include "wininfer/attention/qwen_sparse_attn.hpp"
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
+#include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/kv/kv_hierarchy.hpp"
 #include "wininfer/cpu/ops_ref.hpp"
@@ -14,12 +15,27 @@
 #include "wininfer/sampler/sampler.hpp"
 #include "wininfer/tokenizer/bpe_tokenizer.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <numeric>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -967,7 +983,22 @@ void test_sparse_attn_kv_hierarchy_parity() {
             ref_outputs.data() + static_cast<size_t>(t) * q_dim).is_ok());
     }
 
-    const std::filesystem::path base_dir("D:\\WinInfer\\temp\\test_qwen4_attn_kv");
+    std::uint64_t pid = 0;
+#ifdef _WIN32
+    pid = static_cast<std::uint64_t>(GetCurrentProcessId());
+#endif
+    const auto stamp = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path base_dir =
+        std::filesystem::path("D:\\WinInfer\\temp") /
+        ("test_qwen4_attn_kv_" + std::to_string(pid) + "_" + std::to_string(stamp));
+    struct TempDirGuard {
+        std::filesystem::path dir;
+        ~TempDirGuard() {
+            std::error_code cleanup_ec;
+            std::filesystem::remove_all(dir, cleanup_ec);
+        }
+    } temp_guard{base_dir};
     std::error_code ec;
     std::filesystem::remove_all(base_dir, ec);
 
@@ -1039,8 +1070,189 @@ void test_sparse_attn_kv_hierarchy_parity() {
     run_and_compare("Hybrid+NoneF32", KvCacheMode::Hybrid, KvCompression::NoneF32, 1e-5f, "hybrid_f32");
     run_and_compare("Hybrid+Fp16", KvCacheMode::Hybrid, KvCompression::Fp16, 5e-3f, "hybrid_fp16");
     run_and_compare("SsdBacked+Int8", KvCacheMode::SsdBacked, KvCompression::Int8, 5e-2f, "ssd_int8");
+}
 
-    std::filesystem::remove_all(base_dir, ec);
+void test_sparse_indexer_equivalence() {
+    using namespace wininfer;
+    using namespace wininfer::attention;
+
+    constexpr u32 kMaxSeq = 4096;
+    constexpr u32 kPrefillTokens = 2400;
+    constexpr u32 kBatchM = 32;
+
+    QwenSparseAttnParams params;
+    params.num_heads = 16;
+    params.num_kv_heads = 2;
+    params.head_dim = 256;
+    params.indexer_n_heads = 4;
+    params.indexer_kv_heads = 1;
+    params.indexer_head_dim = 128;
+    params.indexer_budget = 2048;
+
+    const u32 q_dim = params.num_heads * params.head_dim;
+    const u32 kv_dim = params.num_kv_heads * params.head_dim;
+    const u32 iq_dim = params.indexer_n_heads * params.indexer_head_dim;
+    const u32 ik_dim = params.indexer_kv_heads * params.indexer_head_dim;
+
+    // Deterministic prefill KV + indexer-K history (2400 tokens > 2048 indexer_budget)
+    std::vector<f32> prefill_k(static_cast<size_t>(kPrefillTokens) * kv_dim);
+    std::vector<f32> prefill_v(static_cast<size_t>(kPrefillTokens) * kv_dim);
+    std::vector<f32> prefill_idx_k(static_cast<size_t>(kPrefillTokens) * ik_dim);
+    for (u32 t = 0; t < kPrefillTokens; ++t) {
+        for (u32 i = 0; i < kv_dim; ++i) {
+            prefill_k[static_cast<size_t>(t) * kv_dim + i] =
+                0.25f * std::cos(static_cast<f32>(t * 7u + i * 3u) * 0.031f);
+            prefill_v[static_cast<size_t>(t) * kv_dim + i] =
+                0.35f * std::sin(static_cast<f32>(t * 11u + i * 5u) * 0.023f);
+        }
+        for (u32 i = 0; i < ik_dim; ++i) {
+            prefill_idx_k[static_cast<size_t>(t) * ik_dim + i] =
+                0.30f * std::cos(static_cast<f32>(t * 13u + i * 7u) * 0.041f);
+        }
+    }
+
+    // Deterministic query batch [batch_m = 32] at start_pos = 2400
+    const size_t q_gate_elems = static_cast<size_t>(kBatchM) * q_dim * 2ULL;
+    const size_t kv_batch_elems = static_cast<size_t>(kBatchM) * kv_dim;
+    const size_t iq_batch_elems = static_cast<size_t>(kBatchM) * iq_dim;
+    const size_t ik_batch_elems = static_cast<size_t>(kBatchM) * ik_dim;
+
+    std::vector<f32> q_gate_init(q_gate_elems);
+    std::vector<f32> k_init(kv_batch_elems);
+    std::vector<f32> v_batch(kv_batch_elems);
+    std::vector<f32> idx_q_batch(iq_batch_elems);
+    std::vector<f32> idx_k_batch(ik_batch_elems);
+
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const u32 pos = kPrefillTokens + m;
+        for (u32 i = 0; i < q_dim * 2u; ++i) {
+            q_gate_init[static_cast<size_t>(m) * q_dim * 2ULL + i] =
+                0.22f * std::sin(static_cast<f32>(pos * 5u + i * 3u) * 0.029f);
+        }
+        for (u32 i = 0; i < kv_dim; ++i) {
+            k_init[static_cast<size_t>(m) * kv_dim + i] =
+                0.25f * std::cos(static_cast<f32>(pos * 7u + i * 3u) * 0.031f);
+            v_batch[static_cast<size_t>(m) * kv_dim + i] =
+                0.35f * std::sin(static_cast<f32>(pos * 11u + i * 5u) * 0.023f);
+        }
+        for (u32 i = 0; i < iq_dim; ++i) {
+            idx_q_batch[static_cast<size_t>(m) * iq_dim + i] =
+                0.28f * std::sin(static_cast<f32>(pos * 17u + i * 9u) * 0.037f);
+        }
+        for (u32 i = 0; i < ik_dim; ++i) {
+            idx_k_batch[static_cast<size_t>(m) * ik_dim + i] =
+                0.30f * std::cos(static_cast<f32>(pos * 13u + i * 7u) * 0.041f);
+        }
+    }
+
+    cpu::ThreadPool pool(4);
+
+    auto run_backend = [&](const IndexerConfig& cfg,
+                           cuda::CudaBackend* cuda_backend,
+                           std::vector<f32>& out_batch) {
+        KvCacheLayer cache;
+        WININFER_CHECK(cache.init(
+            kMaxSeq,
+            params.num_kv_heads,
+            params.head_dim,
+            params.indexer_kv_heads,
+            params.indexer_head_dim).is_ok());
+        WININFER_CHECK(cache.append_batch(
+            prefill_k.data(),
+            prefill_v.data(),
+            prefill_idx_k.data(),
+            kPrefillTokens).is_ok());
+
+        std::vector<f32> q_gate_work = q_gate_init;
+        std::vector<f32> k_work = k_init;
+        out_batch.assign(static_cast<size_t>(kBatchM) * q_dim, 0.0f);
+
+        WININFER_CHECK(qwen_sparse_attention_batch(
+            pool,
+            cache,
+            params,
+            kPrefillTokens,
+            kBatchM,
+            q_gate_work.data(),
+            k_work.data(),
+            v_batch.data(),
+            idx_q_batch.data(),
+            idx_k_batch.data(),
+            out_batch.data(),
+            &cfg,
+            cuda_backend).is_ok());
+    };
+
+    auto compare_outputs = [&](const std::vector<f32>& ref,
+                               const std::vector<f32>& test) -> std::pair<f32, f64> {
+        WININFER_CHECK(ref.size() == test.size());
+        f32 max_abs = 0.0f;
+        f64 dot = 0.0;
+        f64 norm_ref = 0.0;
+        f64 norm_test = 0.0;
+        for (size_t i = 0; i < ref.size(); ++i) {
+            WININFER_CHECK(std::isfinite(ref[i]));
+            WININFER_CHECK(std::isfinite(test[i]));
+            const f32 d = std::fabs(ref[i] - test[i]);
+            if (d > max_abs) {
+                max_abs = d;
+            }
+            const f64 rv = static_cast<f64>(ref[i]);
+            const f64 tv = static_cast<f64>(test[i]);
+            dot += rv * tv;
+            norm_ref += rv * rv;
+            norm_test += tv * tv;
+        }
+        const f64 denom = std::sqrt(norm_ref) * std::sqrt(norm_test);
+        const f64 cos_sim = (denom > 0.0) ? (dot / denom) : 0.0;
+        return {max_abs, cos_sim};
+    };
+
+    // a) IndexerBackend::Reference
+    IndexerConfig ref_cfg;
+    ref_cfg.backend = IndexerBackend::Reference;
+    ref_cfg.batch_size = kBatchM;
+    std::vector<f32> out_ref;
+    run_backend(ref_cfg, nullptr, out_ref);
+
+    // b) IndexerBackend::Avx2
+    IndexerConfig avx2_cfg;
+    avx2_cfg.backend = IndexerBackend::Avx2;
+    avx2_cfg.batch_size = kBatchM;
+    std::vector<f32> out_avx2;
+    run_backend(avx2_cfg, nullptr, out_avx2);
+
+    const auto [avx2_max_abs, avx2_cos_sim] = compare_outputs(out_ref, out_avx2);
+    std::cout << "[INFO] sparse_indexer_equivalence (Avx2 vs Reference)"
+              << " max_abs=" << avx2_max_abs
+              << " cos_sim=" << avx2_cos_sim << "\n";
+    WININFER_CHECK(avx2_max_abs < 1e-4f);
+    WININFER_CHECK(avx2_cos_sim > 0.999999);
+
+    // c) IndexerBackend::Cuda (skip cleanly if WININFER_ENABLE_CUDA is off or unavailable)
+#ifdef WININFER_ENABLE_CUDA
+    cuda::CudaBackend cuda_backend;
+    const Status cuda_init_st = cuda_backend.initialize(0, cuda::CudaBackend::kDefaultWddmVramCapBytes);
+    if (cuda_init_st.is_ok() && cuda_backend.is_available()) {
+        IndexerConfig cuda_cfg;
+        cuda_cfg.backend = IndexerBackend::Cuda;
+        cuda_cfg.batch_size = kBatchM;
+        cuda_cfg.gpu_budget_mb = 64;
+        std::vector<f32> out_cuda;
+        run_backend(cuda_cfg, &cuda_backend, out_cuda);
+
+        const auto [cuda_max_abs, cuda_cos_sim] = compare_outputs(out_ref, out_cuda);
+        std::cout << "[INFO] sparse_indexer_equivalence (Cuda vs Reference)"
+                  << " max_abs=" << cuda_max_abs
+                  << " cos_sim=" << cuda_cos_sim << "\n";
+        WININFER_CHECK(cuda_max_abs < 1e-4f);
+        WININFER_CHECK(cuda_cos_sim > 0.999999);
+    } else {
+        std::cout << "[SKIP] sparse_indexer_equivalence CUDA check skipped (CUDA unavailable)\n";
+    }
+#else
+    std::cout << "[SKIP] sparse_indexer_equivalence CUDA check skipped (WININFER_ENABLE_CUDA off)\n";
+#endif
 }
 
 }  // namespace
@@ -1058,6 +1270,7 @@ int main() {
     test_moe_q4k_fused_parity();
     test_moe_batch_parity();
     test_sparse_attn_kv_hierarchy_parity();
+    test_sparse_indexer_equivalence();
 
     std::cout << "[PASS] wininfer_test_qwen4_arch\n";
     return 0;

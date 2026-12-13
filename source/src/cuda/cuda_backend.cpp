@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 #ifdef WININFER_ENABLE_CUDA
 #include <cuda_runtime.h>
@@ -103,6 +104,13 @@ cudaError_t launch_swiglu_mul(const f32* gate,
                               f32* out,
                               u32 n,
                               cudaStream_t stream);
+cudaError_t launch_indexer_score_f32(const f32* Q_sum,
+                                     const f32* K_idx,
+                                     f32* S_out,
+                                     u32 batch_m,
+                                     u32 seq_len,
+                                     u32 head_dim,
+                                     cudaStream_t stream);
 }  // namespace wininfer::cuda::kernels
 #endif  // WININFER_ENABLE_CUDA
 
@@ -274,6 +282,18 @@ void CudaBackend::shutdown() {
     if (d_y_scratch_.ptr != nullptr) {
         cudaFree(d_y_scratch_.ptr);
         d_y_scratch_ = VramAllocation{};
+    }
+    if (d_idx_q_.ptr != nullptr) {
+        cudaFree(d_idx_q_.ptr);
+        d_idx_q_ = VramAllocation{};
+    }
+    if (d_idx_k_.ptr != nullptr) {
+        cudaFree(d_idx_k_.ptr);
+        d_idx_k_ = VramAllocation{};
+    }
+    if (d_idx_s_.ptr != nullptr) {
+        cudaFree(d_idx_s_.ptr);
+        d_idx_s_ = VramAllocation{};
     }
     if (h_pinned_x_.ptr != nullptr) {
         cudaFreeHost(h_pinned_x_.ptr);
@@ -1092,6 +1112,118 @@ Status CudaBackend::shared_expert_finish(f32* host_out, u32 hs) {
     return Status::ok();
 #else
     (void)host_out; (void)hs;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::indexer_score_sync(const f32* host_q_sum,
+                                         const f32* host_k_idx,
+                                         f32* host_s_out,
+                                         u32 batch_m,
+                                         u32 seq_len,
+                                         u32 head_dim,
+                                         u64 gpu_budget_mb) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!host_q_sum || !host_k_idx || !host_s_out ||
+        batch_m == 0 || seq_len == 0 || head_dim == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for indexer_score_sync");
+    }
+
+    const u64 budget_bytes = gpu_budget_mb * 1024ULL * 1024ULL;
+    const u64 q_bytes = static_cast<u64>(batch_m) * head_dim * sizeof(f32);
+    const u64 per_token_bytes = (static_cast<u64>(head_dim) + batch_m) * sizeof(f32);
+    if (gpu_budget_mb == 0 || q_bytes + per_token_bytes > budget_bytes) {
+        return Status::error(StatusCode::BoundsError, "indexer_score_sync exceeds gpu_budget_mb");
+    }
+
+    const u64 max_tile_t = (budget_bytes - q_bytes) / per_token_bytes;
+    const u32 tile_t = static_cast<u32>((std::min<u64>)(seq_len, max_tile_t));
+    if (tile_t == 0) {
+        return Status::error(StatusCode::BoundsError, "indexer_score_sync tile_t is zero");
+    }
+
+    const u64 k_tile_bytes = static_cast<u64>(tile_t) * head_dim * sizeof(f32);
+    const u64 s_tile_bytes = static_cast<u64>(batch_m) * tile_t * sizeof(f32);
+
+    auto ensure_vram = [&](VramAllocation& buf, u64 needed_bytes) -> Status {
+        if (buf.valid() && buf.bytes >= needed_bytes) {
+            return Status::ok();
+        }
+        if (buf.valid()) {
+            Status fst = free_vram(buf);
+            if (!fst.is_ok()) return fst;
+        }
+        auto res = allocate_vram(needed_bytes);
+        if (!res.is_ok()) {
+            return res.status();
+        }
+        buf = res.value();
+        return Status::ok();
+    };
+
+    Status st = ensure_vram(d_idx_q_, q_bytes);
+    if (!st.is_ok()) return st;
+    st = ensure_vram(d_idx_k_, k_tile_bytes);
+    if (!st.is_ok()) return st;
+    st = ensure_vram(d_idx_s_, s_tile_bytes);
+    if (!st.is_ok()) return st;
+
+    st = copy_h2d_async(d_idx_q_.ptr, host_q_sum, q_bytes);
+    if (!st.is_ok()) return st;
+
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+    std::vector<f32> s_tile_host;
+    const bool tiled = (tile_t < seq_len);
+    if (tiled) {
+        s_tile_host.resize(static_cast<size_t>(batch_m) * tile_t);
+    }
+
+    for (u32 t0 = 0; t0 < seq_len; t0 += tile_t) {
+        const u32 cur_t = (std::min<u32>)(tile_t, seq_len - t0);
+        const u64 cur_k_bytes = static_cast<u64>(cur_t) * head_dim * sizeof(f32);
+        const u64 cur_s_bytes = static_cast<u64>(batch_m) * cur_t * sizeof(f32);
+
+        st = copy_h2d_async(d_idx_k_.ptr,
+                            host_k_idx + static_cast<u64>(t0) * head_dim,
+                            cur_k_bytes);
+        if (!st.is_ok()) return st;
+
+        const cudaError_t err = kernels::launch_indexer_score_f32(
+            static_cast<const f32*>(d_idx_q_.ptr),
+            static_cast<const f32*>(d_idx_k_.ptr),
+            static_cast<f32*>(d_idx_s_.ptr),
+            batch_m,
+            cur_t,
+            head_dim,
+            stream);
+        st = cuda_status(err, "launch_indexer_score_f32");
+        if (!st.is_ok()) return st;
+
+        if (!tiled) {
+            st = copy_d2h_async(host_s_out, d_idx_s_.ptr, cur_s_bytes);
+            if (!st.is_ok()) return st;
+            st = synchronize();
+            if (!st.is_ok()) return st;
+        } else {
+            st = copy_d2h_async(s_tile_host.data(), d_idx_s_.ptr, cur_s_bytes);
+            if (!st.is_ok()) return st;
+            st = synchronize();
+            if (!st.is_ok()) return st;
+            for (u32 m = 0; m < batch_m; ++m) {
+                std::memcpy(host_s_out + static_cast<u64>(m) * seq_len + t0,
+                            s_tile_host.data() + static_cast<u64>(m) * cur_t,
+                            static_cast<size_t>(cur_t) * sizeof(f32));
+            }
+        }
+    }
+
+    return Status::ok();
+#else
+    (void)host_q_sum; (void)host_k_idx; (void)host_s_out;
+    (void)batch_m; (void)seq_len; (void)head_dim; (void)gpu_budget_mb;
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
 #endif
 }

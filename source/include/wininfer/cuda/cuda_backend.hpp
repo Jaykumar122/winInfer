@@ -265,6 +265,17 @@ public:
                                const f32* host_input, u32 hs, u32 sh_inter);
     Status shared_expert_finish(f32* host_out, u32 hs);
 
+    // Sparse-indexer F32 GEMM: S_out[m, t] = dot(Q_sum[m], K_idx[t])
+    // Q_sum is [batch_m, head_dim], K_idx is [seq_len, head_dim], S_out is [batch_m, seq_len].
+    // Bounded by gpu_budget_mb; tiles seq_len if needed or returns BoundsError so CPU fallback works.
+    Status indexer_score_sync(const f32* host_q_sum,
+                              const f32* host_k_idx,
+                              f32* host_s_out,
+                              u32 batch_m,
+                              u32 seq_len,
+                              u32 head_dim,
+                              u64 gpu_budget_mb);
+
     u64 pcie_h2d_bytes() const noexcept { return pcie_h2d_bytes_.load(std::memory_order_relaxed); }
     u64 pcie_d2h_bytes() const noexcept { return pcie_d2h_bytes_.load(std::memory_order_relaxed); }
     void reset_pcie_counters() noexcept {
@@ -284,6 +295,9 @@ private:
     void* sync_event_ = nullptr;
     VramAllocation d_x_scratch_{};
     VramAllocation d_y_scratch_{};
+    VramAllocation d_idx_q_{};
+    VramAllocation d_idx_k_{};
+    VramAllocation d_idx_s_{};
     PinnedAllocation h_pinned_x_{};
     PinnedAllocation h_pinned_y_{};
     std::atomic<u64> vram_allocated_bytes_{0};

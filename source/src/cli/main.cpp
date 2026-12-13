@@ -49,7 +49,16 @@ void print_usage() {
               << "  --prefill-threads <N>            Worker threads during prefill (0 = use --threads)\n"
               << "  --prefill-gpu-budget <MB>        GPU VRAM budget in MB (if > 0)\n"
               << "  --prefill-kv-precision <type>    Prefill KV precision: none | fp16 | int8\n"
-              << "  --prefill-stats                  Print prefill stage breakdown timings\n";
+              << "  --prefill-stats                  Print prefill stage breakdown timings\n"
+              << "  --indexer-backend <mode>         Indexer backend: reference | avx2 | cuda | auto\n"
+              << "  --indexer-tile-size <N>          Indexer tile size (default: 64)\n"
+              << "  --indexer-batch-size <N>         Indexer batch size (default: 32)\n"
+              << "  --indexer-gpu-budget <MB>        Indexer GPU VRAM budget in MB (default: 64)\n"
+              << "  --indexer-threads <N>            Indexer worker threads (0 = use --threads)\n"
+              << "  --indexer-stats                  Print indexer & PLE telemetry\n"
+              << "  --ple-prefetch / --no-ple-prefetch Enable/disable PLE prefetch\n"
+              << "  --ple-ram-budget <MB>            PLE RAM cache budget in MB (default: 256)\n"
+              << "  --ple-batch-size <N>             PLE batch size (default: 32)\n";
 }
 
 bool validate_kv_cache_dir(const std::string& raw_path, std::string& out_normalized) {
@@ -318,6 +327,34 @@ int cmd_run(int argc, char** argv) {
             }
         } else if (arg == "--prefill-stats") {
             cfg.prefill_stats = true;
+        } else if (match_val(i, "--indexer-backend", val)) {
+            if (val == "reference") cfg.indexer_config.backend = wininfer::attention::IndexerBackend::Reference;
+            else if (val == "avx2") cfg.indexer_config.backend = wininfer::attention::IndexerBackend::Avx2;
+            else if (val == "cuda") cfg.indexer_config.backend = wininfer::attention::IndexerBackend::Cuda;
+            else if (val == "auto") cfg.indexer_config.backend = wininfer::attention::IndexerBackend::Auto;
+            else {
+                std::cerr << "Error: invalid --indexer-backend '" << val
+                          << "' (expected reference|avx2|cuda|auto)\n";
+                return 1;
+            }
+        } else if (match_val(i, "--indexer-tile-size", val)) {
+            cfg.indexer_config.tile_size = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--indexer-batch-size", val)) {
+            cfg.indexer_config.batch_size = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--indexer-gpu-budget", val)) {
+            cfg.indexer_config.gpu_budget_mb = static_cast<wininfer::u64>(std::stoull(std::string(val)));
+        } else if (match_val(i, "--indexer-threads", val)) {
+            cfg.indexer_config.threads = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (arg == "--indexer-stats") {
+            cfg.indexer_config.stats_enabled = true;
+        } else if (arg == "--ple-prefetch") {
+            cfg.ple_prefetch = true;
+        } else if (arg == "--no-ple-prefetch") {
+            cfg.ple_prefetch = false;
+        } else if (match_val(i, "--ple-ram-budget", val)) {
+            cfg.ple_cache_bytes = static_cast<wininfer::u64>(std::stoull(std::string(val))) * 1024ULL * 1024ULL;
+        } else if (match_val(i, "--ple-batch-size", val)) {
+            cfg.ple_batch_size = static_cast<wininfer::u32>(std::stoul(std::string(val)));
         }
         if (arg_error) {
             return 1;
@@ -570,6 +607,19 @@ int cmd_run(int argc, char** argv) {
                       << "  prefill_moe_ms=" << p.prefill_moe_ms << "\n"
                       << "  prefill_lm_head_ms=" << p.prefill_lm_head_ms << "\n"
                       << "  prefill_total_ms=" << p.prefill_total_ms << "\n";
+        }
+        if (cfg.indexer_config.stats_enabled || cfg.prefill_stats || cfg.enable_profile) {
+            const auto& p = stats.profile;
+            std::cout << "--- Indexer & PLE Stats ---\n"
+                      << "  indexer_score_ms=" << p.indexer_score_ms
+                      << " indexer_topk_ms=" << p.indexer_topk_ms
+                      << " indexer_gqa_ms=" << p.indexer_gqa_ms << "\n"
+                      << "  indexer_scored_pairs=" << p.indexer_scored_pairs
+                      << " indexer_avx2_calls=" << p.indexer_avx2_calls
+                      << " indexer_cuda_calls=" << p.indexer_cuda_calls << "\n"
+                      << "  ple_hits=" << stats.ple_cache_hits
+                      << " ple_misses=" << stats.ple_cache_misses
+                      << " prefill_ple_ms=" << p.prefill_ple_ms << "\n";
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

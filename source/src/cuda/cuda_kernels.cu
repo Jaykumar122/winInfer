@@ -1278,6 +1278,103 @@ cudaError_t launch_swiglu_mul(const f32* gate,
     return cudaGetLastError();
 }
 
+// ---------------------------------------------------------------------------
+// Sparse-Indexer F32 GEMM: S_out[m * seq_len + t] = dot(Q_sum[m], K_idx[t])
+// Fast path for head_dim == 128: tiles M in chunks of 16 in shared memory,
+// 8 warps per block each processing 1 token t, coalesced K_idx loads,
+// zero shared-memory bank conflicts.
+// ---------------------------------------------------------------------------
+constexpr u32 kIdxMTile = 16;
+
+__global__ void kernel_indexer_score_f32(const f32* __restrict__ Q_sum,
+                                         const f32* __restrict__ K_idx,
+                                         f32* __restrict__ S_out,
+                                         u32 batch_m,
+                                         u32 seq_len,
+                                         u32 head_dim) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 t = blockIdx.x * kWarpsPerBlock + warp_id;
+    const u32 m_base = blockIdx.y * kIdxMTile;
+    const u32 m_count = (batch_m > m_base)
+        ? ((batch_m - m_base < kIdxMTile) ? (batch_m - m_base) : kIdxMTile)
+        : 0u;
+
+    if (head_dim == 128u) {
+        __shared__ f32 s_q[kIdxMTile][128];
+        const u32 total_q = m_count * 128u;
+        for (u32 idx = threadIdx.x; idx < total_q; idx += blockDim.x) {
+            const u32 mi = idx >> 7;
+            const u32 d = idx & 127u;
+            s_q[mi][d] = __ldg(&Q_sum[static_cast<u64>(m_base + mi) * 128u + d]);
+        }
+        __syncthreads();
+
+        if (t >= seq_len) {
+            return;
+        }
+
+        const f32* k_row = K_idx + static_cast<u64>(t) * 128u;
+        const f32 k0 = __ldg(&k_row[lane_id + 0u]);
+        const f32 k1 = __ldg(&k_row[lane_id + 32u]);
+        const f32 k2 = __ldg(&k_row[lane_id + 64u]);
+        const f32 k3 = __ldg(&k_row[lane_id + 96u]);
+
+        f32 acc[kIdxMTile];
+#pragma unroll
+        for (u32 mi = 0; mi < kIdxMTile; ++mi) {
+            acc[mi] = 0.0f;
+        }
+        for (u32 mi = 0; mi < m_count; ++mi) {
+            acc[mi] = s_q[mi][lane_id + 0u] * k0 +
+                      s_q[mi][lane_id + 32u] * k1 +
+                      s_q[mi][lane_id + 64u] * k2 +
+                      s_q[mi][lane_id + 96u] * k3;
+        }
+        for (u32 mi = 0; mi < m_count; ++mi) {
+            const f32 sum = warp_reduce_sum(acc[mi]);
+            if (lane_id == 0u) {
+                S_out[static_cast<u64>(m_base + mi) * seq_len + t] = sum;
+            }
+        }
+        return;
+    }
+
+    if (t >= seq_len) {
+        return;
+    }
+    const f32* k_row = K_idx + static_cast<u64>(t) * head_dim;
+    for (u32 mi = 0; mi < m_count; ++mi) {
+        const f32* q_row = Q_sum + static_cast<u64>(m_base + mi) * head_dim;
+        f32 sum = 0.0f;
+        for (u32 c = lane_id; c < head_dim; c += kWarpSize) {
+            sum += __ldg(&q_row[c]) * __ldg(&k_row[c]);
+        }
+        sum = warp_reduce_sum(sum);
+        if (lane_id == 0u) {
+            S_out[static_cast<u64>(m_base + mi) * seq_len + t] = sum;
+        }
+    }
+}
+
+cudaError_t launch_indexer_score_f32(const f32* Q_sum,
+                                     const f32* K_idx,
+                                     f32* S_out,
+                                     u32 batch_m,
+                                     u32 seq_len,
+                                     u32 head_dim,
+                                     cudaStream_t stream) {
+    if (batch_m == 0 || seq_len == 0 || head_dim == 0) {
+        return cudaSuccess;
+    }
+    const dim3 grid((seq_len + kWarpsPerBlock - 1u) / kWarpsPerBlock,
+                    (batch_m + kIdxMTile - 1u) / kIdxMTile,
+                    1u);
+    kernel_indexer_score_f32<<<grid, kBlockThreads, 0, stream>>>(
+        Q_sum, K_idx, S_out, batch_m, seq_len, head_dim);
+    return cudaGetLastError();
+}
+
 }  // namespace wininfer::cuda::kernels
 
 #endif  // WININFER_ENABLE_CUDA

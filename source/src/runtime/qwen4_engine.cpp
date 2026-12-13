@@ -1092,6 +1092,25 @@ void Qwen4Engine::ensure_batch_buffers(u32 batch_m) {
     qkv_gate_batch_.resize(static_cast<size_t>(batch_m) * (dn_conv_dim + dn_val_dim));
     beta_alpha_batch_.resize(static_cast<size_t>(batch_m) * qwen_cfg_.linear_num_value_heads * 2u);
     ssm_val_batch_.resize(static_cast<size_t>(batch_m) * dn_val_dim);
+
+    const u32 n_gram = qwen_cfg_.ngram_size;
+    const u32 per_gram = qwen_cfg_.heads_per_ngram;
+    const u32 n_heads_ple = (n_gram > 1) ? (n_gram - 1) * per_gram : 0;
+    const u32 ple_hdim = qwen_cfg_.ple_embed_dim;
+    const u64 ple_row_bytes = (ple_hdim > 0)
+        ? cpu::ggml_row_bytes(static_cast<u32>(GGMLType::IQ4_NL), ple_hdim)
+        : 0;
+    ple_offsets_batch_.resize(static_cast<size_t>(batch_m) * n_heads_ple);
+    ple_raw_rows_batch_.resize(static_cast<size_t>(batch_m) * n_heads_ple * ple_row_bytes);
+    ple_emb_batch_.resize(static_cast<size_t>(batch_m) * n_heads_ple * ple_hdim);
+    ple_key_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+    ple_value_batch_.resize(static_cast<size_t>(batch_m) * hs);
+    ple_key_norm_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+    ple_qry_norm_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+    ple_gated_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+    ple_norm_conv_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+    ple_conv_out_batch_.resize(static_cast<size_t>(batch_m) * hc_dim);
+
     allocated_batch_m_ = batch_m;
 }
 
@@ -1309,6 +1328,198 @@ Status Qwen4Engine::run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout
                ple_emb_buf_[0], ple_emb_buf_[1], ple_emb_buf_[2],
                ple_value_buf_[0], ple_value_buf_[1], ple_value_buf_[2],
                ple_conv_out_buf_[0], ple_conv_out_buf_[1], ple_conv_out_buf_[2]);
+    }
+    return Status::ok();
+}
+
+Status Qwen4Engine::run_ple_layer_batch(u32 layer_idx, const u32* token_ids, u32 batch_m, f32* streams_batch) {
+    const size_t base_hist_len = token_history_.size();
+    for (u32 m = 0; m < batch_m; ++m) {
+        token_history_.push_back(token_ids[m]);
+    }
+    if (batch_m == 0 || !ple_pager_ || !ple_pager_->is_open() || !layer_refs_[layer_idx].has_ple) {
+        return Status::ok();
+    }
+    const LayerTensorRefs& lr = layer_refs_[layer_idx];
+    const u32 hs = qwen_cfg_.hidden_size;
+    const u32 hc = qwen_cfg_.hc_count;
+    const u32 hc_dim = hc * hs;
+    const u32 n_gram = qwen_cfg_.ngram_size;
+    const u32 per_gram = qwen_cfg_.heads_per_ngram;
+    const u32 n_heads = (n_gram > 1) ? (n_gram - 1) * per_gram : 0;
+    const u32 hdim = qwen_cfg_.ple_embed_dim;
+    if (n_heads == 0 || qwen_cfg_.ple_layer_multipliers.size() < n_gram ||
+        qwen_cfg_.ple_head_offsets.size() < n_heads ||
+        qwen_cfg_.ple_head_vocab_sizes.size() < n_heads) {
+        return Status::ok();
+    }
+
+    // 1. Compute all batch_m * n_heads n-gram row byte offsets with EOS reset
+    const u32 eos = qwen_cfg_.ple_eos_token_id;
+    const u64 row_bytes = cpu::ggml_row_bytes(static_cast<u32>(GGMLType::IQ4_NL), hdim);
+    for (u32 m = 0; m < batch_m; ++m) {
+        const size_t eff_len = base_hist_len + static_cast<size_t>(m) + 1u;
+        std::fill(ple_ctx_buf_.begin(), ple_ctx_buf_.end(), eos);
+        ple_ctx_buf_[0] = token_history_[eff_len - 1u];
+        bool cut = false;
+        for (u32 s = 1; s < n_gram; ++s) {
+            u32 t = eos;
+            if (!cut && eff_len > s) {
+                t = token_history_[eff_len - 1u - s];
+                if (t == eos) cut = true;
+            } else {
+                cut = true;
+            }
+            ple_ctx_buf_[s] = cut ? eos : t;
+        }
+        u64* off_m = ple_offsets_batch_.data() + static_cast<size_t>(m) * n_heads;
+        for (u32 n = 2; n <= n_gram; ++n) {
+            u64 mixed = static_cast<u64>(ple_ctx_buf_[0]) * qwen_cfg_.ple_layer_multipliers[0];
+            for (u32 j = 1; j < n; ++j) {
+                mixed ^= static_cast<u64>(ple_ctx_buf_[j]) * qwen_cfg_.ple_layer_multipliers[j];
+            }
+            const u32 base = (n - 2) * per_gram;
+            for (u32 g = 0; g < per_gram; ++g) {
+                const u32 hi = base + g;
+                const u64 row_idx = (mixed % qwen_cfg_.ple_head_vocab_sizes[hi]) + qwen_cfg_.ple_head_offsets[hi];
+                off_m[hi] = row_idx * row_bytes;
+            }
+        }
+    }
+
+    // Single batched I/O read across all batch_m * n_heads rows
+    const u32 total_rows = batch_m * n_heads;
+    Status rst = ple_pager_->read_rows_batch(
+        ple_offsets_batch_.data(), total_rows, row_bytes, ple_raw_rows_batch_.data());
+    if (!rst.is_ok()) return rst;
+
+    // Parallel IQ4_NL dequantization across batch_m * n_heads rows
+    if (total_rows >= 4u && pool_) {
+        std::atomic<bool> dequant_ok{true};
+        pool_->parallel_for(0, total_rows, [&](u64 idx) {
+            const size_t r = static_cast<size_t>(idx);
+            Status dst = dequantize_row_to_f32(
+                GGMLType::IQ4_NL,
+                ple_raw_rows_batch_.data() + r * row_bytes,
+                ple_emb_batch_.data() + r * hdim,
+                hdim);
+            if (!dst.is_ok()) {
+                dequant_ok.store(false, std::memory_order_relaxed);
+            }
+        });
+        if (!dequant_ok.load(std::memory_order_relaxed)) {
+            return Status::error(StatusCode::InternalError, "IQ4_NL dequantize_row_to_f32 failed in run_ple_layer_batch");
+        }
+    } else {
+        for (u32 r = 0; r < total_rows; ++r) {
+            Status dst = dequantize_row_to_f32(
+                GGMLType::IQ4_NL,
+                ple_raw_rows_batch_.data() + static_cast<size_t>(r) * row_bytes,
+                ple_emb_batch_.data() + static_cast<size_t>(r) * hdim,
+                hdim);
+            if (!dst.is_ok()) return dst;
+        }
+    }
+
+    // 2. Batched projections: key [batch_m, hc_dim] and value [batch_m, hs]
+    Status st = gemm_tensor_ref(lr.ple_key, ple_emb_batch_.data(), ple_key_batch_.data(), batch_m, hc_dim, n_heads * hdim);
+    if (!st.is_ok()) return st;
+    st = gemm_tensor_ref(lr.ple_value, ple_emb_batch_.data(), ple_value_batch_.data(), batch_m, hs, n_heads * hdim);
+    if (!st.is_ok()) return st;
+
+    // 3. Parallel grouped RMSNorms (ple_nk, ple_nq, dot+sigmoid gate, ple_nc) across m = 0..batch_m-1
+    const f32 inv_sqrt_hs = 1.0f / std::sqrt(static_cast<f32>(hs));
+    auto norm_and_gate_token = [&](u32 m) {
+        const f32* key_m = ple_key_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        const f32* val_m = ple_value_batch_.data() + static_cast<size_t>(m) * hs;
+        const f32* strm_m = streams_batch + static_cast<size_t>(m) * hc_dim;
+        f32* key_norm_m = ple_key_norm_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        f32* qry_norm_m = ple_qry_norm_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        f32* gated_m = ple_gated_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        f32* norm_conv_m = ple_norm_conv_batch_.data() + static_cast<size_t>(m) * hc_dim;
+
+        for (u32 c = 0; c < hc; ++c) {
+            const size_t off = static_cast<size_t>(c) * hs;
+            cpu::rmsnorm_avx2(key_m + off, lr.ple_nk + off, key_norm_m + off, hs, qwen_cfg_.rms_norm_eps);
+            cpu::rmsnorm_avx2(strm_m + off, lr.ple_nq + off, qry_norm_m + off, hs, qwen_cfg_.rms_norm_eps);
+            f32 dot = 0.0f;
+            for (u32 i = 0; i < hs; ++i) {
+                dot += key_norm_m[off + i] * qry_norm_m[off + i];
+            }
+            const f32 s = dot * inv_sqrt_hs;
+            const f32 mag = std::sqrt((std::max)(std::abs(s), 1e-6f));
+            const f32 sgn = (s > 0.0f) ? 1.0f : ((s < 0.0f) ? -1.0f : 0.0f);
+            const f32 gate = 1.0f / (1.0f + std::exp(-(sgn * mag)));
+            for (u32 i = 0; i < hs; ++i) {
+                gated_m[off + i] = val_m[i] * gate;
+            }
+            cpu::rmsnorm_avx2(gated_m + off, lr.ple_nc + off, norm_conv_m + off, hs, qwen_cfg_.rms_norm_eps);
+        }
+    };
+    if (batch_m >= 4u && pool_) {
+        pool_->parallel_for(0, batch_m, [&](u64 m_idx) {
+            norm_and_gate_token(static_cast<u32>(m_idx));
+        });
+    } else {
+        for (u32 m = 0; m < batch_m; ++m) {
+            norm_and_gate_token(m);
+        }
+    }
+
+    // 4. Sequential 4-tap dilated depthwise causal conv1d (kern=4, dil=ngram_size=3) over m = 0..batch_m-1
+    const u32 kern = qwen_cfg_.ple_conv_kernel_size;
+    const u32 dil = n_gram;
+    const u32 ring_len = static_cast<u32>(ple_conv_buf_.size() / hc_dim);
+    std::fill(ple_conv_out_batch_.begin(),
+              ple_conv_out_batch_.begin() + static_cast<size_t>(batch_m) * hc_dim,
+              0.0f);
+
+    for (u32 m = 0; m < batch_m; ++m) {
+        const size_t eff_len = base_hist_len + static_cast<size_t>(m) + 1u;
+        const f32* norm_conv_m = ple_norm_conv_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        f32* conv_out_m = ple_conv_out_batch_.data() + static_cast<size_t>(m) * hc_dim;
+
+        std::memcpy(ple_conv_buf_.data() + static_cast<size_t>(ple_conv_pos_) * hc_dim,
+                    norm_conv_m, hc_dim * sizeof(f32));
+
+        for (u32 k = 0; k < kern; ++k) {
+            const u32 lag = (kern - 1 - k) * dil;
+            if (lag <= eff_len - 1u) {
+                const u32 slot = (ple_conv_pos_ + ring_len - (lag % ring_len)) % ring_len;
+                const f32* hist_ptr = ple_conv_buf_.data() + static_cast<size_t>(slot) * hc_dim;
+                for (u32 c = 0; c < hc_dim; ++c) {
+                    conv_out_m[c] += hist_ptr[c] * ple_conv1d_f32_[static_cast<size_t>(c) * kern + k];
+                }
+            }
+        }
+        ple_conv_pos_ = (ple_conv_pos_ + 1u) % ring_len;
+    }
+
+    // Parallel SiLU + residual add into streams_batch
+    auto silu_and_add_token = [&](u32 m) {
+        f32* conv_out_m = ple_conv_out_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        const f32* gated_m = ple_gated_batch_.data() + static_cast<size_t>(m) * hc_dim;
+        f32* strm_m = streams_batch + static_cast<size_t>(m) * hc_dim;
+        cpu::fast_silu_inplace_avx2(conv_out_m, hc_dim);
+        for (u32 c = 0; c < hc_dim; ++c) {
+            strm_m[c] += gated_m[c] + conv_out_m[c];
+        }
+    };
+    if (batch_m >= 4u && pool_) {
+        pool_->parallel_for(0, batch_m, [&](u64 m_idx) {
+            silu_and_add_token(static_cast<u32>(m_idx));
+        });
+    } else {
+        for (u32 m = 0; m < batch_m; ++m) {
+            silu_and_add_token(m);
+        }
+    }
+
+    if (cfg_.dump_trace && base_hist_len == 0) {
+        printf("[TRACE] L1 ple_embd=[%.4f, %.4f, %.4f] ple_val=[%.4f, %.4f, %.4f] ple_conv=[%.4f, %.4f, %.4f]\n",
+               ple_emb_batch_[0], ple_emb_batch_[1], ple_emb_batch_[2],
+               ple_value_batch_[0], ple_value_batch_[1], ple_value_batch_[2],
+               ple_conv_out_batch_[0], ple_conv_out_batch_[1], ple_conv_out_batch_[2]);
     }
     return Status::ok();
 }
@@ -1760,16 +1971,21 @@ Status Qwen4Engine::forward_tokens_batch(
 
         if (qwen_cfg_.has_ple_layer(l)) {
             const auto t_ple0 = std::chrono::steady_clock::now();
-            for (u32 m = 0; m < batch_m; ++m) {
-                token_history_.push_back(token_ids[m]);
-                std::memcpy(streams_.data(), streams_batch_.data() + static_cast<size_t>(m) * hc_dim,
-                            hc_dim * sizeof(f32));
-                Status st = run_ple_layer(l, streams_);
+            if (!save_mtp_checkpoints && batch_m > 1u && cfg_.ple_batch_size > 1u) {
+                Status st = run_ple_layer_batch(l, token_ids, batch_m, streams_batch_.data());
                 if (!st.is_ok()) return st;
-                std::memcpy(streams_batch_.data() + static_cast<size_t>(m) * hc_dim, streams_.data(),
-                            hc_dim * sizeof(f32));
-                if (save_mtp_checkpoints && (m + 1u < batch_m)) {
-                    capture_mtp_ple_ckpt(m);
+            } else {
+                for (u32 m = 0; m < batch_m; ++m) {
+                    token_history_.push_back(token_ids[m]);
+                    std::memcpy(streams_.data(), streams_batch_.data() + static_cast<size_t>(m) * hc_dim,
+                                hc_dim * sizeof(f32));
+                    Status st = run_ple_layer(l, streams_);
+                    if (!st.is_ok()) return st;
+                    std::memcpy(streams_batch_.data() + static_cast<size_t>(m) * hc_dim, streams_.data(),
+                                hc_dim * sizeof(f32));
+                    if (save_mtp_checkpoints && (m + 1u < batch_m)) {
+                        capture_mtp_ple_ckpt(m);
+                    }
                 }
             }
             history_pushed = true;
@@ -1827,7 +2043,9 @@ Status Qwen4Engine::forward_tokens_batch(
                     v_batch_.data(),
                     has_idx ? idx_q_batch_.data() : nullptr,
                     has_idx ? idx_k_batch_.data() : nullptr,
-                    attn_val_batch_.data());
+                    attn_val_batch_.data(),
+                    &cfg_.indexer_config,
+                    cuda_.get());
                 if (!st.is_ok()) return st;
             } else {
                 for (u32 m = 0; m < batch_m; ++m) {
@@ -2305,6 +2523,23 @@ Result<std::string> Qwen4Engine::generate(
     active_profile_.moe_routed_b1_ms = moe_ws_.routed_b1_ms;
     active_profile_.moe_routed_b2_ms = moe_ws_.routed_b2_ms;
     active_profile_.moe_shared_ms = moe_ws_.shared_ms;
+    active_profile_.indexer_score_ms = 0.0;
+    active_profile_.indexer_topk_ms = 0.0;
+    active_profile_.indexer_gqa_ms = 0.0;
+    active_profile_.indexer_scored_pairs = 0;
+    active_profile_.indexer_avx2_calls = 0;
+    active_profile_.indexer_cuda_calls = 0;
+    for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+        if (qwen_cfg_.is_full_attention_layer(l)) {
+            const auto& ist = kv_states_[l].indexer_stats;
+            active_profile_.indexer_score_ms += ist.score_ms;
+            active_profile_.indexer_topk_ms += ist.topk_ms;
+            active_profile_.indexer_gqa_ms += ist.gqa_ms;
+            active_profile_.indexer_scored_pairs += ist.total_scored_pairs;
+            active_profile_.indexer_avx2_calls += ist.avx2_calls;
+            active_profile_.indexer_cuda_calls += ist.cuda_calls;
+        }
+    }
     out_stats.profile = active_profile_;
     out_stats.decode_ms = elapsed_ms(t_dec0);
     out_stats.generated_tokens = static_cast<u32>(generated_ids.size());

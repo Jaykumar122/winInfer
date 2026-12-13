@@ -12,7 +12,36 @@ namespace wininfer::kv {
 class KvHierarchy;
 }
 
+namespace wininfer::cuda {
+class CudaBackend;
+}
+
 namespace wininfer::attention {
+
+enum class IndexerBackend : u8 {
+    Reference = 0,
+    Avx2 = 1,
+    Cuda = 2,
+    Auto = 3
+};
+
+struct IndexerConfig {
+    IndexerBackend backend = IndexerBackend::Auto;
+    u32 tile_size = 64;
+    u32 batch_size = 32;
+    u64 gpu_budget_mb = 64;
+    u32 threads = 0;
+    bool stats_enabled = false;
+};
+
+struct IndexerStats {
+    f64 score_ms = 0.0;
+    f64 topk_ms = 0.0;
+    f64 gqa_ms = 0.0;
+    u64 total_scored_pairs = 0;
+    u64 avx2_calls = 0;
+    u64 cuda_calls = 0;
+};
 
 struct KvCacheLayer {
     u32 max_seq = 0;
@@ -48,6 +77,9 @@ struct KvCacheLayer {
     std::vector<u32> block_prefetch_scratch;
     std::vector<f32> k_gather_scratch;
     std::vector<f32> v_gather_scratch;
+    std::vector<f32> idx_q_sum_scratch;
+    std::vector<f32> idx_scores_scratch;
+    IndexerStats indexer_stats{};
 
     Status init(
         u32 in_max_seq,
@@ -58,7 +90,10 @@ struct KvCacheLayer {
         kv::KvHierarchy* in_hierarchy = nullptr,
         u32 in_kv_layer_index = 0);
 
-    void reset() noexcept { seq_len = 0; }
+    void reset() noexcept {
+        seq_len = 0;
+        indexer_stats = {};
+    }
     void truncate(u32 new_seq_len) noexcept {
         if (seq_len > new_seq_len) {
             seq_len = new_seq_len;
@@ -179,7 +214,9 @@ Status qwen_sparse_attention_batch(
     const f32* v_batch,
     const f32* idx_q_batch,
     const f32* idx_k_batch,
-    f32* out_batch);
+    f32* out_batch,
+    const IndexerConfig* indexer_cfg = nullptr,
+    cuda::CudaBackend* cuda_backend = nullptr);
 
 // Full layer wrapper including quantized Q/K/V/gate/indexer/output projections.
 Status qwen_sparse_attention_layer(

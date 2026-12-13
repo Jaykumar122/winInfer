@@ -76,6 +76,9 @@ struct EngineConfig {
     bool raw_prompt = false;
     bool enable_profile = false;
     kv::KvMemoryConfig kv_config{};
+    attention::IndexerConfig indexer_config{};
+    bool ple_prefetch = true;
+    u32 ple_batch_size = 32;
 };
 
 struct RuntimeProfile {
@@ -105,6 +108,12 @@ struct RuntimeProfile {
     f64 prefill_moe_ms = 0.0;
     f64 prefill_lm_head_ms = 0.0;
     f64 decode_forward_ms = 0.0;
+    f64 indexer_score_ms = 0.0;
+    f64 indexer_topk_ms = 0.0;
+    f64 indexer_gqa_ms = 0.0;
+    u64 indexer_scored_pairs = 0;
+    u64 indexer_avx2_calls = 0;
+    u64 indexer_cuda_calls = 0;
 };
 
 struct GenerationStats {
@@ -292,6 +301,7 @@ private:
         const std::vector<f32>& inject,
         std::vector<f32>& streams_inout);
     Status run_ple_layer(u32 layer_idx, std::vector<f32>& streams_inout);
+    Status run_ple_layer_batch(u32 layer_idx, const u32* token_ids, u32 batch_m, f32* streams_batch);
 
     EngineConfig cfg_;
     qwen4::Qwen4Config qwen_cfg_;
@@ -383,6 +393,16 @@ private:
     std::vector<f32> qkv_gate_batch_;
     std::vector<f32> beta_alpha_batch_;
     std::vector<f32> ssm_val_batch_;
+    std::vector<u64> ple_offsets_batch_;
+    std::vector<u8> ple_raw_rows_batch_;
+    std::vector<f32> ple_emb_batch_;
+    std::vector<f32> ple_key_batch_;
+    std::vector<f32> ple_value_batch_;
+    std::vector<f32> ple_key_norm_batch_;
+    std::vector<f32> ple_qry_norm_batch_;
+    std::vector<f32> ple_gated_batch_;
+    std::vector<f32> ple_norm_conv_batch_;
+    std::vector<f32> ple_conv_out_batch_;
 
     // Optional MTP sidecar state & verification scratch
     bool mtp_loaded_ = false;

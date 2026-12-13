@@ -4,14 +4,18 @@
 
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/ops_ref.hpp"
+#include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/kv/kv_hierarchy.hpp"
 
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -133,6 +137,7 @@ Status KvCacheLayer::init(
     seq_len = 0;
     hierarchy = in_hierarchy;
     kv_layer_index = in_kv_layer_index;
+    indexer_stats = {};
 
     if (hierarchy == nullptr) {
         const u64 kv_elems = static_cast<u64>(max_seq) * num_kv_heads * head_dim;
@@ -553,7 +558,9 @@ Status qwen_sparse_attention_batch(
     const f32* v_batch,
     const f32* idx_q_batch,
     const f32* idx_k_batch,
-    f32* out_batch) {
+    f32* out_batch,
+    const IndexerConfig* indexer_cfg,
+    cuda::CudaBackend* cuda_backend) {
     if (batch_m == 0) {
         return Status::ok();
     }
@@ -622,7 +629,8 @@ Status qwen_sparse_attention_batch(
     const f32 attn_scale = 1.0f / std::sqrt(static_cast<f32>(params.head_dim));
     const u64 kv_stride = static_cast<u64>(params.num_kv_heads) * params.head_dim;
 
-    // Step 3: Per-token causal sparse attention + GQA + sigmoid output gate
+    if (indexer_cfg != nullptr && indexer_cfg->backend == IndexerBackend::Reference) {
+    // Step 3 (Reference): Per-token causal sparse attention + GQA + sigmoid output gate
     for (u32 m = 0; m < batch_m; ++m) {
         const u32 active_seq_len = start_pos + m + 1u;
         const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
@@ -833,6 +841,388 @@ Status qwen_sparse_attention_batch(
                 run_head(h);
             }
         }
+    }
+
+    return Status::ok();
+    }  // end Reference backend
+
+    // Fast path: Avx2 / Cuda / Auto
+    const IndexerConfig cfg = (indexer_cfg != nullptr) ? *indexer_cfg : IndexerConfig{};
+    const bool stats_on = cfg.stats_enabled;
+    const u32 max_active_seq_len = start_pos + batch_m;
+    const bool can_use_indexer =
+        cache.has_indexer() && idx_q_batch != nullptr &&
+        params.indexer_n_heads > 0 && params.indexer_kv_heads > 0 &&
+        (params.indexer_n_heads % params.indexer_kv_heads) == 0;
+    const bool need_indexer_for_batch =
+        (params.indexer_budget > 0 && max_active_seq_len > params.indexer_budget && can_use_indexer);
+
+    using Clock = std::chrono::steady_clock;
+    const auto elapsed_ms = [](Clock::time_point t0, Clock::time_point t1) -> f64 {
+        return std::chrono::duration<f64, std::milli>(t1 - t0).count();
+    };
+
+    // Stage 1: 4x-Reduced Indexer Scoring
+    if (need_indexer_for_batch) {
+        const auto t_score_0 = stats_on ? Clock::now() : Clock::time_point{};
+        cache.idx_scores_scratch.resize(static_cast<size_t>(batch_m) * max_active_seq_len);
+
+        if (params.indexer_kv_heads == 1) {
+            const u32 idx_head_dim = params.indexer_head_dim;
+            const f32 idx_scale = 1.0f / std::sqrt(static_cast<f32>(idx_head_dim));
+            cache.idx_q_sum_scratch.resize(static_cast<size_t>(batch_m) * idx_head_dim);
+
+            for (u32 m = 0; m < batch_m; ++m) {
+                const f32* iq_m = idx_q_batch + static_cast<u64>(m) * iq_dim;
+                f32* q_sum_m = cache.idx_q_sum_scratch.data() + static_cast<u64>(m) * idx_head_dim;
+                std::memcpy(q_sum_m, iq_m, static_cast<size_t>(idx_head_dim) * sizeof(f32));
+                for (u32 ih = 1; ih < params.indexer_n_heads; ++ih) {
+                    const f32* iq_h = iq_m + static_cast<u64>(ih) * idx_head_dim;
+                    for (u32 d = 0; d < idx_head_dim; ++d) {
+                        q_sum_m[d] += iq_h[d];
+                    }
+                }
+                for (u32 d = 0; d < idx_head_dim; ++d) {
+                    q_sum_m[d] *= idx_scale;
+                }
+            }
+
+            const bool try_cuda = (cfg.backend == IndexerBackend::Cuda &&
+                                   cuda_backend != nullptr && cuda_backend->is_available());
+
+            bool used_cuda = false;
+            if (try_cuda) {
+                const Status cst = cuda_backend->indexer_score_sync(
+                    cache.idx_q_sum_scratch.data(),
+                    cache.indexer_k_cache.data(),
+                    cache.idx_scores_scratch.data(),
+                    batch_m,
+                    max_active_seq_len,
+                    idx_head_dim,
+                    cfg.gpu_budget_mb);
+                if (cst.is_ok()) {
+                    used_cuda = true;
+                    if (stats_on) {
+                        ++cache.indexer_stats.cuda_calls;
+                    }
+                }
+            }
+
+            if (!used_cuda) {
+                if (stats_on) {
+                    ++cache.indexer_stats.avx2_calls;
+                }
+                const u32 tile_size = (cfg.tile_size > 0u) ? cfg.tile_size : 64u;
+                const u32 num_t_tiles = (max_active_seq_len + tile_size - 1u) / tile_size;
+                pool.parallel_for(0, num_t_tiles, [&](u64 tile_idx) {
+                    const u32 t_begin = static_cast<u32>(tile_idx) * tile_size;
+                    const u32 t_end = (std::min)(max_active_seq_len, t_begin + tile_size);
+                    for (u32 t = t_begin; t < t_end; ++t) {
+                        const f32* ik_t = cache.indexer_k_at(t);
+                        const u32 m_start = (t > start_pos) ? (t - start_pos) : 0u;
+                        for (u32 m = m_start; m < batch_m; ++m) {
+                            const f32* q_sum_m =
+                                cache.idx_q_sum_scratch.data() + static_cast<u64>(m) * idx_head_dim;
+                            cache.idx_scores_scratch[static_cast<u64>(m) * max_active_seq_len + t] =
+                                dot_f32_avx2(q_sum_m, ik_t, idx_head_dim);
+                        }
+                    }
+                });
+            }
+        } else {
+            if (stats_on) {
+                ++cache.indexer_stats.avx2_calls;
+            }
+            const u32 idx_group = params.indexer_n_heads / params.indexer_kv_heads;
+            const f32 idx_scale = 1.0f / std::sqrt(static_cast<f32>(params.indexer_head_dim));
+            pool.parallel_for(0, max_active_seq_len, [&](u64 t_idx) {
+                const u32 t = static_cast<u32>(t_idx);
+                const f32* ik_t = cache.indexer_k_at(t);
+                const u32 m_start = (t > start_pos) ? (t - start_pos) : 0u;
+                for (u32 m = m_start; m < batch_m; ++m) {
+                    const f32* idx_q = idx_q_batch + static_cast<u64>(m) * iq_dim;
+                    f32 total_score = 0.0f;
+                    for (u32 ih = 0; ih < params.indexer_n_heads; ++ih) {
+                        const u32 ikv = ih / idx_group;
+                        const f32* iq_h = idx_q + static_cast<u64>(ih) * params.indexer_head_dim;
+                        const f32* ik_h = ik_t + static_cast<u64>(ikv) * params.indexer_head_dim;
+                        total_score += dot_f32_avx2(iq_h, ik_h, params.indexer_head_dim) * idx_scale;
+                    }
+                    cache.idx_scores_scratch[static_cast<u64>(m) * max_active_seq_len + t] = total_score;
+                }
+            });
+        }
+
+        if (stats_on) {
+            const auto t_score_1 = Clock::now();
+            cache.indexer_stats.score_ms += elapsed_ms(t_score_0, t_score_1);
+            for (u32 m = 0; m < batch_m; ++m) {
+                const u32 active_seq_len = start_pos + m + 1u;
+                if (active_seq_len > params.indexer_budget) {
+                    cache.indexer_stats.total_scored_pairs += active_seq_len;
+                }
+            }
+        }
+    }
+
+    // Stage 2: Parallel Exact Top-K
+    const auto t_topk_0 = stats_on ? Clock::now() : Clock::time_point{};
+    std::vector<std::vector<u32>> batch_selected(batch_m);
+    pool.parallel_for_range(0, batch_m, [&](u64 m_begin, u64 m_end) {
+        std::vector<std::pair<f32, u32>> scored;
+        for (u64 m_idx = m_begin; m_idx < m_end; ++m_idx) {
+            const u32 m = static_cast<u32>(m_idx);
+            const u32 active_seq_len = start_pos + m + 1u;
+            auto& selected = batch_selected[m];
+
+            if (params.indexer_budget == 0 || active_seq_len <= params.indexer_budget) {
+                selected.resize(active_seq_len);
+                for (u32 t = 0; t < active_seq_len; ++t) {
+                    selected[t] = t;
+                }
+            } else if (can_use_indexer) {
+                scored.resize(active_seq_len);
+                const f32* scores_m =
+                    cache.idx_scores_scratch.data() + static_cast<u64>(m) * max_active_seq_len;
+                for (u32 t = 0; t + 1u < active_seq_len; ++t) {
+                    scored[t] = {scores_m[t], t};
+                }
+                scored[active_seq_len - 1u] = {1e30f, active_seq_len - 1u};
+
+                const u32 k_keep = params.indexer_budget;
+                std::nth_element(
+                    scored.begin(),
+                    scored.begin() + static_cast<std::ptrdiff_t>(k_keep),
+                    scored.end(),
+                    [](const std::pair<f32, u32>& a, const std::pair<f32, u32>& b) {
+                        if (a.first != b.first) {
+                            return a.first > b.first;
+                        }
+                        return a.second > b.second;
+                    });
+
+                selected.resize(k_keep);
+                for (u32 i = 0; i < k_keep; ++i) {
+                    selected[i] = scored[i].second;
+                }
+                std::sort(selected.begin(), selected.end());
+            } else {
+                const u32 start = active_seq_len - params.indexer_budget;
+                selected.resize(params.indexer_budget);
+                for (u32 i = 0; i < params.indexer_budget; ++i) {
+                    selected[i] = start + i;
+                }
+            }
+        }
+    });
+    if (stats_on) {
+        cache.indexer_stats.topk_ms += elapsed_ms(t_topk_0, Clock::now());
+    }
+
+    // Stage 3: Parallel KV-Head-Shared GQA
+    const auto t_gqa_0 = stats_on ? Clock::now() : Clock::time_point{};
+    u32 hier_block_size = 0;
+    std::vector<u32> bidx_to_slot;
+    std::vector<u32> slot_tokens;
+    u64 hier_block_elems = 0;
+    if (cache.hierarchy != nullptr) {
+        hier_block_size = cache.hierarchy->block_size_tokens();
+        if (hier_block_size == 0) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "qwen_sparse_attention_batch: invalid KvHierarchy block_size_tokens");
+        }
+        hier_block_elems = static_cast<u64>(hier_block_size) * kv_stride;
+        auto& unique_blocks = cache.block_prefetch_scratch;
+        unique_blocks.clear();
+        u32 max_bidx = 0;
+        for (u32 m = 0; m < batch_m; ++m) {
+            for (const u32 t : batch_selected[m]) {
+                const u32 bidx = t / hier_block_size;
+                unique_blocks.push_back(bidx);
+                if (bidx > max_bidx) {
+                    max_bidx = bidx;
+                }
+            }
+        }
+        if (!unique_blocks.empty()) {
+            std::sort(unique_blocks.begin(), unique_blocks.end());
+            unique_blocks.erase(std::unique(unique_blocks.begin(), unique_blocks.end()),
+                                unique_blocks.end());
+            st = cache.hierarchy->prefetch_blocks(cache.kv_layer_index, unique_blocks);
+            if (!st.is_ok()) {
+                return st;
+            }
+            bidx_to_slot.assign(static_cast<size_t>(max_bidx) + 1u,
+                                (std::numeric_limits<u32>::max)());
+            slot_tokens.resize(unique_blocks.size(), 0u);
+            cache.k_gather_scratch.resize(static_cast<size_t>(unique_blocks.size()) *
+                                          hier_block_elems);
+            cache.v_gather_scratch.resize(static_cast<size_t>(unique_blocks.size()) *
+                                          hier_block_elems);
+            for (u32 slot = 0; slot < static_cast<u32>(unique_blocks.size()); ++slot) {
+                const u32 bidx = unique_blocks[slot];
+                bidx_to_slot[bidx] = slot;
+                const f32* bk_ptr = nullptr;
+                const f32* bv_ptr = nullptr;
+                u32 b_tc = 0;
+                st = cache.hierarchy->get_block_view(
+                    cache.kv_layer_index, bidx, bk_ptr, bv_ptr, b_tc);
+                if (!st.is_ok()) {
+                    return st;
+                }
+                if (b_tc > hier_block_size || bk_ptr == nullptr || bv_ptr == nullptr) {
+                    return Status::error(StatusCode::BoundsError,
+                                         "qwen_sparse_attention_batch: invalid block view");
+                }
+                slot_tokens[slot] = b_tc;
+                const size_t copy_bytes =
+                    static_cast<size_t>(b_tc) * kv_stride * sizeof(f32);
+                std::memcpy(cache.k_gather_scratch.data() + static_cast<u64>(slot) * hier_block_elems,
+                            bk_ptr,
+                            copy_bytes);
+                std::memcpy(cache.v_gather_scratch.data() + static_cast<u64>(slot) * hier_block_elems,
+                            bv_ptr,
+                            copy_bytes);
+            }
+        }
+    }
+
+    const u64 total_gqa_tasks = static_cast<u64>(batch_m) * params.num_kv_heads;
+    std::atomic<bool> has_gqa_err{false};
+    Status gqa_err = Status::ok();
+    std::mutex gqa_err_mutex;
+
+    pool.parallel_for_range(0, total_gqa_tasks, [&](u64 task_begin, u64 task_end) {
+        std::vector<f32> logits_buf;
+        std::vector<f32> probs_buf;
+
+        for (u64 task_idx = task_begin; task_idx < task_end; ++task_idx) {
+            if (has_gqa_err.load(std::memory_order_relaxed)) {
+                return;
+            }
+
+            const u32 m = static_cast<u32>(task_idx / params.num_kv_heads);
+            const u32 kv_h = static_cast<u32>(task_idx % params.num_kv_heads);
+            const auto& selected = batch_selected[m];
+            const u32 n_selected = static_cast<u32>(selected.size());
+            const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
+            f32* out = out_batch + static_cast<u64>(m) * q_dim;
+            const u32 h_base = kv_h * group_size;
+
+            if (n_selected == 0) {
+                for (u32 g = 0; g < group_size; ++g) {
+                    std::memset(out + static_cast<u64>(h_base + g) * params.head_dim,
+                                0,
+                                static_cast<size_t>(params.head_dim) * sizeof(f32));
+                }
+                continue;
+            }
+
+            logits_buf.resize(static_cast<size_t>(group_size) * n_selected);
+            probs_buf.resize(static_cast<size_t>(group_size) * n_selected);
+            const u64 head_off = static_cast<u64>(kv_h) * params.head_dim;
+
+            if (cache.hierarchy == nullptr) {
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const u32 t = selected[i];
+                    const f32* k_t = cache.k_at(t) + head_off;
+                    for (u32 g = 0; g < group_size; ++g) {
+                        const f32* q_g = qgm + static_cast<u64>(h_base + g) * 2ULL * params.head_dim;
+                        logits_buf[static_cast<size_t>(g) * n_selected + i] =
+                            dot_f32_avx2(q_g, k_t, params.head_dim) * attn_scale;
+                    }
+                }
+
+                for (u32 g = 0; g < group_size; ++g) {
+                    cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
+                                     &probs_buf[static_cast<size_t>(g) * n_selected],
+                                     n_selected);
+                    std::memset(out + static_cast<u64>(h_base + g) * params.head_dim,
+                                0,
+                                static_cast<size_t>(params.head_dim) * sizeof(f32));
+                }
+
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const u32 t = selected[i];
+                    const f32* v_t = cache.v_at(t) + head_off;
+                    for (u32 g = 0; g < group_size; ++g) {
+                        f32* out_g = out + static_cast<u64>(h_base + g) * params.head_dim;
+                        fmadd_vec_f32_avx2(out_g,
+                                           v_t,
+                                           probs_buf[static_cast<size_t>(g) * n_selected + i],
+                                           params.head_dim);
+                    }
+                }
+            } else {
+                const f32* k_base = cache.k_gather_scratch.data();
+                const f32* v_base = cache.v_gather_scratch.data();
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const u32 t = selected[i];
+                    const u32 bidx = t / hier_block_size;
+                    const u32 offset = t % hier_block_size;
+                    const u32 slot = bidx_to_slot[bidx];
+                    if (slot == (std::numeric_limits<u32>::max)() || offset >= slot_tokens[slot]) {
+                        std::lock_guard<std::mutex> lock(gqa_err_mutex);
+                        if (!has_gqa_err.load(std::memory_order_relaxed)) {
+                            gqa_err = Status::error(
+                                StatusCode::BoundsError,
+                                "qwen_sparse_attention_batch: token offset out of block bounds");
+                            has_gqa_err.store(true, std::memory_order_release);
+                        }
+                        return;
+                    }
+                    const f32* k_t = k_base + static_cast<u64>(slot) * hier_block_elems +
+                                     static_cast<u64>(offset) * kv_stride + head_off;
+                    for (u32 g = 0; g < group_size; ++g) {
+                        const f32* q_g =
+                            qgm + static_cast<u64>(h_base + g) * 2ULL * params.head_dim;
+                        logits_buf[static_cast<size_t>(g) * n_selected + i] =
+                            dot_f32_avx2(q_g, k_t, params.head_dim) * attn_scale;
+                    }
+                }
+
+                for (u32 g = 0; g < group_size; ++g) {
+                    cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
+                                     &probs_buf[static_cast<size_t>(g) * n_selected],
+                                     n_selected);
+                    std::memset(out + static_cast<u64>(h_base + g) * params.head_dim,
+                                0,
+                                static_cast<size_t>(params.head_dim) * sizeof(f32));
+                }
+
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const u32 t = selected[i];
+                    const u32 slot = bidx_to_slot[t / hier_block_size];
+                    const u32 offset = t % hier_block_size;
+                    const f32* v_t = v_base + static_cast<u64>(slot) * hier_block_elems +
+                                     static_cast<u64>(offset) * kv_stride + head_off;
+                    for (u32 g = 0; g < group_size; ++g) {
+                        f32* out_g = out + static_cast<u64>(h_base + g) * params.head_dim;
+                        fmadd_vec_f32_avx2(out_g,
+                                           v_t,
+                                           probs_buf[static_cast<size_t>(g) * n_selected + i],
+                                           params.head_dim);
+                    }
+                }
+            }
+
+            for (u32 g = 0; g < group_size; ++g) {
+                const f32* gate_g =
+                    qgm + (static_cast<u64>(h_base + g) * 2ULL + 1ULL) * params.head_dim;
+                f32* out_g = out + static_cast<u64>(h_base + g) * params.head_dim;
+                for (u32 d = 0; d < params.head_dim; ++d) {
+                    out_g[d] *= sigmoid_scalar(gate_g[d]);
+                }
+            }
+        }
+    });
+
+    if (has_gqa_err.load(std::memory_order_acquire)) {
+        return gqa_err;
+    }
+
+    if (stats_on) {
+        cache.indexer_stats.gqa_ms += elapsed_ms(t_gqa_0, Clock::now());
     }
 
     return Status::ok();
