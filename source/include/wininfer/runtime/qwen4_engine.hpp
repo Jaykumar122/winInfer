@@ -64,6 +64,7 @@ struct EngineConfig {
     bool mtp_cascade_utility = false;
     std::filesystem::path dflash2_model_path;  // Campaign 022: opt-in only; empty = disabled (MTP K=2 default)
     u32 dflash2_threads = 6;
+    bool dflash2_speculative = false;          // Campaign 023: opt-in actual speculative verify/commit/rollback
     bool enable_expert_predictor = false;
     bool enable_routing_stats = false;
     bool enable_speculative_prefetch = false;
@@ -169,10 +170,15 @@ struct GenerationStats {
     f64 mtp_accept_rate = 0.0;
     f64 mtp_accept_tok_per_s = 0.0;
     bool dflash2_enabled = false;
+    bool dflash2_speculative_active = false;
     bool dflash2_hc_capture_complete = false;
     f64 dflash2_load_ms = 0.0;
     f64 dflash2_draft_ms = 0.0;
+    f64 dflash2_verify_ms = 0.0;
     u64 dflash2_draft_blocks = 0;
+    u64 dflash2_total_drafts = 0;
+    u64 dflash2_accepted_drafts = 0;
+    u64 dflash2_rollbacks = 0;
     moe::PredictorStats routing_stats{};
     moe::ExpertCacheStats expert_cache_stats{};
     struct PhysicalMemoryStats {
@@ -469,6 +475,7 @@ private:
     dflash2::DFlash2FeatureCapture dflash2_capture_;
     std::vector<f32> dflash2_hidden_ws_;
     std::vector<f32> dflash2_gate_ws_;
+    std::vector<f32> dflash2_verify_logits_;
 };
 
 }  // namespace wininfer::runtime

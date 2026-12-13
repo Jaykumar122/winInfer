@@ -471,6 +471,9 @@ int cmd_run(int argc, char** argv) {
         if (a == "--dflash2-threads" && i + 1 < argc) {
             cfg.dflash2_threads = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         }
+        if (a == "--dflash2-speculative") {
+            cfg.dflash2_speculative = true;
+        }
         if (a == "--routing-stats") {
             cfg.enable_routing_stats = true;
         }
@@ -597,10 +600,21 @@ int cmd_run(int argc, char** argv) {
         }
         if (stats.dflash2_enabled) {
             std::cout << "--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---\n"
-                      << "  hc_capture_complete=" << (stats.dflash2_hc_capture_complete ? "true" : "false")
+                      << "  mode=" << (stats.dflash2_speculative_active ? "speculative" : "diagnostic_live_tap")
+                      << " hc_capture_complete=" << (stats.dflash2_hc_capture_complete ? "true" : "false")
                       << " load_ms=" << stats.dflash2_load_ms
                       << " draft_blocks=" << stats.dflash2_draft_blocks
                       << " draft_ms=" << stats.dflash2_draft_ms << "\n";
+            if (stats.dflash2_speculative_active) {
+                const double ar = (stats.dflash2_total_drafts > 0)
+                    ? (100.0 * static_cast<double>(stats.dflash2_accepted_drafts) / static_cast<double>(stats.dflash2_total_drafts))
+                    : 0.0;
+                std::cout << "  total_drafts=" << stats.dflash2_total_drafts
+                          << " accepted_drafts=" << stats.dflash2_accepted_drafts
+                          << " accept_rate=" << ar << "%"
+                          << " rollbacks=" << stats.dflash2_rollbacks
+                          << " verify_ms=" << stats.dflash2_verify_ms << "\n";
+            }
         }
         if (cfg.enable_routing_stats && stats.routing_stats.total_steps > 0) {
             const auto& rs = stats.routing_stats;

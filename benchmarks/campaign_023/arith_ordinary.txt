@@ -1,0 +1,12 @@
+2026-12-13 21:21:08 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, policy=auto)
+2026-12-13 21:21:08 [INFO] [Runtime] Qwen4Engine loaded in 1602.115100 ms, WorkingSet=3115 MB
+Loaded Qwen4 model in 1602.25 ms
+Prompt: What is 2 + 2? Answer concisely.
+Output: <think>We need answer concise. 4.</think>4
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=11
+  ttft_ms=1685.25 prefill_tok_s=13.0544 decode_tok_s=8.94347
+  median_itl_ms=109.493 p90_itl_ms=124.195 p95_itl_ms=136.893 p99_itl_ms=136.893
+  ple_hits=8 ple_misses=521
+  peak_ram_mb=8436 peak_vram_mb=2292 cpu_ops=36696 gpu_ops=7956

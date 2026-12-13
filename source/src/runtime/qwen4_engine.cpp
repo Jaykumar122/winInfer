@@ -454,6 +454,10 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
             dcfg.block_size);
         dflash2_hidden_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.hidden_size, 0.0f);
         dflash2_gate_ws_.assign(static_cast<size_t>(dcfg.block_size) * dcfg.selector_rank, 0.0f);
+        if (cfg_.dflash2_speculative) {
+            dflash2_verify_logits_.assign(static_cast<size_t>(dcfg.block_size) * qwen_cfg_.vocab_size, 0.0f);
+            allocate_mtp_checkpoints(dcfg.block_size);
+        }
         dflash2_loaded_ = true;
     }
 
@@ -2356,13 +2360,138 @@ Result<std::string> Qwen4Engine::generate(
         if (ple_pager_) ple_bytes0 = ple_pager_->stats().bytes_paged_in;
     }
     const bool use_mtp = mtp_loaded_ && (sampling.temperature <= 0.0f) && (cfg_.mtp_draft_steps > 0);
+    const bool use_dflash2_spec = dflash2_loaded_ && cfg_.dflash2_speculative && !use_mtp && (sampling.temperature <= 0.0f);
     if (dflash2_loaded_) {
         dflash2_capture_.reset();
         dflash2_engine_.reset_kv();
         out_stats.dflash2_enabled = true;
+        out_stats.dflash2_speculative_active = use_dflash2_spec;
         out_stats.dflash2_load_ms = dflash2_engine_.last_stats().load_ms;
     }
-    if (!use_mtp) {
+    if (use_dflash2_spec) {
+        // Campaign 023: Live transactional DFlash2 speculative verify/commit/rollback loop.
+        // Uses genuine 40-layer Qwen4 target verification + full DeltaNet/KV/PLE checkpoint rollback.
+        mtp::MtpVerifier verifier(sampling.seed);
+        const u32 vocab = qwen_cfg_.vocab_size;
+        const auto& dcfg = dflash2_engine_.config();
+        const u32 max_draft_w = dcfg.block_size - 1u;  // 7 drafts + 1 anchor = 8-token verify batch
+        const u32 top_k = dcfg.selector_top_k;
+        allocate_mtp_checkpoints(dcfg.block_size);
+        dflash2_verify_logits_.resize(static_cast<size_t>(dcfg.block_size) * vocab);
+
+        std::vector<u32> draft_tokens;
+        std::vector<u32> batch_tokens;
+        std::vector<u32> cand_ids(static_cast<size_t>(max_draft_w) * top_k, 0u);
+        std::vector<f32> unary_logits(static_cast<size_t>(max_draft_w) * top_k, 0.0f);
+        std::vector<f32> step_gate(static_cast<size_t>(max_draft_w) * dcfg.selector_rank, 0.0f);
+        std::vector<u32> sel_path(max_draft_w, 0u);
+
+        auto emit_tok = [&](u32 id) -> bool {
+            if (id == tokenizer_.eos_token_id() || generated_ids.size() >= max_new_tokens) {
+                return false;
+            }
+            generated_ids.push_back(id);
+            const std::string piece = tokenizer_.decode({id}, false);
+            output_text += piece;
+            if (on_token) on_token(piece);
+            return true;
+        };
+
+        u32 cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
+        while (generated_ids.size() < max_new_tokens && cur_tok != tokenizer_.eos_token_id()) {
+            const auto t_cyc0 = std::chrono::steady_clock::now();
+            const u32 rem_tokens = max_new_tokens - static_cast<u32>(generated_ids.size());
+            const u32 can_draft = (rem_tokens > 1u && pos + max_draft_w + 1u < cfg_.max_seq_len)
+                ? (std::min<u32>)(max_draft_w, rem_tokens - 1u)
+                : 0u;
+
+            if (can_draft == 0u || !dflash2_capture_.is_complete()) {
+                if (!emit_tok(cur_tok)) break;
+                if (generated_ids.size() < max_new_tokens) {
+                    dflash2_capture_.reset();
+                    Status st = forward_token(cur_tok, pos++);
+                    if (!st.is_ok()) return st;
+                    cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
+                }
+                itl_ms.push_back(elapsed_ms(t_cyc0));
+                continue;
+            }
+
+            // 1. Draft block using live target hc_mixed_attn features + real-weight DFlash2Engine + selector
+            out_stats.dflash2_hc_capture_complete = true;
+            const auto t_d0 = std::chrono::steady_clock::now();
+            Status dst = dflash2_engine_.forward_block(
+                dflash2_capture_.data(), 1u, pos,
+                dflash2_hidden_ws_.data(), dflash2_gate_ws_.data());
+            if (!dst.is_ok()) return dst;
+
+            // Build top-k candidate list from live target logits (anchor position) and run exact greedy walk.
+            dflash2::select_top_k_exact(logits_.data(), vocab, top_k, cand_ids.data(), unary_logits.data());
+            for (u32 p = 0; p < can_draft; ++p) {
+                if (p > 0u) {
+                    std::memcpy(cand_ids.data() + static_cast<size_t>(p) * top_k, cand_ids.data(), top_k * sizeof(u32));
+                    std::memcpy(unary_logits.data() + static_cast<size_t>(p) * top_k, unary_logits.data(), top_k * sizeof(f32));
+                }
+                std::memcpy(
+                    step_gate.data() + static_cast<size_t>(p) * dcfg.selector_rank,
+                    dflash2_gate_ws_.data(),
+                    dcfg.selector_rank * sizeof(f32));
+            }
+            dst = dflash2_engine_.run_selector_block(
+                cur_tok, can_draft, top_k, cand_ids.data(), unary_logits.data(),
+                step_gate.data(), true, sel_path.data(), nullptr);
+            if (!dst.is_ok()) return dst;
+
+            draft_tokens.clear();
+            for (u32 p = 0; p < can_draft; ++p) {
+                draft_tokens.push_back(sel_path[p]);
+                if (sel_path[p] == tokenizer_.eos_token_id()) break;
+            }
+            const u32 m_drafts = static_cast<u32>(draft_tokens.size());
+            out_stats.dflash2_draft_ms += elapsed_ms(t_d0);
+            out_stats.dflash2_draft_blocks += 1;
+            out_stats.dflash2_total_drafts += m_drafts;
+
+            // 2. Verify [cur_tok, d_0..d_{m-1}] on the genuine 40-layer Qwen4 target with full checkpoints
+            const auto t_v0 = std::chrono::steady_clock::now();
+            batch_tokens.clear();
+            batch_tokens.push_back(cur_tok);
+            for (u32 d : draft_tokens) batch_tokens.push_back(d);
+            const u64 hist_base = token_history_.size();
+            dflash2_verify_logits_.resize(static_cast<size_t>(1u + m_drafts) * vocab);
+            Status st = forward_tokens_batch(
+                batch_tokens.data(), 1u + m_drafts, pos, true, dflash2_verify_logits_.data(), true);
+            if (!st.is_ok()) return st;
+            out_stats.dflash2_verify_ms += elapsed_ms(t_v0);
+
+            // 3. Target-authoritative greedy accept/reject
+            auto vres = verifier.verify_step(draft_tokens, dflash2_verify_logits_, {}, vocab, pos, true);
+            if (!vres.is_ok()) return vres.status();
+            const u32 acc = vres.value().num_draft_accepted;
+            const u32 t_bonus = vres.value().accepted_tokens.back();
+            out_stats.dflash2_accepted_drafts += acc;
+
+            // 4. Emit committed prefix and rollback rejected suffix (KV + DeltaNet + PLE + token_history_)
+            bool keep_going = emit_tok(cur_tok);
+            for (u32 j = 0; keep_going && j < acc; ++j) {
+                keep_going = emit_tok(draft_tokens[j]);
+            }
+            const f64 cyc_ms = elapsed_ms(t_cyc0);
+            const u32 emitted_here = 1u + acc;
+            const f64 per_tok_ms = cyc_ms / static_cast<f64>(emitted_here);
+            for (u32 e = 0; e < emitted_here; ++e) itl_ms.push_back(per_tok_ms);
+
+            if (!keep_going || generated_ids.size() >= max_new_tokens) {
+                break;
+            }
+            if (acc < m_drafts) {
+                restore_mtp_checkpoint(acc, pos + 1u + acc, hist_base + 1u + acc);
+                out_stats.dflash2_rollbacks += 1;
+            }
+            pos += 1u + acc;
+            cur_tok = t_bonus;
+        }
+    } else if (!use_mtp) {
         for (u32 step = 0; step < max_new_tokens; ++step) {
             const auto t_tok0 = std::chrono::steady_clock::now();
             const auto t_samp0 = std::chrono::steady_clock::now();

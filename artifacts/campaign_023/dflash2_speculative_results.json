@@ -1,0 +1,49 @@
+{
+  "campaign": "023",
+  "baseline_commit": "aa48c899f2526dc8928bc353c89c327ad4242057",
+  "parent_campaign_021_commit": "e2e085528d422518530b167cf5e15ba4fdfa19e5",
+  "grandparent_campaign_020_commit": "ecbf99705621398fdd977f3a1166e54bdb9b46af",
+  "reference": "sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0",
+  "adapter": "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+  "mutable_state_inventory_covered_by_checkpoint": [
+    "deltanet_states_[l].conv_buffer",
+    "deltanet_states_[l].recurrent_state",
+    "deltanet_states_[l].conv_pos",
+    "deltanet_states_[l].step_count",
+    "ple_conv_buf_",
+    "ple_conv_pos_",
+    "kv_states_[l].truncate(rollback_seq_len)",
+    "kv_hierarchy_.truncate(rollback_seq_len)",
+    "token_history_.resize(rollback_hist_len)"
+  ],
+  "three_way_benchmarks": {
+    "arithmetic": {
+      "prompt": "What is 2 + 2? Answer concisely.",
+      "max_tokens": 24,
+      "ordinary": { "output": "<think>We need answer concise. 4.</think>4", "tokens": 11, "decode_tok_s": 8.94347, "median_itl_ms": 109.493, "peak_ram_mb": 8436, "peak_vram_mb": 2292 },
+      "mtp_k2": { "output": "<think>We need answer concise. 4.</think>4", "exact_match": true, "tokens": 11, "decode_tok_s": 7.63395, "median_itl_ms": 106.685, "peak_ram_mb": 9293, "peak_vram_mb": 2088, "accepted": 7, "total_drafts": 9, "accept_rate": 0.777778, "draft_ms": 100.933, "verify_ms": 1315.87 },
+      "dflash2_spec": { "output": "<think>We need answer concise. 4.</think>4", "exact_match": true, "tokens": 11, "decode_tok_s": 1.61254, "median_itl_ms": 674.498, "peak_ram_mb": 10457, "peak_vram_mb": 2292, "draft_blocks": 10, "accepted": 0, "total_drafts": 65, "accept_rate": 0.0, "rollbacks": 10, "draft_ms": 133.696, "verify_ms": 6485.97, "verify_ms_per_block": 648.597 }
+    },
+    "geography": {
+      "prompt": "What is the capital of France? Answer in one word.",
+      "max_tokens": 16,
+      "ordinary": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "tokens": 16, "decode_tok_s": 5.26085, "median_itl_ms": 189.238, "peak_ram_mb": 8851, "peak_vram_mb": 2292 },
+      "mtp_k2": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "exact_match": true, "tokens": 16, "decode_tok_s": 9.53174, "median_itl_ms": 89.2702, "peak_ram_mb": 9747, "peak_vram_mb": 2088, "accepted": 10, "total_drafts": 12, "accept_rate": 0.833333, "draft_ms": 122.895, "verify_ms": 1526.38 },
+      "dflash2_spec": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "exact_match": true, "tokens": 16, "decode_tok_s": 2.4851, "median_itl_ms": 467.27, "peak_ram_mb": 10881, "peak_vram_mb": 2292, "draft_blocks": 13, "accepted": 1, "total_drafts": 70, "accept_rate": 0.014286, "rollbacks": 13, "draft_ms": 139.783, "verify_ms": 6102.18, "verify_ms_per_block": 469.398 }
+    }
+  },
+  "measured_break_even": {
+    "measured_verify_ms_per_8tok_block_range": [469.4, 648.6],
+    "measured_draft_ms_per_block_range": [10.8, 13.4],
+    "estimated_block_ms_range": [480.2, 662.0],
+    "min_accepted_tokens_per_block_to_match_mtp_k2_105ms_tok": [4.57, 6.30]
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.91 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 20.55 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 3.11 }
+  },
+  "functional_decision": "EXPERIMENTAL (transactional verify/commit/rollback verified on 2 prompts; 8-pos masked draft + shared lm_head deferred)",
+  "performance_decision": "REJECTED_FOR_DEFAULT (0.0%-1.4% accept rate, 1.61-2.49 tok/s vs MTP K=2 7.63-9.53 tok/s)",
+  "production_default": "MTP K=2"
+}
