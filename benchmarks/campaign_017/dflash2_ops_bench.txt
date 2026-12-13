@@ -1,0 +1,4 @@
+[PASS] DFlash2 dynamic_grouped_conv2 (synthetic 8x2048 g=16) max_diff=1.19209e-07 scalar=10.7688us avx2=6.0751us
+[PASS] DFlash2 exact top-k deterministic tie-breaking
+[PASS] DFlash2 selector_viterbi_dp (synthetic 7x16 r=256) scalar==avx2 avx2=50.7545us
+All DFlash2 operator tests passed!
