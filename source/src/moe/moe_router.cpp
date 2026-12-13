@@ -2003,11 +2003,13 @@ Status run_moe_layer_batch(
         if (!st.is_ok()) return st;
 
         const u64 sh_total = static_cast<u64>(batch_m) * sh_inter;
-        pool.parallel_for_range(0, sh_total, [&](u64 begin, u64 end) {
-            for (u64 i = begin; i < end; ++i) {
-                ws.batch_shared_act[i] = silu_scalar(ws.batch_shared_gate[i]) * ws.batch_shared_up[i];
-            }
-        });
+        // Campaign 032: Replace 6-thread parallel scalar SiLU wake-up (~1536 elems for MTP K=2)
+        // with single-thread vectorized AVX2 SwiGLU (eliminates 1 barrier per MoE layer).
+        cpu::swiglu_avx2(
+            ws.batch_shared_gate.data(),
+            ws.batch_shared_up.data(),
+            ws.batch_shared_act.data(),
+            sh_total);
 
         st = cpu::gemm_quant_avx2(pool, weights.shared_down_type, weights.shared_down_data, ws.batch_shared_act.data(), ws.batch_shared_out.data(), batch_m, hidden, sh_inter);
         if (!st.is_ok()) return st;

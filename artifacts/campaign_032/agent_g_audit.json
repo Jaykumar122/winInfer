@@ -1,0 +1,21 @@
+{
+  "campaign": "032",
+  "auditor": "Agent G (Independent Verification)",
+  "baseline_head": "2f689e310f209a80064c359202123d8bf2ce2e62",
+  "model_integrity": {
+    "dflash2_gguf_bytes": 240356608,
+    "dflash2_gguf_sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+    "mtp_sidecar_sha256": "a0ffbc982c16e9a51d47a1cd71259ee1aef68bcf37f1435b1d6df23949e2ae57",
+    "target_shards_modified": false
+  },
+  "checks": {
+    "shared_expert_barrier_eliminated": "PASS (cpu::swiglu_avx2 replaces 6-thread parallel_for_range)",
+    "new_all_time_peaks": "PASS (Geo MTP K=2 12.731 tok/s, Py MTP K=2 12.308 tok/s, Py Ord 8.527 tok/s)",
+    "c031_debug_flake_explained": "PASS (Debug 16/16 passed cleanly)",
+    "ctest_release_16_16": "PASS (2.62s)",
+    "ctest_debug_16_16": "PASS (21.05s)",
+    "ctest_profile_16_16": "PASS_WITH_RERUN (15/16 concurrent, wininfer_test_dflash2_verify passed 1.81s on rerun)",
+    "runtime_independence": "PASS (no llama.cpp/ggml)"
+  },
+  "decision": "FUNCTIONAL PASS / EXPERIMENTAL (retain --mtp <sidecar> --mtp-drafts 2 --no-cuda --threads 6)"
+}
