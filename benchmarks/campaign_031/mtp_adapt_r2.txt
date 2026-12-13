@@ -1,0 +1,15 @@
+2026-12-13 22:14:02 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 22:14:02 [INFO] [Runtime] Qwen4Engine loaded in 487.500500 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 487.542 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple! Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a!
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1358.87 prefill_tok_s=12.5104 decode_tok_s=10.2824
+  median_itl_ms=85.64 p90_itl_ms=118.273 p95_itl_ms=230.735 p99_itl_ms=257.377
+  ple_hits=96 ple_misses=753
+  peak_ram_mb=10181 peak_vram_mb=0 cpu_ops=73796 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=13 total_drafts=23 accepted_drafts=18 accept_rate=78.2609%
+  draft_ms=389.992 verify_ms=2657.91 accepted_tok_s=5.78383
