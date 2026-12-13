@@ -1,0 +1,14 @@
+﻿{
+    "ctx_8k_int8":  {
+                        "peak_ram_mb":  16745,
+                        "kv_allocated_mb":  83.154,
+                        "kv_ram_mb":  85.02,
+                        "kv_ssd_mb":  0,
+                        "peak_vram_mb":  2292
+                    },
+    "campaign":  "009",
+    "ctx_4k6_int8":  {
+                         "peak_ram_mb":  16245,
+                         "peak_vram_mb":  2292
+                     }
+}

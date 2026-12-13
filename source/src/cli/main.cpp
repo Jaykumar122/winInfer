@@ -12,6 +12,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
@@ -42,7 +43,13 @@ void print_usage() {
               << "  --kv-prefetch-budget <blocks>    Max KV blocks per prefetch batch (default: 8)\n"
               << "  --kv-compression <type>          KV compression: none | fp16 | int8\n"
               << "  --kv-stats                       Print KV Cache Hierarchy telemetry\n"
-              << "  --kv-cache-directory <path>      KV SSD cache directory (must be under D:\\WinInfer\\)\n";
+              << "  --kv-cache-directory <path>      KV SSD cache directory (must be under D:\\WinInfer\\)\n"
+              << "  --prefill-mode <mode>            Prefill mode: sequential | batched | parallel | hybrid | auto\n"
+              << "  --prefill-batch-size <N>         Prefill chunk batch size (alias: --prefill-batch)\n"
+              << "  --prefill-threads <N>            Worker threads during prefill (0 = use --threads)\n"
+              << "  --prefill-gpu-budget <MB>        GPU VRAM budget in MB (if > 0)\n"
+              << "  --prefill-kv-precision <type>    Prefill KV precision: none | fp16 | int8\n"
+              << "  --prefill-stats                  Print prefill stage breakdown timings\n";
 }
 
 bool validate_kv_cache_dir(const std::string& raw_path, std::string& out_normalized) {
@@ -212,6 +219,13 @@ int cmd_run(int argc, char** argv) {
             shards.emplace_back(argv[++i]);
         } else if (arg == "--prompt" && i + 1 < argc) {
             prompt = argv[++i];
+        } else if (match_val(i, "--prompt-file", val)) {
+            std::ifstream pf(std::string(val), std::ios::binary);
+            if (!pf) {
+                std::cerr << "Error: cannot open --prompt-file '" << val << "'\n";
+                return 1;
+            }
+            prompt.assign((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
         } else if (arg == "--max-tokens" && i + 1 < argc) {
             max_tokens = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         } else if (arg == "--threads" && i + 1 < argc) {
@@ -272,6 +286,38 @@ int cmd_run(int argc, char** argv) {
             cfg.kv_config.cache_dir = normalized;
         } else if (match_val(i, "--max-seq", val)) {
             cfg.max_seq_len = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--prefill-mode", val)) {
+            if (val == "sequential") cfg.prefill_mode = wininfer::runtime::PrefillMode::Sequential;
+            else if (val == "batched") cfg.prefill_mode = wininfer::runtime::PrefillMode::Batched;
+            else if (val == "parallel") cfg.prefill_mode = wininfer::runtime::PrefillMode::Parallel;
+            else if (val == "hybrid") cfg.prefill_mode = wininfer::runtime::PrefillMode::Hybrid;
+            else if (val == "auto") cfg.prefill_mode = wininfer::runtime::PrefillMode::Auto;
+            else {
+                std::cerr << "Error: invalid --prefill-mode '" << val
+                          << "' (expected sequential|batched|parallel|hybrid|auto)\n";
+                return 1;
+            }
+        } else if (match_val(i, "--prefill-batch-size", val) || match_val(i, "--prefill-batch", val)) {
+            cfg.prefill_batch_size = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+            cfg.prefill_batch_explicit = true;
+        } else if (match_val(i, "--prefill-threads", val)) {
+            cfg.prefill_threads = static_cast<wininfer::u32>(std::stoul(std::string(val)));
+        } else if (match_val(i, "--prefill-gpu-budget", val)) {
+            const wininfer::u64 budget_mb = static_cast<wininfer::u64>(std::stoull(std::string(val)));
+            if (budget_mb > 0) {
+                cfg.gpu_vram_budget_mb = budget_mb;
+            }
+        } else if (match_val(i, "--prefill-kv-precision", val)) {
+            if (val == "none") cfg.kv_config.compression = wininfer::kv::KvCompression::NoneF32;
+            else if (val == "fp16") cfg.kv_config.compression = wininfer::kv::KvCompression::Fp16;
+            else if (val == "int8") cfg.kv_config.compression = wininfer::kv::KvCompression::Int8;
+            else {
+                std::cerr << "Error: invalid --prefill-kv-precision '" << val
+                          << "' (expected none|fp16|int8)\n";
+                return 1;
+            }
+        } else if (arg == "--prefill-stats") {
+            cfg.prefill_stats = true;
         }
         if (arg_error) {
             return 1;
@@ -305,9 +351,6 @@ int cmd_run(int argc, char** argv) {
         }
         if (a == "--ple-page-kb" && i + 1 < argc) {
             cfg.ple_page_size = static_cast<wininfer::u64>(std::stoull(argv[++i])) * 1024ULL;
-        }
-        if (a == "--prefill-batch" && i + 1 < argc) {
-            cfg.prefill_batch_size = static_cast<wininfer::u32>(std::stoul(argv[++i]));
         }
         if (a == "--max-seq" && i + 1 < argc) {
             cfg.max_seq_len = static_cast<wininfer::u32>(std::stoul(argv[++i]));
@@ -516,6 +559,17 @@ int cmd_run(int argc, char** argv) {
                       << " ssd_write_ms=" << (static_cast<double>(kt.ssd_write_us) / 1000.0) << "\n"
                       << "  checksum_errors=" << kt.checksum_errors
                       << " model_mismatches=" << kt.model_mismatches << "\n";
+        }
+        if ((cfg.prefill_stats || cfg.enable_profile) && stats.profile.prefill_tokens > 0) {
+            const auto& p = stats.profile;
+            std::cout << "--- Prefill Breakdown (total over " << p.prefill_tokens << " prompt tokens) ---\n"
+                      << "  prefill_ple_ms=" << p.prefill_ple_ms << "\n"
+                      << "  prefill_hc_ms=" << p.prefill_hc_ms << "\n"
+                      << "  prefill_attn_ms=" << p.prefill_attn_ms << "\n"
+                      << "  prefill_deltanet_ms=" << p.prefill_deltanet_ms << "\n"
+                      << "  prefill_moe_ms=" << p.prefill_moe_ms << "\n"
+                      << "  prefill_lm_head_ms=" << p.prefill_lm_head_ms << "\n"
+                      << "  prefill_total_ms=" << p.prefill_total_ms << "\n";
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

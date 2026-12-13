@@ -605,6 +605,68 @@ void verify_resident_q4_k(CudaBackend& backend, u32 rows, u32 cols) {
     WININFER_CHECK(backend.free_vram(d_w.value()).is_ok());
 }
 
+void verify_batch_q4_k(CudaBackend& backend, u32 batch_m, u32 rows, u32 cols) {
+    const u32 num_blocks = cols / kQ4_KBlockSize;
+    std::vector<BlockQ4_K> h_w(static_cast<size_t>(rows) * num_blocks);
+    std::vector<f32> h_X(static_cast<size_t>(batch_m) * cols);
+    std::vector<f32> h_Y_ref(static_cast<size_t>(batch_m) * rows, 0.0f);
+    std::vector<f32> h_Y_gpu(static_cast<size_t>(batch_m) * rows, 0.0f);
+
+    for (size_t b = 0; b < h_w.size(); ++b) {
+        h_w[b].d = fp32_to_fp16(0.0625f);
+        h_w[b].dmin = fp32_to_fp16(0.03125f);
+        for (int i = 0; i < 12; ++i) {
+            h_w[b].scales[i] = static_cast<u8>((b * 7 + i * 13) & 0xFFu);
+        }
+        for (u32 i = 0; i < kQ4_KBlockSize / 2; ++i) {
+            const u8 lo = static_cast<u8>((b + i) & 0x0Fu);
+            const u8 hi = static_cast<u8>((b * 3 + i + 5) & 0x0Fu);
+            h_w[b].qs[i] = static_cast<u8>(lo | (hi << 4));
+        }
+    }
+    for (u32 m = 0; m < batch_m; ++m) {
+        for (u32 c = 0; c < cols; ++c) {
+            h_X[static_cast<size_t>(m) * cols + c] =
+                static_cast<f32>(static_cast<i32>((c + m * 5) % 19) - 9) * 0.125f;
+        }
+    }
+
+    auto d_w = backend.allocate_vram(h_w.size() * sizeof(BlockQ4_K));
+    WININFER_CHECK(d_w.is_ok());
+    WININFER_CHECK(backend.copy_h2d_sync(d_w.value().ptr, h_w.data(), d_w.value().bytes).is_ok());
+
+    WININFER_CHECK(backend
+                       .gemm_resident_batch_sync(d_w.value(),
+                                                 kGgmlTypeQ4_K,
+                                                 h_X.data(),
+                                                 h_Y_gpu.data(),
+                                                 batch_m,
+                                                 rows,
+                                                 cols)
+                       .is_ok());
+
+    for (u32 m = 0; m < batch_m; ++m) {
+        WININFER_CHECK(backend
+                           .gemv_resident_sync(d_w.value(),
+                                               kGgmlTypeQ4_K,
+                                               h_X.data() + static_cast<size_t>(m) * cols,
+                                               h_Y_ref.data() + static_cast<size_t>(m) * rows,
+                                               rows,
+                                               cols)
+                           .is_ok());
+    }
+
+    f32 max_abs = 0.0f;
+    for (size_t i = 0; i < h_Y_gpu.size(); ++i) {
+        const f32 diff = std::fabs(h_Y_gpu[i] - h_Y_ref[i]);
+        if (diff > max_abs) {
+            max_abs = diff;
+        }
+    }
+    WININFER_CHECK(max_abs < 1e-3f);
+    WININFER_CHECK(backend.free_vram(d_w.value()).is_ok());
+}
+
 void test_cuda_runtime_and_kernels() {
     CudaBackend backend;
     const Status init_st = backend.initialize(0, CudaBackend::kDefaultWddmVramCapBytes);
@@ -695,6 +757,10 @@ void test_cuda_runtime_and_kernels() {
         verify_batch_bf16(backend, batch_m, 640, 2048);
         verify_batch_q4_0(backend, batch_m, 640, 2048);
     }
+
+    // 3c. Batched multi-token resident Q4_K GEMM (M = 8, 16) vs sequential gemv_resident_sync
+    verify_batch_q4_k(backend, 8u, 640u, 2048u);
+    verify_batch_q4_k(backend, 16u, 640u, 2048u);
 
     // 4. rmsnorm_f32 equivalence vs CPU scalar reference
     {

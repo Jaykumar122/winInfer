@@ -38,6 +38,8 @@ public:
 
     Status append_token(u32 layer_id, u32 pos, const f32* k, const f32* v);
 
+    Status append_batch(u32 layer_id, u32 start_pos, u32 count, const f32* k_batch, const f32* v_batch);
+
     Status get_token_kv(u32 layer_id, u32 pos, f32* out_k, f32* out_v);
 
     Status get_block_view(u32 layer_id,

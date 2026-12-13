@@ -1,0 +1,120 @@
+﻿=== C09.01 SHORT UNIFIED_ADAPTIVE + HYBRID 2MB + MTP (2 reps) ===
+wininfer_cli.exe : 2026-12-13 14:48:14 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:10 char:1
++ & $cli run --model $s[0].FullName --model $s[1].FullName --model $s[2 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 14:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 14:48:17 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 14:48:17 [INFO] [Runtime] Qwen4Engine loaded in 4425.064700 ms, WorkingSet=2854 MB
+Loaded Qwen4 model in 4425.09 ms
+=== Run 1/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x`),
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=2628.88 prefill_tok_s=7.60779 decode_tok_s=7.70607
+  median_itl_ms=124.617 p90_itl_ms=164.337 p95_itl_ms=251.547 p99_itl_ms=305.599
+  ple_hits=145 ple_misses=1264
+  peak_ram_mb=11530 peak_vram_mb=2088 cpu_ops=114492 gpu_ops=7264
+--- MTP Speculative Decoding ---
+  draft_steps=16 total_drafts=31 accepted_drafts=26 accept_rate=83.871%
+  draft_ms=467.514 verify_ms=4445.49 accepted_tok_s=3.13059
+--- Routing & Predictor Stats ---
+  total_selections=7216 adjacent_reuse=38.4839% avg_unique_per_layer=59.55
+  pred_issued=3879 pred_hits=1861 precision=47.9763% recall=25.7899%
+  bytes_useful_mb=4187.25 bytes_wasted_mb=4540.5 predictor_ms=2.7159
+  verify_avg_unique=18.3184 verify_steps=760
+--- Expert Cache (cost_aware) ---
+  lookups=7216 hits=4799 misses=2417 hit_rate=66.505%
+  evictions=597 spec_blocks=0 staging_copy_mb=0
+=== Run 2/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x`),
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1274.61 prefill_tok_s=15.6911 decode_tok_s=10.5697
+  median_itl_ms=95.6113 p90_itl_ms=117.095 p95_itl_ms=131.809 p99_itl_ms=215.64
+  ple_hits=1554 ple_misses=1264
+  peak_ram_mb=11530 peak_vram_mb=2088 cpu_ops=114492 gpu_ops=7264
+--- MTP Speculative Decoding ---
+  draft_steps=16 total_drafts=31 accepted_drafts=26 accept_rate=83.871%
+  draft_ms=310.409 verify_ms=3509.73 accepted_tok_s=4.29394
+--- Routing & Predictor Stats ---
+  total_selections=7216 adjacent_reuse=38.4839% avg_unique_per_layer=59.55
+  pred_issued=3879 pred_hits=1861 precision=47.9763% recall=25.7899%
+  bytes_useful_mb=4187.25 bytes_wasted_mb=4540.5 predictor_ms=2.6255
+  verify_avg_unique=18.3184 verify_steps=760
+--- Expert Cache (cost_aware) ---
+  lookups=7216 hits=4799 misses=2417 hit_rate=66.505%
+  evictions=597 spec_blocks=0 staging_copy_mb=0
+
+=== C09.01/02 PREFILL PROFILE 512-TOK (batch=8 vs batch=32, RAM-ONLY FP16) ===
+wininfer_cli.exe : 2026-12-13 14:48:40 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:13 char:1
++ & $cli run --model $s[0].FullName --model $s[1].FullName --model $s[2 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 14:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 14:48:40 [INFO] [Runtime] Qwen4Engine loaded in 1591.822500 ms, WorkingSet=2865 MB
+Loaded Qwen4 model in 1591.92 ms
+Prompt: The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=533 generated_tokens=16
+  ttft_ms=33362.9 prefill_tok_s=15.9758 decode_tok_s=8.91788
+  median_itl_ms=116.594 p90_itl_ms=126.284 p95_itl_ms=154.889 p99_itl_ms=154.889
+  ple_hits=7706 ple_misses=1063
+  peak_ram_mb=15036 peak_vram_mb=2292 cpu_ops=609376 gpu_ops=131568
+--- Decode Profile (avg ms/token over 15 forward_token steps) ---
+  embd_ms=0.00843333
+  ple_io_ms=0.84634 ple_compute_ms=0.70766
+  hc_mix_combine_ms=20.6316
+  deltanet_proj_ms=21.5114 deltanet_core_ms=3.45944
+  attn_proj_ms=7.08071 attn_core_ms=15.2535
+  moe_total_ms=42.623 (router=4.12896 b1_gu=21.7124 b2_down=11.4432 shared=5.26416)
+  output_hc_ms=0.328033 lm_head_ms=6.74953
+  sampler_ms=0.291219
+  total_forward_ms=119.265
+
+wininfer_cli.exe : 2026-12-13 14:49:19 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:14 char:1
++ & $cli run --model $s[0].FullName --model $s[1].FullName --model $s[2 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 14:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 14:49:19 [INFO] [Runtime] Qwen4Engine loaded in 1529.570600 ms, WorkingSet=2865 MB
+Loaded Qwen4 model in 1529.65 ms
+Prompt: The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=533 generated_tokens=16
+  ttft_ms=43244.3 prefill_tok_s=12.3253 decode_tok_s=9.36201
+  median_itl_ms=114.188 p90_itl_ms=118.692 p95_itl_ms=123.372 p99_itl_ms=123.372
+  ple_hits=7706 ple_misses=1063
+  peak_ram_mb=15019 peak_vram_mb=2292 cpu_ops=609376 gpu_ops=131568
+--- Decode Profile (avg ms/token over 15 forward_token steps) ---
+  embd_ms=0.00810667
+  ple_io_ms=0.329993 ple_compute_ms=0.678733
+  hc_mix_combine_ms=19.9237
+  deltanet_proj_ms=20.3254 deltanet_core_ms=3.47555
+  attn_proj_ms=6.32825 attn_core_ms=14.5222
+  moe_total_ms=40.7127 (router=4.17191 b1_gu=20.7162 b2_down=10.4896 shared=5.25653)
+  output_hc_ms=0.335207 lm_head_ms=6.88575
+  sampler_ms=0.286225
+  total_forward_ms=113.589
+

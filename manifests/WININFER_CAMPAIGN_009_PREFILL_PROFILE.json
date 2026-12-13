@@ -1,0 +1,32 @@
+﻿{
+    "ctx_533_sequential_ms":  {
+                                  "ple":  431.26,
+                                  "hc":  10908,
+                                  "deltanet":  12683.3,
+                                  "total":  51385.8,
+                                  "attn":  7085.74
+                              },
+    "ctx_533_cuda_chunked_fix_before_after_ms":  {
+                                                     "hc_after":  5559.98,
+                                                     "before_total":  42776.3,
+                                                     "deltanet_after":  6812.84,
+                                                     "hc_before":  13521.6,
+                                                     "deltanet_before":  11762.7,
+                                                     "after_total":  28481.6
+                                                 },
+    "campaign":  "009",
+    "ctx_533_parallel32_int8_warm_ms":  {
+                                            "ple":  379.875,
+                                            "hc":  5390.62,
+                                            "deltanet":  6592.63,
+                                            "total":  23696.9,
+                                            "attn":  2924.6
+                                        },
+    "ctx_8k_parallel32_int8_ms":  {
+                                      "ple":  6041.35,
+                                      "hc":  89035.7,
+                                      "deltanet":  107018,
+                                      "total":  624538,
+                                      "attn":  291920
+                                  }
+}

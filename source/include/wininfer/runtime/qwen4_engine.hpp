@@ -30,6 +30,14 @@
 
 namespace wininfer::runtime {
 
+enum class PrefillMode : u8 {
+    Sequential = 0,
+    Batched = 1,
+    Parallel = 2,
+    Hybrid = 3,
+    Auto = 4,
+};
+
 struct EngineConfig {
     u32 num_threads = 6;              // Optimal for Ryzen 5 4600H (6 physical cores)
     bool pin_physical_cores = true;
@@ -44,6 +52,10 @@ struct EngineConfig {
     bool enable_async_ple = true;
     u64 ple_page_size = 16384;
     u32 prefill_batch_size = 8;
+    bool prefill_batch_explicit = false;
+    PrefillMode prefill_mode = PrefillMode::Auto;
+    u32 prefill_threads = 0;          // 0 = use num_threads
+    bool prefill_stats = false;
     std::filesystem::path mtp_model_path;
     u32 mtp_draft_steps = 1;
     bool mtp_adaptive = false;
@@ -86,6 +98,12 @@ struct RuntimeProfile {
     u64 prefill_tokens = 0;
     u64 decode_tokens = 0;
     f64 prefill_total_ms = 0.0;
+    f64 prefill_ple_ms = 0.0;
+    f64 prefill_hc_ms = 0.0;
+    f64 prefill_attn_ms = 0.0;
+    f64 prefill_deltanet_ms = 0.0;
+    f64 prefill_moe_ms = 0.0;
+    f64 prefill_lm_head_ms = 0.0;
     f64 decode_forward_ms = 0.0;
 };
 
@@ -281,6 +299,7 @@ private:
     MappedModelLoader mmap_loader_;
     tokenizer::BpeTokenizer tokenizer_;
     std::unique_ptr<cpu::ThreadPool> pool_;
+    std::unique_ptr<cpu::ThreadPool> prefill_pool_;
     std::unique_ptr<storage::AsyncIoEngine> ple_async_io_;
     std::unique_ptr<ple::PlePager> ple_pager_;
     std::unique_ptr<hypercache::HyperCacheManager> hypercache_;

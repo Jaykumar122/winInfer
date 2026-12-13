@@ -692,6 +692,67 @@ __global__ void kernel_gemm_batch_q4_0_warp(const BlockQ4_0* __restrict__ weight
     }
 }
 
+__global__ void kernel_gemm_q4k_f32(const BlockQ4_K* __restrict__ weight,
+                                    const f32* __restrict__ X,
+                                    f32* __restrict__ Y,
+                                    u32 batch_m,
+                                    u32 rows,
+                                    u32 cols) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 row = blockIdx.x * kWarpsPerBlock + warp_id;
+    if (row >= rows) {
+        return;
+    }
+
+    const u32 num_blocks = cols / kQ4_KBlockSize;
+    const BlockQ4_K* row_blocks = weight + static_cast<u64>(row) * num_blocks;
+
+    for (u32 m0 = 0; m0 < batch_m; m0 += 8u) {
+        const u32 mt = (batch_m - m0 < 8u) ? (batch_m - m0) : 8u;
+        f32 acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+        for (u32 b = 0; b < num_blocks; ++b) {
+            const BlockQ4_K& blk = row_blocks[b];
+            const f32 d = fp16_bits_to_f32(__ldg(&blk.d));
+            const f32 dmin = fp16_bits_to_f32(__ldg(&blk.dmin));
+            const u32 col_base = b * kQ4_KBlockSize;
+
+#pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                u8 sc0 = 0, m0_sc = 0;
+                u8 sc1 = 0, m1_sc = 0;
+                get_scale_min_k4(2 * c, blk.scales, sc0, m0_sc);
+                get_scale_min_k4(2 * c + 1, blk.scales, sc1, m1_sc);
+
+                const f32 d0 = d * static_cast<f32>(sc0);
+                const f32 min0 = dmin * static_cast<f32>(m0_sc);
+                const f32 d1 = d * static_cast<f32>(sc1);
+                const f32 min1 = dmin * static_cast<f32>(m1_sc);
+
+                const u8 q_byte = __ldg(&blk.qs[32 * c + lane_id]);
+                const f32 w0 = d0 * static_cast<f32>(q_byte & 0x0Fu) - min0;
+                const f32 w1 = d1 * static_cast<f32>((q_byte >> 4) & 0x0Fu) - min1;
+
+                const u32 x_off = col_base + static_cast<u32>(64 * c) + lane_id;
+                for (u32 t = 0; t < mt; ++t) {
+                    const u64 x_idx = static_cast<u64>(m0 + t) * cols + x_off;
+                    const f32 x0 = __ldg(&X[x_idx]);
+                    const f32 x1 = __ldg(&X[x_idx + 32u]);
+                    acc[t] += w0 * x0 + w1 * x1;
+                }
+            }
+        }
+
+        for (u32 t = 0; t < mt; ++t) {
+            const f32 val = warp_reduce_sum(acc[t]);
+            if (lane_id == 0) {
+                Y[static_cast<u64>(m0 + t) * rows + row] = val;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Q8_0 GEMV (GGML type_id = 8, 34 bytes/block -> 2-byte aligned, SM 7.5 __dp4a)
 // ---------------------------------------------------------------------------
@@ -1077,6 +1138,19 @@ cudaError_t launch_gemm_batch_q4_0(const BlockQ4_0* weight,
                                    cudaStream_t stream) {
     const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
     kernel_gemm_batch_q4_0_warp<<<grid_x, kBlockThreads, 0, stream>>>(
+        weight, X, Y, batch_m, rows, cols);
+    return cudaGetLastError();
+}
+
+cudaError_t launch_gemm_q4k_f32(const BlockQ4_K* weight,
+                                const f32* X,
+                                f32* Y,
+                                u32 batch_m,
+                                u32 rows,
+                                u32 cols,
+                                cudaStream_t stream) {
+    const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
+    kernel_gemm_q4k_f32<<<grid_x, kBlockThreads, 0, stream>>>(
         weight, X, Y, batch_m, rows, cols);
     return cudaGetLastError();
 }

@@ -728,6 +728,66 @@ void test_q4_0_and_gemm_quant(std::mt19937& rng) {
     std::cout << "[PASS] Q4_0 and batched gemm_quant_avx2 (M=1,2,3,5)\n";
 }
 
+void test_gemm_quant_large_batches(std::mt19937& rng) {
+    constexpr u64 rows = 131;
+    constexpr u64 cols = 512;
+    ThreadPool pool(4);
+
+    std::uniform_real_distribution<f32> fdist(-1.0f, 1.0f);
+    std::uniform_real_distribution<f32> sdist(0.01f, 0.25f);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+
+    const u32 gemm_types[] = {kGGMLTypeQ4_K, kGGMLTypeQ8_0, kGGMLTypeF32};
+    const u64 batch_sizes[] = {8, 16, 32};
+
+    for (u32 t : gemm_types) {
+        const u64 rb = ggml_row_bytes(t, cols);
+        std::vector<u8> W(rows * rb);
+        if (t == kGGMLTypeF32) {
+            std::vector<f32> wf(rows * cols);
+            for (auto& v : wf) v = fdist(rng);
+            std::memcpy(W.data(), wf.data(), W.size());
+        } else {
+            for (auto& b : W) b = static_cast<u8>(byte_dist(rng));
+            if (t == kGGMLTypeQ8_0) {
+                auto* blks = reinterpret_cast<BlockQ8_0*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ8_0); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                }
+            } else if (t == kGGMLTypeQ4_K) {
+                auto* blks = reinterpret_cast<BlockQ4_K*>(W.data());
+                for (u64 i = 0; i < W.size() / sizeof(BlockQ4_K); ++i) {
+                    blks[i].d = fp32_to_fp16(sdist(rng));
+                    blks[i].dmin = fp32_to_fp16(sdist(rng));
+                }
+            }
+        }
+
+        for (u64 bm : batch_sizes) {
+            std::vector<f32> X_batch(bm * cols);
+            for (auto& v : X_batch) v = fdist(rng);
+
+            std::vector<f32> Y_gemm(bm * rows, 0.0f);
+            std::vector<f32> Y_ref(bm * rows, 0.0f);
+
+            WININFER_CHECK(gemm_quant_avx2(
+                pool, t, W.data(), X_batch.data(), Y_gemm.data(), bm, rows, cols).is_ok());
+
+            for (u64 m = 0; m < bm; ++m) {
+                WININFER_CHECK(gemv_quant_avx2(
+                    pool, t, W.data(), X_batch.data() + m * cols, Y_ref.data() + m * rows, rows, cols).is_ok());
+            }
+
+            const auto err = compute_error(Y_ref, Y_gemm);
+            const f32 max_tol = (t == kGGMLTypeQ4_K) ? 1e-2f : 1e-4f;
+            WININFER_CHECK(err.max_abs < max_tol);
+            WININFER_CHECK(err.cos_sim > 0.999999);
+        }
+    }
+
+    std::cout << "[PASS] gemm_quant_avx2 differential tests (Q4_K/Q8_0/F32, M=8,16,32)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -741,6 +801,7 @@ int main() {
     test_cross_check_agent_b(rng);
     test_gemv_quant_accuracy_and_activations(rng);
     test_q4_0_and_gemm_quant(rng);
+    test_gemm_quant_large_batches(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

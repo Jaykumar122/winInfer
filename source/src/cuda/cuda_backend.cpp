@@ -59,6 +59,13 @@ cudaError_t launch_gemm_batch_q4_0(const BlockQ4_0* weight,
                                    u32 rows,
                                    u32 cols,
                                    cudaStream_t stream);
+cudaError_t launch_gemm_q4k_f32(const BlockQ4_K* weight,
+                                const f32* X,
+                                f32* Y,
+                                u32 batch_m,
+                                u32 rows,
+                                u32 cols,
+                                cudaStream_t stream);
 cudaError_t launch_vec_dot_q8_0(const BlockQ8_0* weight,
                                 const f32* x,
                                 f32* y,
@@ -826,68 +833,89 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
 
     const u64 total_x_floats = static_cast<u64>(batch_m) * static_cast<u64>(cols);
     const u64 total_y_floats = static_cast<u64>(batch_m) * static_cast<u64>(rows);
+    const bool fast_q4_k = (ggml_type_id == kGgmlTypeQ4_K && (cols % kQ4_KBlockSize) == 0);
     const bool fast_type = (ggml_type_id == kGgmlTypeQ8_0 && (cols % kQ8_0BlockSize) == 0) ||
                            (ggml_type_id == kGgmlTypeBF16) ||
-                           (ggml_type_id == kGgmlTypeQ4_0 && (cols % kQ4_0BlockSize) == 0);
+                           (ggml_type_id == kGgmlTypeQ4_0 && (cols % kQ4_0BlockSize) == 0) ||
+                           fast_q4_k;
 
-    if (fast_type && batch_m <= kMaxBatchGemmM && total_x_floats <= kScratchMaxXFloats &&
-        total_y_floats <= kScratchMaxYFloats) {
-        const u64 x_bytes = total_x_floats * sizeof(f32);
-        const u64 y_bytes = total_y_floats * sizeof(f32);
-        std::memcpy(h_pinned_x_.ptr, host_X_flat, static_cast<size_t>(x_bytes));
-
-        Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
-        if (!st.is_ok()) {
-            return st;
-        }
-
-        const f32* d_X = static_cast<const f32*>(d_x_scratch_.ptr);
-        f32* d_Y = static_cast<f32*>(d_y_scratch_.ptr);
+    if (fast_type && total_x_floats <= kScratchMaxXFloats && total_y_floats <= kScratchMaxYFloats) {
+        const u32 chunk_cap = fast_q4_k ? batch_m : kMaxBatchGemmM;
         cudaStream_t stream = static_cast<cudaStream_t>(stream_);
-        cudaError_t err = cudaSuccess;
 
-        switch (ggml_type_id) {
-            case kGgmlTypeQ8_0:
-                err = kernels::launch_gemm_batch_q8_0(
-                    static_cast<const BlockQ8_0*>(weight_vram.ptr),
-                    d_X,
-                    d_Y,
-                    batch_m,
-                    rows,
-                    cols,
-                    stream);
-                break;
-            case kGgmlTypeBF16:
-                err = kernels::launch_gemm_batch_bf16(
-                    static_cast<const u16*>(weight_vram.ptr), d_X, d_Y, batch_m, rows, cols, stream);
-                break;
-            case kGgmlTypeQ4_0:
-                err = kernels::launch_gemm_batch_q4_0(
-                    static_cast<const BlockQ4_0*>(weight_vram.ptr),
-                    d_X,
-                    d_Y,
-                    batch_m,
-                    rows,
-                    cols,
-                    stream);
-                break;
-            default:
-                return Status::error(StatusCode::UnsupportedFormat, "Unsupported batch type");
-        }
-        st = cuda_status(err, "launch_gemm_batch");
-        if (!st.is_ok()) {
-            return st;
-        }
+        for (u32 m0 = 0; m0 < batch_m; m0 += chunk_cap) {
+            const u32 cur_m = (batch_m - m0 < chunk_cap) ? (batch_m - m0) : chunk_cap;
+            const u64 x_floats = static_cast<u64>(cur_m) * static_cast<u64>(cols);
+            const u64 y_floats = static_cast<u64>(cur_m) * static_cast<u64>(rows);
+            const u64 x_bytes = x_floats * sizeof(f32);
+            const u64 y_bytes = y_floats * sizeof(f32);
+            const f32* src_x = host_X_flat + static_cast<u64>(m0) * cols;
+            f32* dst_y = host_Y_flat + static_cast<u64>(m0) * rows;
 
-        st = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
-        if (!st.is_ok()) {
-            return st;
+            std::memcpy(h_pinned_x_.ptr, src_x, static_cast<size_t>(x_bytes));
+
+            Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+            if (!st.is_ok()) {
+                return st;
+            }
+
+            const f32* d_X = static_cast<const f32*>(d_x_scratch_.ptr);
+            f32* d_Y = static_cast<f32*>(d_y_scratch_.ptr);
+            cudaError_t err = cudaSuccess;
+
+            switch (ggml_type_id) {
+                case kGgmlTypeQ8_0:
+                    err = kernels::launch_gemm_batch_q8_0(
+                        static_cast<const BlockQ8_0*>(weight_vram.ptr),
+                        d_X,
+                        d_Y,
+                        cur_m,
+                        rows,
+                        cols,
+                        stream);
+                    break;
+                case kGgmlTypeBF16:
+                    err = kernels::launch_gemm_batch_bf16(
+                        static_cast<const u16*>(weight_vram.ptr), d_X, d_Y, cur_m, rows, cols, stream);
+                    break;
+                case kGgmlTypeQ4_0:
+                    err = kernels::launch_gemm_batch_q4_0(
+                        static_cast<const BlockQ4_0*>(weight_vram.ptr),
+                        d_X,
+                        d_Y,
+                        cur_m,
+                        rows,
+                        cols,
+                        stream);
+                    break;
+                case kGgmlTypeQ4_K:
+                    err = kernels::launch_gemm_q4k_f32(
+                        static_cast<const BlockQ4_K*>(weight_vram.ptr),
+                        d_X,
+                        d_Y,
+                        cur_m,
+                        rows,
+                        cols,
+                        stream);
+                    break;
+                default:
+                    return Status::error(StatusCode::UnsupportedFormat, "Unsupported batch type");
+            }
+            st = cuda_status(err, "launch_gemm_batch");
+            if (!st.is_ok()) {
+                return st;
+            }
+
+            st = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
+            if (!st.is_ok()) {
+                return st;
+            }
+            st = synchronize();
+            if (!st.is_ok()) {
+                return st;
+            }
+            std::memcpy(dst_y, h_pinned_y_.ptr, static_cast<size_t>(y_bytes));
         }
-        st = synchronize();
-        if (!st.is_ok()) {
-            return st;
-        }
-        std::memcpy(host_Y_flat, h_pinned_y_.ptr, static_cast<size_t>(y_bytes));
         return Status::ok();
     }
 

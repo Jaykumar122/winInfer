@@ -1,0 +1,85 @@
+﻿{
+    "baseline_commit":  "a453e25b738e7eb8100ad606b22463e16f768f90",
+    "ctx_1k_int8_parallel32":  {
+                                   "warm_decode":  9.052,
+                                   "warm_prefill":  21.408,
+                                   "warm_ttft_ms":  49606.9,
+                                   "prompt_tokens":  1062
+                               },
+    "ctx_4k6_int8_parallel32":  {
+                                    "decode":  6.007,
+                                    "prefill":  14.875,
+                                    "speedup_vs_c08":  2.032,
+                                    "prompt_tokens":  4627,
+                                    "ttft_ms":  311067
+                                },
+    "short_p3_unified_hybrid_mtp":  {
+                                        "vram_mb":  2088,
+                                        "cold_prefill":  10.509,
+                                        "ram_mb":  11620,
+                                        "warm_decode_runs":  [
+                                                                 10.851,
+                                                                 11.422
+                                                             ],
+                                        "warm_prefill":  21.028,
+                                        "cold_decode":  8.992
+                                    },
+    "ctx_16k_32k_status":  "NOT_EXECUTED_O_N2_INDEXER_SCORING_LIMIT",
+    "ctx_8k_int8_parallel32":  {
+                                   "peak_ram_mb":  16745,
+                                   "decode":  5.42,
+                                   "prefill":  13.303,
+                                   "prompt_tokens":  8308,
+                                   "ttft_ms":  624538
+                               },
+    "ctx_2k_hybrid_fp16_32mb":  {
+                                    "warm_decode":  4.299,
+                                    "warm_prefill":  12.876,
+                                    "warm_ttft_ms":  180731,
+                                    "prompt_tokens":  2327
+                                },
+    "model_revision":  "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "ctx_128_int8_parallel":  {
+                                  "warm_decode":  12.083,
+                                  "warm_prefill":  23.183,
+                                  "warm_ttft_ms":  6125.17,
+                                  "prompt_tokens":  142
+                              },
+    "ctx_533_fp16_sequential":  {
+                                    "decode":  9.166,
+                                    "prefill":  10.373,
+                                    "prompt_tokens":  533,
+                                    "ttft_ms":  51385.8
+                                },
+    "ctx_2k_int8_parallel32":  {
+                                   "warm_decode":  6.286,
+                                   "warm_prefill":  17.455,
+                                   "warm_ttft_ms":  133315,
+                                   "prompt_tokens":  2327
+                               },
+    "campaign":  "009",
+    "ctx_4k6_fp16_parallel32":  {
+                                    "warm_decode":  4.429,
+                                    "warm_prefill":  9.804,
+                                    "warm_ttft_ms":  471968,
+                                    "prompt_tokens":  4627
+                                },
+    "short_p3_ram_int8_parallel":  {
+                                       "vram_mb":  2292,
+                                       "cold_prefill":  11.983,
+                                       "ram_mb":  10721,
+                                       "warm_decode_runs":  [
+                                                                11.005,
+                                                                11.068
+                                                            ],
+                                       "warm_prefill":  22.207,
+                                       "cold_decode":  9.273
+                                   },
+    "ctx_533_int8_parallel32":  {
+                                    "cold_prefill":  20.057,
+                                    "warm_ttft_ms":  23696.9,
+                                    "warm_decode":  10.865,
+                                    "warm_prefill":  22.492,
+                                    "prompt_tokens":  533
+                                }
+}

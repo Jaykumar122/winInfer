@@ -31,6 +31,12 @@ struct DeltaNetLayerState {
     std::vector<f32> delta_scratch;     // [num_value_heads * value_head_dim]
     std::vector<f32> o_scratch;         // [num_value_heads * value_head_dim]
 
+    // Preallocated batched prefill scratch buffers (zero heap allocations during prefill)
+    std::vector<f32> batch_q_scratch;   // [max_batch * num_key_heads * key_head_dim]
+    std::vector<f32> batch_k_scratch;   // [max_batch * num_key_heads * key_head_dim]
+    std::vector<f32> batch_v_scratch;   // [max_batch * num_value_heads * value_head_dim]
+    std::vector<f32> batch_z_scratch;   // [max_batch * num_value_heads * value_head_dim]
+
     Status init(
         u32 in_num_key_heads = 16,
         u32 in_num_value_heads = 32,
@@ -50,6 +56,8 @@ struct DeltaNetLayerState {
                static_cast<u64>(v_head_idx) * key_head_dim * value_head_dim;
     }
 };
+
+using DeltaNetState = DeltaNetLayerState;
 
 struct DeltaNetParams {
     u32 num_key_heads = 16;
@@ -97,5 +105,15 @@ Status deltanet_step_mt(
     const f32* beta_in,
     const f32* z_gate,
     f32* out_val);
+
+// Multi-threaded AVX2+FMA batched Gated DeltaNet prefill with a single ThreadPool barrier.
+Status deltanet_batch_mt(
+    cpu::ThreadPool& pool,
+    const DeltaNetParams& params,
+    DeltaNetLayerState& state,
+    const f32* qkv_gate_batch,
+    const f32* beta_alpha_batch,
+    u32 batch_m,
+    f32* out_batch);
 
 }  // namespace wininfer::recurrent

@@ -1352,89 +1352,81 @@ Status gemm_quant_avx2(
 
     switch (ggml_type_id) {
         case kGGMLTypeF32:
-            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                if (mt == 1) {
-                    const Status st = gemv_quant_avx2(
-                        pool, ggml_type_id, W, X_batch + m0 * cols, Y_batch + m0 * rows, rows, cols);
-                    if (!st.is_ok()) return st;
-                } else {
-                    pool.parallel_for(0, rows, [&](u64 r) {
+            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                for (u64 r = r_begin; r < r_end; ++r) {
+                    const f32* w_row = reinterpret_cast<const f32*>(W + r * row_bytes);
+                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
                         dot_f32_m_tokens_avx2(
-                            reinterpret_cast<const f32*>(W + r * row_bytes),
+                            w_row,
                             X_batch + m0 * cols,
-                            cols, mt,
+                            cols,
+                            mt,
                             Y_batch + m0 * rows + r,
                             rows);
-                    });
+                    }
                 }
-            }
+            });
             return Status::ok();
 
         case kGGMLTypeBF16:
-            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                if (mt == 1) {
-                    const Status st = gemv_quant_avx2(
-                        pool, ggml_type_id, W, X_batch + m0 * cols, Y_batch + m0 * rows, rows, cols);
-                    if (!st.is_ok()) return st;
-                } else {
-                    pool.parallel_for(0, rows, [&](u64 r) {
+            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                for (u64 r = r_begin; r < r_end; ++r) {
+                    const u16* w_row = reinterpret_cast<const u16*>(W + r * row_bytes);
+                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
                         vec_dot_bf16_m_tokens_avx2(
-                            reinterpret_cast<const u16*>(W + r * row_bytes),
+                            w_row,
                             X_batch + m0 * cols,
-                            cols, mt,
+                            cols,
+                            mt,
                             Y_batch + m0 * rows + r,
                             rows);
-                    });
+                    }
                 }
-            }
+            });
             return Status::ok();
 
         case kGGMLTypeQ8_0:
             if (cols % kQK8_0 != 0) {
                 return Status::error(StatusCode::InvalidArgument, "Q8_0 cols must be a multiple of 32");
             }
-            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                if (mt == 1) {
-                    const Status st = gemv_quant_avx2(
-                        pool, ggml_type_id, W, X_batch + m0 * cols, Y_batch + m0 * rows, rows, cols);
-                    if (!st.is_ok()) return st;
-                } else {
-                    pool.parallel_for(0, rows, [&](u64 r) {
+            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                for (u64 r = r_begin; r < r_end; ++r) {
+                    const BlockQ8_0* w_row = reinterpret_cast<const BlockQ8_0*>(W + r * row_bytes);
+                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
                         vec_dot_q8_0_m_tokens_avx2(
-                            reinterpret_cast<const BlockQ8_0*>(W + r * row_bytes),
+                            w_row,
                             X_batch + m0 * cols,
-                            cols, mt,
+                            cols,
+                            mt,
                             Y_batch + m0 * rows + r,
                             rows);
-                    });
+                    }
                 }
-            }
+            });
             return Status::ok();
 
         case kGGMLTypeQ4_0:
             if (cols % kQK4_0 != 0) {
                 return Status::error(StatusCode::InvalidArgument, "Q4_0 cols must be a multiple of 32");
             }
-            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                if (mt == 1) {
-                    const Status st = gemv_quant_avx2(
-                        pool, ggml_type_id, W, X_batch + m0 * cols, Y_batch + m0 * rows, rows, cols);
-                    if (!st.is_ok()) return st;
-                } else {
-                    pool.parallel_for(0, rows, [&](u64 r) {
+            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                for (u64 r = r_begin; r < r_end; ++r) {
+                    const BlockQ4_0* w_row = reinterpret_cast<const BlockQ4_0*>(W + r * row_bytes);
+                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
                         vec_dot_q4_0_m_tokens_avx2(
-                            reinterpret_cast<const BlockQ4_0*>(W + r * row_bytes),
+                            w_row,
                             X_batch + m0 * cols,
-                            cols, mt,
+                            cols,
+                            mt,
                             Y_batch + m0 * rows + r,
                             rows);
-                    });
+                    }
                 }
-            }
+            });
             return Status::ok();
 
         case kGGMLTypeQ4_K: {
@@ -1448,29 +1440,38 @@ Status gemm_quant_avx2(
                 tl_q8k_batch.resize(static_cast<size_t>(total_q8k_bytes));
             }
             u8* q8k_base = tl_q8k_batch.data();
-            for (u64 m = 0; m < batch_m; ++m) {
-                quantize_row_q8_k_avx2(X_batch + m * cols, q8k_base + m * q8k_row_bytes, cols);
-            }
-
-            for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
-                const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                const u8* q8k_tile = q8k_base + m0 * q8k_row_bytes;
-                if (mt == 1) {
-                    pool.parallel_for(0, rows, [&](u64 r) {
-                        Y_batch[m0 * rows + r] = vec_dot_q4_k_q8_k_avx2(
-                            W + r * row_bytes, q8k_tile, cols);
-                    });
-                } else {
-                    pool.parallel_for(0, rows, [&](u64 r) {
-                        vec_dot_q4_k_q8_k_m_tokens_avx2(
-                            reinterpret_cast<const BlockQ4_K*>(W + r * row_bytes),
-                            q8k_tile, q8k_row_bytes,
-                            cols, mt,
-                            Y_batch + m0 * rows + r,
-                            rows);
-                    });
+            if (batch_m >= 4) {
+                pool.parallel_for(0, batch_m, [&](u64 m) {
+                    quantize_row_q8_k_avx2(X_batch + m * cols, q8k_base + m * q8k_row_bytes, cols);
+                });
+            } else {
+                for (u64 m = 0; m < batch_m; ++m) {
+                    quantize_row_q8_k_avx2(X_batch + m * cols, q8k_base + m * q8k_row_bytes, cols);
                 }
             }
+
+            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                for (u64 r = r_begin; r < r_end; ++r) {
+                    const u8* w_bytes = W + r * row_bytes;
+                    const BlockQ4_K* w_blocks = reinterpret_cast<const BlockQ4_K*>(w_bytes);
+                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                        const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                        const u8* q8k_tile = q8k_base + m0 * q8k_row_bytes;
+                        if (mt == 1) {
+                            Y_batch[m0 * rows + r] = vec_dot_q4_k_q8_k_avx2(w_bytes, q8k_tile, cols);
+                        } else {
+                            vec_dot_q4_k_q8_k_m_tokens_avx2(
+                                w_blocks,
+                                q8k_tile,
+                                q8k_row_bytes,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r,
+                                rows);
+                        }
+                    }
+                }
+            });
             return Status::ok();
         }
 

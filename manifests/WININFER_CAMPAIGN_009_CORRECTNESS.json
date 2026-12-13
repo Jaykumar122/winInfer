@@ -1,0 +1,8 @@
+﻿{
+    "ctx_4k6_int8_output":  "\u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4",
+    "ctx_2k_int8_output":  "\u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4",
+    "hello_parallel32":  ", I\u0027m trying to use",
+    "ctx_533_seq_and_par32_output":  "\u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4",
+    "ctx_8k_int8_output":  "\u003cthink\u003e\u003c/think\u003e**4**",
+    "campaign":  "009"
+}

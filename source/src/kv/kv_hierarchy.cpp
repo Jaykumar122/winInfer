@@ -825,6 +825,214 @@ Status KvHierarchy::append_token(u32 layer_id, u32 pos, const f32* k, const f32*
     return Status::ok();
 }
 
+Status KvHierarchy::append_batch(u32 layer_id,
+                                 u32 start_pos,
+                                 u32 count,
+                                 const f32* k_batch,
+                                 const f32* v_batch) {
+    if (!initialized_.load(std::memory_order_acquire)) {
+        return Status::error(StatusCode::InvalidArgument, "KvHierarchy is not initialized");
+    }
+    if (count == 0) {
+        return Status::ok();
+    }
+    if (layer_id >= num_kv_layers_ || k_batch == nullptr || v_batch == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid layer_id or null KV batch pointer");
+    }
+    if (static_cast<u64>(start_pos) + static_cast<u64>(count) >
+        static_cast<u64>((std::numeric_limits<u32>::max)())) {
+        return Status::error(StatusCode::BoundsError, "KvHierarchy::append_batch position overflow");
+    }
+
+    std::vector<PendingWrite> pending_writes;
+    std::unique_lock<std::mutex> lock(mutex_);
+
+    auto finish_with_status = [&](Status st) -> Status {
+        if (!pending_writes.empty()) {
+            lock.unlock();
+            dispatch_writes(pending_writes);
+        }
+        return st;
+    };
+
+    u32 remaining = count;
+    u32 cur_pos = start_pos;
+    u32 batch_offset = 0;
+
+    while (remaining > 0) {
+        const u32 block_idx = cur_pos / config_.block_size_tokens;
+        const u32 offset = cur_pos % config_.block_size_tokens;
+        const u32 chunk = (std::min)(remaining, config_.block_size_tokens - offset);
+        const BlockKey key{layer_id, block_idx};
+
+        // Seal previous active block on this layer if moving to a different block
+        if (has_active_block_per_layer_[layer_id] && active_block_per_layer_[layer_id] != block_idx) {
+            const BlockKey prev_key{layer_id, active_block_per_layer_[layer_id]};
+            auto prev_it = blocks_.find(prev_key);
+            if (prev_it != blocks_.end()) {
+                Status ss = seal_block_locked(prev_it->second, pending_writes);
+                if (!ss.is_ok()) {
+                    return finish_with_status(ss);
+                }
+            }
+            has_active_block_per_layer_[layer_id] = false;
+        }
+
+        auto it = blocks_.find(key);
+        if (it == blocks_.end()) {
+            Status bs = ensure_ram_budget_locked(lock, f32_block_bytes_, nullptr, pending_writes);
+            if (!bs.is_ok()) {
+                return finish_with_status(bs);
+            }
+
+            const size_t full_elems = static_cast<size_t>(config_.block_size_tokens) * tokens_stride_;
+            ResidentBlock blk{};
+            blk.key = key;
+            blk.tier = Tier::Ram;
+            blk.is_active = true;
+            blk.dirty = true;
+            blk.ram_bytes = f32_block_bytes_;
+            blk.logical_bytes = max_payload_bytes_;
+            blk.last_access_tick = ++tick_counter_;
+            blk.access_count = 1;
+            blk.k_f32.assign(full_elems, 0.0f);
+            blk.v_f32.assign(full_elems, 0.0f);
+
+            resident_ram_bytes_ += f32_block_bytes_;
+            allocated_bytes_ += max_payload_bytes_;
+            it = blocks_.emplace(key, std::move(blk)).first;
+        } else {
+            if (it->second.in_flight_write || it->second.in_flight_prefetch) {
+                if (!pending_writes.empty()) {
+                    lock.unlock();
+                    dispatch_writes(pending_writes);
+                    lock.lock();
+                }
+                async_cv_.wait(lock, [this, key]() {
+                    auto fit = blocks_.find(key);
+                    return fit == blocks_.end() ||
+                           (!fit->second.in_flight_write && !fit->second.in_flight_prefetch);
+                });
+                it = blocks_.find(key);
+                if (it == blocks_.end()) {
+                    return finish_with_status(
+                        Status::error(StatusCode::InternalError, "Block disappeared during wait"));
+                }
+            }
+
+            if (it->second.tier == Tier::Ssd) {
+                Status bs = ensure_ram_budget_locked(lock, f32_block_bytes_, &key, pending_writes);
+                if (!bs.is_ok()) {
+                    return finish_with_status(bs);
+                }
+                const KvBlockKey store_key{layer_id, sequence_id_, block_idx};
+                std::vector<u8> payload;
+                u32 tc = 0;
+                KvCompression comp = config_.compression;
+
+                lock.unlock();
+                if (!pending_writes.empty()) {
+                    dispatch_writes(pending_writes);
+                }
+                Status rs = block_store_.read_block(store_key, payload, tc, comp);
+                lock.lock();
+                if (!rs.is_ok()) {
+                    return finish_with_status(rs);
+                }
+
+                it = blocks_.find(key);
+                if (it == blocks_.end()) {
+                    return finish_with_status(
+                        Status::error(StatusCode::InternalError, "Block removed during SSD read"));
+                }
+                const size_t full_elems = static_cast<size_t>(config_.block_size_tokens) * tokens_stride_;
+                it->second.k_f32.assign(full_elems, 0.0f);
+                it->second.v_f32.assign(full_elems, 0.0f);
+                if (tc > 0 && !payload.empty()) {
+                    const size_t half = payload.size() / 2;
+                    Status dk = decode_kv_tensor(payload.data(), static_cast<u32>(half), tc,
+                                                 num_kv_heads_, head_dim_, static_cast<int>(comp),
+                                                 it->second.k_f32.data());
+                    if (!dk.is_ok()) {
+                        return finish_with_status(dk);
+                    }
+                    Status dv = decode_kv_tensor(payload.data() + half, static_cast<u32>(payload.size() - half), tc,
+                                                 num_kv_heads_, head_dim_, static_cast<int>(comp),
+                                                 it->second.v_f32.data());
+                    if (!dv.is_ok()) {
+                        return finish_with_status(dv);
+                    }
+                }
+                it->second.token_count = tc;
+                it->second.tier = Tier::Ram;
+                it->second.compressed_in_ram = false;
+                it->second.ram_bytes = f32_block_bytes_;
+                resident_ram_bytes_ += f32_block_bytes_;
+            } else if (it->second.compressed_in_ram) {
+                const u64 extra = (f32_block_bytes_ > it->second.ram_bytes)
+                                      ? (f32_block_bytes_ - it->second.ram_bytes)
+                                      : 0ULL;
+                if (extra > 0) {
+                    Status bs = ensure_ram_budget_locked(lock, extra, &key, pending_writes);
+                    if (!bs.is_ok()) {
+                        return finish_with_status(bs);
+                    }
+                }
+                Status ms = materialize_f32_locked(it->second);
+                if (!ms.is_ok()) {
+                    return finish_with_status(ms);
+                }
+            }
+        }
+
+        ResidentBlock& blk = it->second;
+        blk.is_active = true;
+        blk.dirty = true;
+        blk.last_access_tick = ++tick_counter_;
+        ++blk.access_count;
+        ++blk.generation;
+
+        const size_t elem_offset = static_cast<size_t>(offset) * tokens_stride_;
+        const size_t src_elem_offset = static_cast<size_t>(batch_offset) * tokens_stride_;
+        const size_t copy_bytes = static_cast<size_t>(chunk) * tokens_stride_ * sizeof(f32);
+        std::memcpy(blk.k_f32.data() + elem_offset, k_batch + src_elem_offset, copy_bytes);
+        std::memcpy(blk.v_f32.data() + elem_offset, v_batch + src_elem_offset, copy_bytes);
+
+        if (offset + chunk > blk.token_count) {
+            blk.token_count = offset + chunk;
+        }
+        if (cur_pos + chunk > seq_len_) {
+            seq_len_ = cur_pos + chunk;
+        }
+
+        active_block_per_layer_[layer_id] = block_idx;
+        has_active_block_per_layer_[layer_id] = true;
+
+        if (scratch_[layer_id].valid && scratch_[layer_id].block_idx == block_idx) {
+            scratch_[layer_id].valid = false;
+        }
+
+        if (config_.vram_budget_bytes > 0) {
+            stage_block_to_vram_locked(blk);
+        }
+
+        // Seal immediately when block reaches full capacity
+        if (blk.token_count == config_.block_size_tokens) {
+            Status ss = seal_block_locked(blk, pending_writes);
+            if (!ss.is_ok()) {
+                return finish_with_status(ss);
+            }
+            has_active_block_per_layer_[layer_id] = false;
+        }
+
+        cur_pos += chunk;
+        batch_offset += chunk;
+        remaining -= chunk;
+    }
+
+    return finish_with_status(Status::ok());
+}
+
 Status KvHierarchy::get_block_view(u32 layer_id,
                                    u32 block_idx,
                                    const f32*& out_k,

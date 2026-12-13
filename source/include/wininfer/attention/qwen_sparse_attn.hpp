@@ -91,6 +91,7 @@ struct KvCacheLayer {
     }
 
     Status append(const f32* k, const f32* v, const f32* idx_k = nullptr);
+    Status append_batch(const f32* k, const f32* v, const f32* idx_k, u32 count);
 };
 
 struct QwenSparseAttnParams {
@@ -159,6 +160,26 @@ Status qwen_sparse_attention_step(
     const f32* idx_q,
     const f32* idx_k,
     f32* out);
+
+// Batched attention prefill operating on [batch_m, ...] buffers:
+// - q_and_gate_batch: [batch_m, num_heads, 2, head_dim] (stride 2 * num_heads * head_dim; Q modified in-place)
+// - k_batch: [batch_m, num_kv_heads, head_dim] (modified in-place for QK-norm & RoPE)
+// - v_batch: [batch_m, num_kv_heads, head_dim]
+// - idx_q_batch: optional [batch_m, indexer_n_heads, indexer_head_dim]
+// - idx_k_batch: optional [batch_m, indexer_kv_heads, indexer_head_dim]
+// - out_batch: [batch_m, num_heads * head_dim]
+Status qwen_sparse_attention_batch(
+    cpu::ThreadPool& pool,
+    KvCacheLayer& cache,
+    const QwenSparseAttnParams& params,
+    u32 start_pos,
+    u32 batch_m,
+    f32* q_and_gate_batch,
+    f32* k_batch,
+    const f32* v_batch,
+    const f32* idx_q_batch,
+    const f32* idx_k_batch,
+    f32* out_batch);
 
 // Full layer wrapper including quantized Q/K/V/gate/indexer/output projections.
 Status qwen_sparse_attention_layer(

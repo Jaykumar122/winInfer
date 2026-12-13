@@ -427,6 +427,94 @@ void test_persistence_and_model_mismatch(const std::filesystem::path& base_dir) 
     }
 }
 
+void test_append_batch_parity(const std::filesystem::path& base_dir) {
+    std::cout << "[TEST] append_batch across block boundaries matches append_token bit-for-bit...\n";
+    const std::filesystem::path dir_ref = base_dir / "batch_ref";
+    const std::filesystem::path dir_bat = base_dir / "batch_bat";
+    clean_dir(dir_ref);
+    clean_dir(dir_bat);
+
+    constexpr u32 kLayers = 2;
+    constexpr u32 kHeads = 2;
+    constexpr u32 kHeadDim = 64;
+    constexpr u32 kStride = kHeads * kHeadDim;
+    constexpr u32 kBlockTokens = 32;
+    constexpr u32 kTotalTokens = 173;  // spans 5 full blocks + 13 partial tokens
+
+    KvMemoryConfig cfg_ref;
+    cfg_ref.mode = KvCacheMode::Hybrid;
+    cfg_ref.compression = KvCompression::NoneF32;
+    cfg_ref.ram_budget_bytes = 256ULL * 1024ULL;
+    cfg_ref.ssd_budget_bytes = 16ULL * 1024ULL * 1024ULL;
+    cfg_ref.block_size_tokens = kBlockTokens;
+    cfg_ref.cache_dir = dir_ref.string();
+
+    KvMemoryConfig cfg_bat = cfg_ref;
+    cfg_bat.cache_dir = dir_bat.string();
+
+    KvHierarchy kv_ref;
+    KvHierarchy kv_bat;
+    CHECK(kv_ref.init(cfg_ref, kLayers, kHeads, kHeadDim, 0x1010ULL, 0x2020ULL).is_ok(),
+          "append_batch ref init");
+    CHECK(kv_bat.init(cfg_bat, kLayers, kHeads, kHeadDim, 0x1010ULL, 0x2020ULL).is_ok(),
+          "append_batch bat init");
+
+    // Reference: token-by-token append_token
+    std::vector<f32> k_tok, v_tok;
+    for (u32 pos = 0; pos < kTotalTokens; ++pos) {
+        for (u32 layer = 0; layer < kLayers; ++layer) {
+            make_token_kv(layer, pos, kStride, k_tok, v_tok);
+            CHECK(kv_ref.append_token(layer, pos, k_tok.data(), v_tok.data()).is_ok(),
+                  "append_batch ref append_token");
+        }
+    }
+
+    // Batched: append in irregular batch sizes that cross block boundaries
+    const u32 batch_sizes[] = {17, 64, 1, 45, 46};  // sum = 173
+    u32 start_pos = 0;
+    for (u32 bs : batch_sizes) {
+        for (u32 layer = 0; layer < kLayers; ++layer) {
+            std::vector<f32> k_batch(static_cast<size_t>(bs) * kStride);
+            std::vector<f32> v_batch(static_cast<size_t>(bs) * kStride);
+            for (u32 m = 0; m < bs; ++m) {
+                make_token_kv(layer, start_pos + m, kStride, k_tok, v_tok);
+                std::memcpy(k_batch.data() + static_cast<size_t>(m) * kStride,
+                            k_tok.data(), static_cast<size_t>(kStride) * sizeof(f32));
+                std::memcpy(v_batch.data() + static_cast<size_t>(m) * kStride,
+                            v_tok.data(), static_cast<size_t>(kStride) * sizeof(f32));
+            }
+            CHECK(kv_bat.append_batch(layer, start_pos, bs, k_batch.data(), v_batch.data()).is_ok(),
+                  "append_batch bat append_batch");
+        }
+        start_pos += bs;
+    }
+
+    CHECK(kv_ref.drain().is_ok(), "append_batch ref drain");
+    CHECK(kv_bat.drain().is_ok(), "append_batch bat drain");
+    CHECK(kv_ref.seq_len() == kTotalTokens && kv_bat.seq_len() == kTotalTokens,
+          "append_batch seq_len parity");
+
+    std::vector<f32> k_out_ref(kStride), v_out_ref(kStride);
+    std::vector<f32> k_out_bat(kStride), v_out_bat(kStride);
+    for (u32 layer = 0; layer < kLayers; ++layer) {
+        for (u32 pos = 0; pos < kTotalTokens; ++pos) {
+            CHECK(kv_ref.get_token_kv(layer, pos, k_out_ref.data(), v_out_ref.data()).is_ok(),
+                  "append_batch ref read");
+            CHECK(kv_bat.get_token_kv(layer, pos, k_out_bat.data(), v_out_bat.data()).is_ok(),
+                  "append_batch bat read");
+            for (u32 i = 0; i < kStride; ++i) {
+                CHECK(std::memcmp(&k_out_ref[i], &k_out_bat[i], sizeof(f32)) == 0,
+                      "append_batch K bit-for-bit parity");
+                CHECK(std::memcmp(&v_out_ref[i], &v_out_bat[i], sizeof(f32)) == 0,
+                      "append_batch V bit-for-bit parity");
+            }
+        }
+    }
+
+    CHECK(kv_ref.shutdown().is_ok(), "append_batch ref shutdown");
+    CHECK(kv_bat.shutdown().is_ok(), "append_batch bat shutdown");
+}
+
 }  // namespace
 
 int main() {
@@ -440,6 +528,7 @@ int main() {
     test_async_prefetch(base_dir);
     test_mtp_rollback_truncate(base_dir);
     test_persistence_and_model_mismatch(base_dir);
+    test_append_batch_parity(base_dir);
 
     if (g_failures == 0) {
         std::cout << "[PASS] All test_kv_hierarchy tests passed!\n";

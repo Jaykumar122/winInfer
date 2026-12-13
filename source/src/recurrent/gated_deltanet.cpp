@@ -149,21 +149,19 @@ void process_conv_and_qk_norm(
     }
 }
 
-void process_value_head_avx2(
+void process_value_head_avx2_qkv(
     DeltaNetLayerState& state,
     const DeltaNetParams& params,
     u32 hv,
+    const f32* q_ptr,
+    const f32* k_ptr,
+    const f32* v_ptr,
     const f32* alpha_in,
     const f32* beta_in,
     const f32* z_gate,
     f32* out_val) noexcept {
-    const u32 key_dim = params.key_dim();
     const u32 k_dim = params.key_head_dim;
     const u32 v_dim = params.value_head_dim;
-
-    const f32* q_ptr = state.conv_out_scratch.data();
-    const f32* k_ptr = q_ptr + key_dim;
-    const f32* v_ptr = q_ptr + 2u * key_dim;
 
     const u32 hk = hv % params.num_key_heads;
     const f32* q_h = q_ptr + static_cast<u64>(hk) * k_dim;
@@ -258,6 +256,31 @@ void process_value_head_avx2(
     }
 }
 
+void process_value_head_avx2(
+    DeltaNetLayerState& state,
+    const DeltaNetParams& params,
+    u32 hv,
+    const f32* alpha_in,
+    const f32* beta_in,
+    const f32* z_gate,
+    f32* out_val) noexcept {
+    const u32 key_dim = params.key_dim();
+    const f32* q_ptr = state.conv_out_scratch.data();
+    const f32* k_ptr = q_ptr + key_dim;
+    const f32* v_ptr = q_ptr + 2u * key_dim;
+    process_value_head_avx2_qkv(
+        state,
+        params,
+        hv,
+        q_ptr,
+        k_ptr,
+        v_ptr,
+        alpha_in,
+        beta_in,
+        z_gate,
+        out_val);
+}
+
 Status validate_deltanet_inputs(
     const DeltaNetLayerState& state,
     const DeltaNetParams& params,
@@ -315,6 +338,13 @@ Status DeltaNetLayerState::init(
     sk_scratch.assign(val_elems, 0.0f);
     delta_scratch.assign(val_elems, 0.0f);
     o_scratch.assign(val_elems, 0.0f);
+
+    constexpr u32 kDefaultBatchScratch = 64u;
+    const u64 key_elems = static_cast<u64>(num_key_heads) * key_head_dim;
+    batch_q_scratch.assign(static_cast<u64>(kDefaultBatchScratch) * key_elems, 0.0f);
+    batch_k_scratch.assign(static_cast<u64>(kDefaultBatchScratch) * key_elems, 0.0f);
+    batch_v_scratch.assign(static_cast<u64>(kDefaultBatchScratch) * val_elems, 0.0f);
+    batch_z_scratch.assign(static_cast<u64>(kDefaultBatchScratch) * val_elems, 0.0f);
 
     conv_pos = 0;
     step_count = 0;
@@ -380,6 +410,107 @@ Status deltanet_step_mt(
     });
 
     ++state.step_count;
+    return Status::ok();
+}
+
+Status deltanet_batch_mt(
+    cpu::ThreadPool& pool,
+    const DeltaNetParams& params,
+    DeltaNetLayerState& state,
+    const f32* qkv_gate_batch,
+    const f32* beta_alpha_batch,
+    u32 batch_m,
+    f32* out_batch) {
+    if (batch_m == 0u) {
+        return Status::ok();
+    }
+    if (qkv_gate_batch == nullptr || beta_alpha_batch == nullptr || out_batch == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, "deltanet_batch_mt: null input/output pointer");
+    }
+    if (params.conv1d_weight == nullptr || params.a_log == nullptr || params.dt_bias == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, "deltanet_batch_mt: null parameter pointer");
+    }
+    if (state.num_key_heads != params.num_key_heads ||
+        state.num_value_heads != params.num_value_heads ||
+        state.key_head_dim != params.key_head_dim ||
+        state.value_head_dim != params.value_head_dim ||
+        state.conv_kernel_dim != params.conv_kernel_dim) {
+        return Status::error(StatusCode::InvalidArgument, "deltanet_batch_mt: state dimensions do not match params");
+    }
+
+    const u32 key_dim = params.key_dim();
+    const u32 val_dim = params.value_dim();
+    const u32 conv_dim = params.conv_dim();
+    const u32 qkvz_stride = conv_dim + val_dim;
+    const u32 ba_stride = 2u * params.num_value_heads;
+
+    const std::size_t req_q = static_cast<std::size_t>(batch_m) * key_dim;
+    const std::size_t req_v = static_cast<std::size_t>(batch_m) * val_dim;
+    if (state.batch_q_scratch.size() < req_q) {
+        state.batch_q_scratch.resize(req_q);
+    }
+    if (state.batch_k_scratch.size() < req_q) {
+        state.batch_k_scratch.resize(req_q);
+    }
+    if (state.batch_v_scratch.size() < req_v) {
+        state.batch_v_scratch.resize(req_v);
+    }
+    if (state.batch_z_scratch.size() < req_v) {
+        state.batch_z_scratch.resize(req_v);
+    }
+
+    // Step 1: Sequential causal conv1d + QK L2-norm across m = 0..batch_m-1
+    for (u32 m = 0; m < batch_m; ++m) {
+        const f32* qkvm = qkv_gate_batch + static_cast<u64>(m) * qkvz_stride;
+        process_conv_and_qk_norm(state, params, qkvm);
+
+        const f32* conv_out = state.conv_out_scratch.data();
+        std::memcpy(
+            state.batch_q_scratch.data() + static_cast<u64>(m) * key_dim,
+            conv_out,
+            static_cast<u64>(key_dim) * sizeof(f32));
+        std::memcpy(
+            state.batch_k_scratch.data() + static_cast<u64>(m) * key_dim,
+            conv_out + key_dim,
+            static_cast<u64>(key_dim) * sizeof(f32));
+        std::memcpy(
+            state.batch_v_scratch.data() + static_cast<u64>(m) * val_dim,
+            conv_out + 2u * key_dim,
+            static_cast<u64>(val_dim) * sizeof(f32));
+        std::memcpy(
+            state.batch_z_scratch.data() + static_cast<u64>(m) * val_dim,
+            qkvm + conv_dim,
+            static_cast<u64>(val_dim) * sizeof(f32));
+    }
+
+    // Step 2: Single parallel_for barrier across value heads; each worker loops m = 0..batch_m-1
+    pool.parallel_for(0, params.num_value_heads, [&](u64 hv_idx) {
+        const u32 hv = static_cast<u32>(hv_idx);
+        for (u32 m = 0; m < batch_m; ++m) {
+            const f32* q_ptr = state.batch_q_scratch.data() + static_cast<u64>(m) * key_dim;
+            const f32* k_ptr = state.batch_k_scratch.data() + static_cast<u64>(m) * key_dim;
+            const f32* v_ptr = state.batch_v_scratch.data() + static_cast<u64>(m) * val_dim;
+            const f32* z_ptr = state.batch_z_scratch.data() + static_cast<u64>(m) * val_dim;
+            const f32* bam = beta_alpha_batch + static_cast<u64>(m) * ba_stride;
+            const f32* beta_in = bam;
+            const f32* alpha_in = bam + params.num_value_heads;
+            f32* out_m = out_batch + static_cast<u64>(m) * val_dim;
+
+            process_value_head_avx2_qkv(
+                state,
+                params,
+                hv,
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                alpha_in,
+                beta_in,
+                z_ptr,
+                out_m);
+        }
+    });
+
+    state.step_count += batch_m;
     return Status::ok();
 }
 
