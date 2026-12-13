@@ -1,0 +1,32 @@
+2026-12-13 22:09:35 [INFO] [Runtime] Qwen4Engine loaded in 597.499500 ms, WorkingSet=1284 MB
+Loaded Qwen4 model in 598.61 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple Python function to add two numbers. This is a straightforward coding request. I should provide a clean, working solution with a
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1312.14 prefill_tok_s=12.956 decode_tok_s=7.96326
+  median_itl_ms=85.8332 p90_itl_ms=287.051 p95_itl_ms=321.028 p99_itl_ms=363.288
+  ple_hits=128 ple_misses=978
+  peak_ram_mb=10274 peak_vram_mb=0 cpu_ops=93485 gpu_ops=0
+--- DFlash2 Live Integration (EXPERIMENTAL opt-in) ---
+  mode=speculative hc_capture_complete=true load_ms=128.876 draft_blocks=14 draft_ms=226.87
+  width=adaptive total_drafts=38 accepted_drafts=18 accept_rate=47.3684% rollbacks=7 lm_head_ms=274.596 verify_ms=3433.15 commit_rollback_ms=67.1116
+--- Prefill Breakdown (total over 17 prompt tokens) ---
+  prefill_ple_ms=10.0184
+  prefill_hc_ms=156.393
+  prefill_attn_ms=86.8462
+  prefill_deltanet_ms=307.573
+  prefill_moe_ms=683.224
+  prefill_lm_head_ms=55.9632
+  prefill_total_ms=1312.14
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=128 ple_misses=978 prefill_ple_ms=10.0184
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=76.4034 moe_routed_gemm_ms=1778.63 moe_shared_ms=214.955
+  moe_unique_experts=13154 moe_total_assignments=21760 moe_barriers=1721
+  dn_proj_ms=249.429 dn_conv_norm_ms=8.4065 dn_recurrence_ms=13.9689 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

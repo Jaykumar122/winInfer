@@ -378,26 +378,9 @@ void dot_q4k_q8k_4rows_avx2(
     f32 sf0 = 0.0f, sf1 = 0.0f, sf2 = 0.0f, sf3 = 0.0f;
 
     for (u64 b = 0; b < nb; ++b) {
-        // Campaign 029: Hide Zen 2 DDR4-3200 DRAM miss latency by prefetching b+2 (288B ahead)
-        // in addition to b+1 for the first block (reduces stalled loads on random expert weights).
-        if (b + 2 < nb) {
-            const char* p0 = reinterpret_cast<const char*>(&x0[b + 2]);
-            const char* p1 = reinterpret_cast<const char*>(&x1[b + 2]);
-            const char* p2 = reinterpret_cast<const char*>(&x2[b + 2]);
-            const char* p3 = reinterpret_cast<const char*>(&x3[b + 2]);
-            _mm_prefetch(p0, _MM_HINT_T0);
-            _mm_prefetch(p0 + 64, _MM_HINT_T0);
-            _mm_prefetch(p0 + 128, _MM_HINT_T0);
-            _mm_prefetch(p1, _MM_HINT_T0);
-            _mm_prefetch(p1 + 64, _MM_HINT_T0);
-            _mm_prefetch(p1 + 128, _MM_HINT_T0);
-            _mm_prefetch(p2, _MM_HINT_T0);
-            _mm_prefetch(p2 + 64, _MM_HINT_T0);
-            _mm_prefetch(p2 + 128, _MM_HINT_T0);
-            _mm_prefetch(p3, _MM_HINT_T0);
-            _mm_prefetch(p3 + 64, _MM_HINT_T0);
-            _mm_prefetch(p3 + 128, _MM_HINT_T0);
-        }
+        // Campaign 030: Randomized 20-trial DRAM-cold sweep on Zen 2 showed b+0 (no inner SW prefetch)
+        // is +26.9% faster on GateUp [2048->512] and +1.2% faster on Down [512->2048] than b+2_T0
+        // (outer-loop row prefetch + Zen 2 HW stream prefetcher already saturate contiguous rows).
 
         const f32 yd = y[b].d;
         __m256i acc0 = _mm256_setzero_si256();
