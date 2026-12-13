@@ -1,0 +1,54 @@
+# Build outputs & binaries
+build/
+out/
+cmake-build-*/
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.so
+*.a
+*.o
+
+# Model weights & large local artifacts
+models/
+*.gguf
+*.bin
+*.safetensors
+*.pt
+*.pth
+
+# Runtime caches, logs, temp, and local dependencies
+cache/
+temp/
+tmp/
+logs/
+dependencies/
+*.log
+*.dmp
+
+# Local campaign reports, raw benchmarks, manifests, and research snapshots (root-anchored)
+/reports/
+/artifacts/
+/benchmarks/
+/manifests/
+/research/
+/WININFER_CAMPAIGN_*.md
+
+# Ignore markdown files other than README.md
+*.md
+!README.md
+
+# IDE / OS / Python cache
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+__pycache__/
+*.pyc

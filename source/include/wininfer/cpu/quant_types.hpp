@@ -1,0 +1,144 @@
+#pragma once
+// Owner: Agent C (CPU TurboCore)
+
+#include "wininfer/core/types.hpp"
+
+#include <array>
+#include <cstring>
+
+namespace wininfer::cpu {
+
+// GGML type IDs matching GGUF specification
+inline constexpr u32 kGGMLTypeF32    = 0;
+inline constexpr u32 kGGMLTypeF16    = 1;
+inline constexpr u32 kGGMLTypeQ4_0   = 2;
+inline constexpr u32 kGGMLTypeQ8_0   = 8;
+inline constexpr u32 kGGMLTypeQ4_K   = 12;
+inline constexpr u32 kGGMLTypeQ6_K   = 14;
+inline constexpr u32 kGGMLTypeIQ4_NL = 20;
+inline constexpr u32 kGGMLTypeBF16   = 30;
+
+inline constexpr u64 kQK4_0   = 32;
+inline constexpr u64 kQK8_0   = 32;
+inline constexpr u64 kQK_K    = 256;
+inline constexpr u64 kQK4_NL  = 32;
+
+struct BlockQ4_0 {
+    u16 d;              // fp16 scale
+    u8 qs[kQK4_0 / 2];  // 16 bytes = 32 4-bit unsigned quants (biased by +8)
+};
+static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
+
+struct BlockQ8_0 {
+    u16 d;          // fp16 scale
+    i8 qs[kQK8_0];  // 32 signed 8-bit quants
+};
+static_assert(sizeof(BlockQ8_0) == 34, "BlockQ8_0 must be 34 bytes");
+
+struct BlockQ4_K {
+    u16 d;             // fp16 super-block scale
+    u16 dmin;          // fp16 super-block min
+    u8 scales[12];     // packed 6-bit scales and mins
+    u8 qs[kQK_K / 2];  // 128 bytes = 256 4-bit quants
+};
+static_assert(sizeof(BlockQ4_K) == 144, "BlockQ4_K must be 144 bytes");
+
+struct BlockQ6_K {
+    u8 ql[kQK_K / 2];      // 128 bytes: lower 4 bits
+    u8 qh[kQK_K / 4];      // 64 bytes: upper 2 bits
+    i8 scales[kQK_K / 16]; // 16 bytes: 8-bit signed scales
+    u16 d;                 // fp16 super-block scale
+};
+static_assert(sizeof(BlockQ6_K) == 210, "BlockQ6_K must be 210 bytes");
+
+struct BlockIQ4_NL {
+    u16 d;              // fp16 scale
+    u8 qs[kQK4_NL / 2]; // 16 bytes = 32 4-bit indices
+};
+static_assert(sizeof(BlockIQ4_NL) == 18, "BlockIQ4_NL must be 18 bytes");
+
+inline constexpr std::array<i8, 16> kValuesIQ4NL = {
+    -127, -104, -83, -65, -49, -35, -22, -10,
+       1,   13,  25,  38,  53,  69,  89, 113
+};
+
+inline f32 fp16_to_fp32(u16 h) noexcept {
+    const u32 sign = static_cast<u32>(h & 0x8000u) << 16;
+    const u32 exp  = (h >> 10) & 0x1Fu;
+    const u32 mant = h & 0x03FFu;
+
+    u32 bits = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            // Subnormal fp16 -> normal fp32
+            u32 m = mant;
+            u32 e = 127 - 14;
+            while ((m & 0x0400u) == 0) {
+                m <<= 1;
+                --e;
+            }
+            m &= 0x03FFu;
+            bits = sign | (e << 23) | (m << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+
+    f32 out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+inline u16 fp32_to_fp16(f32 f) noexcept {
+    u32 bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    const u32 sign = (bits >> 16) & 0x8000u;
+    const i32 exp  = static_cast<i32>((bits >> 23) & 0xFFu) - 127 + 15;
+    u32 mant       = bits & 0x007FFFFFu;
+
+    if (exp <= 0) {
+        if (exp < -10) {
+            return static_cast<u16>(sign);
+        }
+        mant = (mant | 0x00800000u) >> static_cast<u32>(1 - exp);
+        return static_cast<u16>(sign | ((mant + 0x00001000u) >> 13));
+    }
+    if (exp >= 31) {
+        if ((bits & 0x7FFFFFFFu) > 0x7F800000u) {
+            return static_cast<u16>(sign | 0x7E00u);  // NaN
+        }
+        return static_cast<u16>(sign | 0x7C00u);  // Inf
+    }
+    const u32 rounded = mant + 0x00001000u;
+    if (rounded & 0x00800000u) {
+        return static_cast<u16>(sign | (static_cast<u32>(exp + 1) << 10));
+    }
+    return static_cast<u16>(sign | (static_cast<u32>(exp) << 10) | (rounded >> 13));
+}
+
+inline f32 bf16_to_fp32(u16 b) noexcept {
+    const u32 bits = static_cast<u32>(b) << 16;
+    f32 out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+inline u64 ggml_row_bytes(u32 ggml_type_id, u64 cols) noexcept {
+    switch (ggml_type_id) {
+        case kGGMLTypeF32:    return cols * sizeof(f32);
+        case kGGMLTypeF16:    return cols * sizeof(u16);
+        case kGGMLTypeBF16:   return cols * sizeof(u16);
+        case kGGMLTypeQ4_0:   return (cols / kQK4_0) * sizeof(BlockQ4_0);
+        case kGGMLTypeQ8_0:   return (cols / kQK8_0) * sizeof(BlockQ8_0);
+        case kGGMLTypeQ4_K:   return (cols / kQK_K) * sizeof(BlockQ4_K);
+        case kGGMLTypeQ6_K:   return (cols / kQK_K) * sizeof(BlockQ6_K);
+        case kGGMLTypeIQ4_NL: return (cols / kQK4_NL) * sizeof(BlockIQ4_NL);
+        default:              return 0;
+    }
+}
+
+}  // namespace wininfer::cpu
