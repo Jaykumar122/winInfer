@@ -1,0 +1,15 @@
+{
+  "campaign": "018",
+  "baseline_commit": "459f4ed8b3c1b45ed32566bc038702d81e561f4e",
+  "prompt_expected_baseline": "6a57034c7e64ca3bb912b847fcf017c1b2dce067",
+  "baseline_note": "Actual HEAD includes Campaign 017 local commit 459f4ed8 built atop 6a57034c.",
+  "final_decision": "REJECT",
+  "decision_reason": "Required reference revision radixark/sglang-day0-qwen4@e5465283 is unavailable (HTTP 404). Per mandatory rule 18 and Stage 018.01, semantic DFlash2 draft/selector integration was halted rather than substituting guessed equations or an unapproved branch. MTP K=2 remains the production default.",
+  "checks": {
+    "dflash2_gguf_intact": "PASS (240,356,608 B, SHA-256 a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac)",
+    "zero_llama_cpp_or_ggml_runtime_deps": "PASS",
+    "no_destructive_git_ops": "PASS",
+    "no_unverified_equation_substitution": "PASS",
+    "public_alternative_identified": "sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0 (recorded in RadixArk config.json, HTTP 200, NOT substituted)"
+  }
+}
