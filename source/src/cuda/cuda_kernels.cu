@@ -1181,6 +1181,29 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
     return cudaGetLastError();
 }
 
+__global__ void kernel_swiglu_mul(const f32* __restrict__ gate,
+                                  const f32* __restrict__ up,
+                                  f32* __restrict__ out,
+                                  u32 n) {
+    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        const f32 g = gate[i];
+        const f32 silu = g / (1.0f + expf(-g));
+        out[i] = silu * up[i];
+    }
+}
+
+cudaError_t launch_swiglu_mul(const f32* gate,
+                              const f32* up,
+                              f32* out,
+                              u32 n,
+                              cudaStream_t stream) {
+    const u32 threads = 256;
+    const u32 blocks = (n + threads - 1) / threads;
+    kernel_swiglu_mul<<<blocks, threads, 0, stream>>>(gate, up, out, n);
+    return cudaGetLastError();
+}
+
 }  // namespace wininfer::cuda::kernels
 
 #endif  // WININFER_ENABLE_CUDA

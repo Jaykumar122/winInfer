@@ -4,6 +4,8 @@
 #include "wininfer/core/status.hpp"
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
+#include "wininfer/cuda/cuda_backend.hpp"
+#include "wininfer/moe/expert_cache.hpp"
 #include "wininfer/moe/expert_predictor.hpp"
 
 #include <array>
@@ -54,6 +56,11 @@ struct MoeLayerWeights {
     // Optional sigmoid output gate for shared expert: [1, hidden_size]
     const u8* shared_out_gate_data = nullptr;
     u32 shared_out_gate_type = 0;
+
+    // Optional VRAM-resident shared expert weights for concurrent GPU overlap
+    cuda::VramAllocation shared_gate_vram{};
+    cuda::VramAllocation shared_up_vram{};
+    cuda::VramAllocation shared_down_vram{};
 };
 
 struct MoeWorkspace {
@@ -114,7 +121,12 @@ struct MoeWorkspace {
     f64 routed_b2_ms = 0.0;
     f64 shared_ms = 0.0;
     ExpertPredictor* predictor = nullptr;
+    ExpertCache* expert_cache = nullptr;
+    cuda::CudaBackend* cuda_backend = nullptr;
     u32 layer_idx = 0;
+    bool is_speculative = false;
+    std::array<CachedExpertView, 16> cached_experts{};
+    std::vector<f32> shared_gpu_out;
 
     void reset_profile_timers() noexcept {
         router_ms = 0.0;

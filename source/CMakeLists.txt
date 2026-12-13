@@ -91,6 +91,7 @@ endif()
 # Qwen4 Architecture, MoE, Attention, Recurrent, Tokenizer, Sampler (Agent D)
 add_library(wininfer_qwen4 STATIC
     src/qwen4/qwen4_config.cpp
+    src/moe/expert_cache.cpp
     src/moe/expert_predictor.cpp
     src/moe/moe_router.cpp
     src/recurrent/gated_deltanet.cpp
@@ -106,7 +107,7 @@ if(MSVC)
         PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
     )
 endif()
-target_link_libraries(wininfer_qwen4 PUBLIC wininfer_core wininfer_gguf_quant wininfer_cpu)
+target_link_libraries(wininfer_qwen4 PUBLIC wininfer_core wininfer_gguf_quant wininfer_cpu wininfer_cuda_sched)
 
 # MTP Speculative Verification (Agent A)
 add_library(wininfer_mtp STATIC
@@ -184,6 +185,10 @@ if(WININFER_BUILD_TESTS)
     add_executable(wininfer_test_predictor tests/test_predictor.cpp)
     target_link_libraries(wininfer_test_predictor PRIVATE wininfer_qwen4)
     add_test(NAME wininfer_test_predictor COMMAND wininfer_test_predictor)
+
+    add_executable(wininfer_test_expert_cache tests/test_expert_cache.cpp)
+    target_link_libraries(wininfer_test_expert_cache PRIVATE wininfer_qwen4)
+    add_test(NAME wininfer_test_expert_cache COMMAND wininfer_test_expert_cache)
 endif()
 
 if(WININFER_BUILD_BENCHMARKS)

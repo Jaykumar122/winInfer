@@ -1,0 +1,93 @@
+﻿{
+    "baseline_commit":  "7fd85a35da658e31403ba60e95bb7cf6064ef39c",
+    "prompt1_arithmetic_3rep":  {
+                                    "output_verified":  "\u003cthink\u003eWe need answer concise. \"4\".\u003c/think\u003e4",
+                                    "cold_tok_s":  8.1315,
+                                    "mode":  "adaptive-execution",
+                                    "warm_median_tok_s":  10.9459
+                                },
+    "prompt3_python_64tok_5rep":  {
+                                      "cache_aware_mtp":  {
+                                                              "p99_itl_ms":  227.68,
+                                                              "warm_std_tok_s":  0.1575,
+                                                              "peak_vram_mb":  2088,
+                                                              "warm_median_tok_s":  11.5004,
+                                                              "p90_itl_ms":  108.89,
+                                                              "warm_mean_tok_s":  11.4663,
+                                                              "cold_tok_s":  10.2887,
+                                                              "median_itl_ms":  78.53,
+                                                              "peak_ram_mb":  11679,
+                                                              "p95_itl_ms":  109.72
+                                                          },
+                                      "adaptive_execution_profiled":  {
+                                                                          "p99_itl_ms":  205.53,
+                                                                          "warm_std_tok_s":  0.3168,
+                                                                          "peak_vram_mb":  2419,
+                                                                          "warm_median_tok_s":  10.5721,
+                                                                          "p90_itl_ms":  106.13,
+                                                                          "warm_mean_tok_s":  10.4859,
+                                                                          "moe_shared_cpu_ms_before":  5.37,
+                                                                          "cold_tok_s":  9.5482,
+                                                                          "median_itl_ms":  93.83,
+                                                                          "peak_ram_mb":  10877,
+                                                                          "moe_shared_cpu_ms_after":  0.7,
+                                                                          "p95_itl_ms":  117.17
+                                                                      },
+                                      "adaptive_cache_4096mb":  {
+                                                                    "p99_itl_ms":  122.27,
+                                                                    "warm_std_tok_s":  0.0499,
+                                                                    "peak_vram_mb":  2292,
+                                                                    "warm_median_tok_s":  10.5765,
+                                                                    "p90_itl_ms":  110.32,
+                                                                    "warm_mean_tok_s":  10.5721,
+                                                                    "cold_tok_s":  9.7735,
+                                                                    "median_itl_ms":  94.3,
+                                                                    "peak_ram_mb":  10775,
+                                                                    "p95_itl_ms":  116.08
+                                                                },
+                                      "unified_adaptive":  {
+                                                               "p99_itl_ms":  230.41,
+                                                               "warm_std_tok_s":  0.0825,
+                                                               "peak_vram_mb":  2088,
+                                                               "warm_median_tok_s":  11.5225,
+                                                               "p90_itl_ms":  110.3,
+                                                               "warm_mean_tok_s":  11.5026,
+                                                               "cold_tok_s":  10.2798,
+                                                               "median_itl_ms":  77.28,
+                                                               "peak_ram_mb":  11679,
+                                                               "p95_itl_ms":  139.22
+                                                           },
+                                      "baseline":  {
+                                                       "p99_itl_ms":  138.94,
+                                                       "warm_std_tok_s":  0.1717,
+                                                       "peak_vram_mb":  2292,
+                                                       "warm_median_tok_s":  10.7137,
+                                                       "p90_itl_ms":  104.57,
+                                                       "warm_mean_tok_s":  10.6815,
+                                                       "cold_tok_s":  9.6383,
+                                                       "median_itl_ms":  91.56,
+                                                       "peak_ram_mb":  10775,
+                                                       "p95_itl_ms":  122.99
+                                                   }
+                                  },
+    "prompt2_france_3rep":  {
+                                "output_verified":  "\u003cthink\u003eThe user asks a simple factual question: capital of France. Answer with one city: Paris.\u003c/think\u003eParis",
+                                "warm_run2_tok_s":  12.8731,
+                                "cold_tok_s":  9.2862,
+                                "mode":  "unified-adaptive",
+                                "warm_median_tok_s":  12.5787
+                            },
+    "agent_g_reproduction":  {
+                                 "adaptive_cache_warm_tok_s":  "10.50-10.66",
+                                 "baseline_warm_tok_s":  "10.21-10.60",
+                                 "adaptive_execution_warm_tok_s":  "10.29-10.34",
+                                 "unified_adaptive_warm_tok_s":  "11.00-11.45"
+                             },
+    "model_revision":  "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "hello_parity":  {
+                         "output":  ", I\u0027m trying to use",
+                         "parity_ok":  true,
+                         "mode":  "adaptive-execution"
+                     },
+    "campaign":  "007"
+}

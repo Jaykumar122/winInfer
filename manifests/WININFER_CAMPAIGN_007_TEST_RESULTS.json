@@ -1,0 +1,20 @@
+﻿{
+    "new_test_target":  "wininfer_test_expert_cache",
+    "debug_cuda_on":  {
+                          "duration_sec":  10.94,
+                          "total":  10,
+                          "passed":  10
+                      },
+    "release_cuda_on":  {
+                            "duration_sec":  1.33,
+                            "total":  10,
+                            "passed":  10
+                        },
+    "agent_g_verdict":  "PASS_WITH_CAVEATS",
+    "profile_cpu_only":  {
+                             "duration_sec":  0.93,
+                             "total":  10,
+                             "passed":  10
+                         },
+    "campaign":  "007"
+}

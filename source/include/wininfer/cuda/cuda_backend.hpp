@@ -257,6 +257,21 @@ public:
                              u32 hs,
                              u32 lr);
 
+    // Asynchronous GPU shared-expert execution (gate+up -> SwiGLU -> down -> D2H)
+    // Designed to overlap concurrently behind CPU routed-expert execution.
+    Status shared_expert_async(const VramAllocation& gate_vram, u32 gate_type,
+                               const VramAllocation& up_vram, u32 up_type,
+                               const VramAllocation& down_vram, u32 down_type,
+                               const f32* host_input, u32 hs, u32 sh_inter);
+    Status shared_expert_finish(f32* host_out, u32 hs);
+
+    u64 pcie_h2d_bytes() const noexcept { return pcie_h2d_bytes_.load(std::memory_order_relaxed); }
+    u64 pcie_d2h_bytes() const noexcept { return pcie_d2h_bytes_.load(std::memory_order_relaxed); }
+    void reset_pcie_counters() noexcept {
+        pcie_h2d_bytes_.store(0, std::memory_order_relaxed);
+        pcie_d2h_bytes_.store(0, std::memory_order_relaxed);
+    }
+
 private:
     Status dispatch_resident_kernel(const VramAllocation& weight_vram,
                                     u32 ggml_type_id,
@@ -272,6 +287,8 @@ private:
     PinnedAllocation h_pinned_x_{};
     PinnedAllocation h_pinned_y_{};
     std::atomic<u64> vram_allocated_bytes_{0};
+    std::atomic<u64> pcie_h2d_bytes_{0};
+    std::atomic<u64> pcie_d2h_bytes_{0};
     mutable std::mutex mutex_;
 };
 

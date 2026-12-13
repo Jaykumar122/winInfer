@@ -1,0 +1,138 @@
+﻿=== C06 REPRO: BASELINE ===
+wininfer_cli.exe : 2026-12-13 09:40:25 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:537
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 09:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 09:40:25 [INFO] [Runtime] Qwen4Engine loaded in 1752.047700 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1752.11 ms
+=== Run 1/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=2136.16 prefill_tok_s=9.36258 decode_tok_s=8.95302
+  median_itl_ms=108.917 p90_itl_ms=135.865 p95_itl_ms=152.01 p99_itl_ms=183.302
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 2/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1057.45 prefill_tok_s=18.9135 decode_tok_s=10.4972
+  median_itl_ms=92.5815 p90_itl_ms=110.114 p95_itl_ms=119.073 p99_itl_ms=155.806
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+
+=== C06 REPRO: PREDICTIVE_PREFETCH ===
+wininfer_cli.exe : 2026-12-13 09:40:46 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:891
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 09:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 09:40:46 [INFO] [Runtime] Qwen4Engine loaded in 1548.944700 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1549.02 ms
+=== Run 1/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1963.27 prefill_tok_s=10.1871 decode_tok_s=9.18126
+  median_itl_ms=105.675 p90_itl_ms=135.269 p95_itl_ms=138.129 p99_itl_ms=209.033
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.7549
+  verify_avg_unique=28.5 verify_steps=120
+=== Run 2/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1262.78 prefill_tok_s=15.8381 decode_tok_s=10.1642
+  median_itl_ms=94.9786 p90_itl_ms=112.47 p95_itl_ms=124.095 p99_itl_ms=201.718
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10776 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Routing & Predictor Stats ---
+  total_selections=20160 adjacent_reuse=39.3353% avg_unique_per_layer=87.85
+  pred_issued=11197 pred_hits=5510 precision=49.2096% recall=27.3313%
+  bytes_useful_mb=12397.5 bytes_wasted_mb=12795.8 predictor_ms=8.2905
+  verify_avg_unique=28.5 verify_steps=120
+
+=== C06 REPRO: EMA_ADAPTIVE_MTP ===
+wininfer_cli.exe : 2026-12-13 09:41:06 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1253
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 09:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 09:41:06 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-13 09:41:06 [INFO] [Runtime] Qwen4Engine loaded in 1784.452400 ms, WorkingSet=3010 MB
+Loaded Qwen4 model in 1784.48 ms
+=== Run 1/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x`),
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=2089.26 prefill_tok_s=9.57278 decode_tok_s=9.41652
+  median_itl_ms=102.223 p90_itl_ms=125.623 p95_itl_ms=152.241 p99_itl_ms=304.392
+  ple_hits=145 ple_misses=1264
+  peak_ram_mb=11679 peak_vram_mb=2088 cpu_ops=114492 gpu_ops=7264
+--- MTP Speculative Decoding ---
+  draft_steps=16 total_drafts=31 accepted_drafts=26 accept_rate=83.871%
+  draft_ms=438.846 verify_ms=3902.99 accepted_tok_s=3.82546
+=== Run 2/2 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide the function, maybe with a brief explanation and an example. Keep it concise but useful.
+
+I could offer a couple of variants (using `**2` vs `x * x`),
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1062.55 prefill_tok_s=18.8227 decode_tok_s=11.2921
+  median_itl_ms=82.1069 p90_itl_ms=106.425 p95_itl_ms=141.677 p99_itl_ms=235.052
+  ple_hits=1554 ple_misses=1264
+  peak_ram_mb=11679 peak_vram_mb=2088 cpu_ops=114492 gpu_ops=7264
+--- MTP Speculative Decoding ---
+  draft_steps=16 total_drafts=31 accepted_drafts=26 accept_rate=83.871%
+  draft_ms=355.617 verify_ms=3234.83 accepted_tok_s=4.58741
+
+=== C06 REPRO: HELLO ===
+wininfer_cli.exe : 2026-12-13 09:41:26 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1618
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 09:4...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 09:41:26 [INFO] [Runtime] Qwen4Engine loaded in 1563.404600 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1563.49 ms
+Prompt: Hello
+Output: , I'm trying to use
+
+--- Stats ---
+  prompt_tokens=1 generated_tokens=6
+  ttft_ms=220.743 prefill_tok_s=4.53015 decode_tok_s=9.17289
+  median_itl_ms=129.986 p90_itl_ms=134.683 p95_itl_ms=134.683 p99_itl_ms=134.683
+  ple_hits=0 ple_misses=97
+  peak_ram_mb=4921 peak_vram_mb=2292 cpu_ops=6672 gpu_ops=1458
+

@@ -9,6 +9,7 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
+#include "wininfer/moe/expert_cache.hpp"
 #include "wininfer/moe/expert_predictor.hpp"
 #include "wininfer/moe/moe_router.hpp"
 #include "wininfer/mtp/mtp_engine.hpp"
@@ -51,6 +52,12 @@ struct EngineConfig {
     bool enable_speculative_prefetch = false;
     u32 predictor_budget = 8;
     f32 predictor_confidence = 0.08f;
+    bool enable_expert_cache = false;
+    bool expert_cache_copy = false;
+    u64 expert_cache_mb = 512;
+    moe::CachePolicy expert_cache_policy = moe::CachePolicy::CostAware;
+    bool enable_memory_stats = false;
+    bool enable_shared_gpu_overlap = false;
     std::string runtime_mode = "baseline";
     bool dump_trace = false;
     bool raw_prompt = false;
@@ -108,6 +115,17 @@ struct GenerationStats {
     f64 mtp_accept_rate = 0.0;
     f64 mtp_accept_tok_per_s = 0.0;
     moe::PredictorStats routing_stats{};
+    moe::ExpertCacheStats expert_cache_stats{};
+    struct PhysicalMemoryStats {
+        u64 logical_active_bytes = 0;
+        u64 os_page_faults_decode = 0;
+        u64 os_read_ops_decode = 0;
+        u64 os_read_bytes_decode = 0;
+        u64 pcie_h2d_bytes_decode = 0;
+        u64 pcie_d2h_bytes_decode = 0;
+        u64 ple_ssd_bytes_decode = 0;
+        u64 decode_working_set_mb = 0;
+    } mem_stats{};
     RuntimeProfile profile;
 };
 
@@ -188,6 +206,9 @@ private:
 
         // MoE weights (resolved once at load time)
         moe::MoeLayerWeights moe{};
+        TensorViewRef shared_gate_ref{};
+        TensorViewRef shared_up_ref{};
+        TensorViewRef shared_down_ref{};
 
         // PLE weights (layer 1 only)
         bool has_ple = false;
@@ -364,6 +385,7 @@ private:
     u64 cpu_ops_ = 0;
     u64 gpu_ops_ = 0;
     moe::ExpertPredictor expert_predictor_;
+    moe::ExpertCache expert_cache_;
     RuntimeProfile active_profile_{};
     bool profiling_decode_phase_ = false;
 };

@@ -614,6 +614,24 @@ Status run_moe_layer(
         weights.shared_intermediate_size);
     ++ws.total_dispatches;
 
+    // 0. Launch GPU shared expert asynchronously BEFORE router/routed_experts so it overlaps behind CPU MoE
+    bool shared_launched_on_gpu = false;
+    if (ws.cuda_backend != nullptr && ws.cuda_backend->is_available() &&
+        weights.shared_gate_vram.valid() && weights.shared_up_vram.valid() && weights.shared_down_vram.valid() &&
+        weights.shared_intermediate_size > 0) {
+        if (ws.shared_gpu_out.size() < weights.hidden_size) {
+            ws.shared_gpu_out.resize(weights.hidden_size);
+        }
+        Status sst = ws.cuda_backend->shared_expert_async(
+            weights.shared_gate_vram, weights.shared_gate_type,
+            weights.shared_up_vram, weights.shared_up_type,
+            weights.shared_down_vram, weights.shared_down_type,
+            input, weights.hidden_size, weights.shared_intermediate_size);
+        if (sst.is_ok()) {
+            shared_launched_on_gpu = true;
+        }
+    }
+
     // 1. Optional APEX/STEP confidence-driven prefetch (non-authoritative: hints only)
     if (ws.predictor != nullptr && ws.predictor->config().enabled) {
         const u64 gs = resolve_expert_stride(
@@ -713,6 +731,27 @@ Status run_moe_layer(
     const u64 down_stride = resolve_expert_stride(
         weights.down_expert_stride_bytes, weights.down_exps_type, weights.hidden_size, weights.moe_intermediate_size);
 
+    if (ws.expert_cache != nullptr && ws.expert_cache->enabled()) {
+        const u64 gen = ws.expert_cache->generation_id();
+        for (u32 k = 0; k < weights.top_k; ++k) {
+            const u32 eid = ws.selected_indices[k];
+            ws.cached_experts[k] = ws.expert_cache->lookup_or_admit(
+                ws.layer_idx, eid,
+                weights.gate_exps_data + static_cast<u64>(eid) * gate_stride, gate_stride,
+                weights.up_exps_data + static_cast<u64>(eid) * up_stride, up_stride,
+                weights.down_exps_data + static_cast<u64>(eid) * down_stride, down_stride,
+                ws.is_speculative, gen);
+        }
+    } else {
+        for (u32 k = 0; k < weights.top_k; ++k) {
+            const u32 eid = ws.selected_indices[k];
+            ws.cached_experts[k].gate_ptr = weights.gate_exps_data + static_cast<u64>(eid) * gate_stride;
+            ws.cached_experts[k].up_ptr   = weights.up_exps_data + static_cast<u64>(eid) * up_stride;
+            ws.cached_experts[k].down_ptr = weights.down_exps_data + static_cast<u64>(eid) * down_stride;
+            ws.cached_experts[k].hit = false;
+        }
+    }
+
     if (gate_row_bytes == 0 || up_row_bytes == 0 || down_row_bytes == 0 ||
         gate_stride == 0 || up_stride == 0 || down_stride == 0) {
         return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: invalid row/expert stride");
@@ -746,9 +785,8 @@ Status run_moe_layer(
             while (cur < g_end) {
                 const u64 k = cur / inter_groups;
                 const u64 k_end = (std::min)(g_end, (k + 1u) * inter_groups);
-                const u32 expert_idx = ws.selected_indices[k];
-                const u8* exp_gate_base = weights.gate_exps_data + static_cast<u64>(expert_idx) * gate_stride;
-                const u8* exp_up_base   = weights.up_exps_data + static_cast<u64>(expert_idx) * up_stride;
+                const u8* exp_gate_base = ws.cached_experts[k].gate_ptr;
+                const u8* exp_up_base   = ws.cached_experts[k].up_ptr;
 
                 // Stream contiguous gate rows first, then contiguous up rows to avoid 150MB ping-ponging.
                 for (u64 gidx = cur; gidx < k_end; ++gidx) {
@@ -832,8 +870,7 @@ Status run_moe_layer(
         const u64 hidden_groups = hidden / 4u;
         pool.parallel_for_range(0, hidden_groups, [&](u64 hg_begin, u64 hg_end) {
             for (u32 k = 0; k < weights.top_k; ++k) {
-                const u32 expert_idx = ws.selected_indices[k];
-                const u8* exp_down_base = weights.down_exps_data + static_cast<u64>(expert_idx) * down_stride;
+                const u8* exp_down_base = ws.cached_experts[k].down_ptr;
                 const LocalBlockQ8K* q8_act = ws.q8k_act_blocks.data() + static_cast<u64>(k) * act_blocks_per_exp;
                 const f32 wk = ws.selected_weights[k];
 
@@ -894,36 +931,6 @@ Status run_moe_layer(
             return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer: unsupported shared expert tensor type");
         }
 
-        const u64 sh_inter = weights.shared_intermediate_size;
-        const u64 sh_gate_row_bytes = moe_ggml_row_bytes(weights.shared_gate_type, hidden);
-        const u64 sh_up_row_bytes   = moe_ggml_row_bytes(weights.shared_up_type, hidden);
-        const u64 sh_down_row_bytes = moe_ggml_row_bytes(weights.shared_down_type, sh_inter);
-
-        if (weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
-            weights.shared_up_type == cpu::kGGMLTypeQ8_0 &&
-            (hidden % cpu::kQK8_0 == 0) &&
-            (sh_inter % 4u == 0)) {
-            pool.parallel_for(0, sh_inter / 4u, [&](u64 g) {
-                const u64 r = g * 4u;
-                const u8* gb = weights.shared_gate_data + r * sh_gate_row_bytes;
-                const u8* ub = weights.shared_up_data + r * sh_up_row_bytes;
-                f32 g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f;
-                f32 u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
-                dot_q8_0_f32_4rows_local(gb, gb + sh_gate_row_bytes, gb + 2u * sh_gate_row_bytes, gb + 3u * sh_gate_row_bytes, input, hidden, g0, g1, g2, g3);
-                dot_q8_0_f32_4rows_local(ub, ub + sh_up_row_bytes, ub + 2u * sh_up_row_bytes, ub + 3u * sh_up_row_bytes, input, hidden, u0, u1, u2, u3);
-                ws.shared_act_buf[r + 0u] = silu_scalar(g0) * u0;
-                ws.shared_act_buf[r + 1u] = silu_scalar(g1) * u1;
-                ws.shared_act_buf[r + 2u] = silu_scalar(g2) * u2;
-                ws.shared_act_buf[r + 3u] = silu_scalar(g3) * u3;
-            });
-        } else {
-            pool.parallel_for(0, sh_inter, [&](u64 r) {
-                const f32 g = dot_quant_row_avx2(weights.shared_gate_type, weights.shared_gate_data + r * sh_gate_row_bytes, input, hidden);
-                const f32 u = dot_quant_row_avx2(weights.shared_up_type, weights.shared_up_data + r * sh_up_row_bytes, input, hidden);
-                ws.shared_act_buf[r] = silu_scalar(g) * u;
-            });
-        }
-
         f32 shared_scale = 1.0f;
         if (weights.shared_out_gate_data != nullptr) {
             if (!is_supported_moe_type(weights.shared_out_gate_type)) {
@@ -934,28 +941,66 @@ Status run_moe_layer(
             shared_scale = 1.0f / (1.0f + std::exp(-gate_logit));
         }
 
-        if (weights.shared_down_type == cpu::kGGMLTypeQ8_0 &&
-            (sh_inter % cpu::kQK8_0 == 0) &&
-            (hidden % 4u == 0)) {
-            pool.parallel_for(0, hidden / 4u, [&](u64 g) {
-                const u64 r = g * 4u;
-                const u8* db = weights.shared_down_data + r * sh_down_row_bytes;
-                f32 d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-                dot_q8_0_f32_4rows_local(db, db + sh_down_row_bytes, db + 2u * sh_down_row_bytes, db + 3u * sh_down_row_bytes, ws.shared_act_buf.data(), sh_inter, d0, d1, d2, d3);
-                output[r + 0u] += shared_scale * d0;
-                output[r + 1u] += shared_scale * d1;
-                output[r + 2u] += shared_scale * d2;
-                output[r + 3u] += shared_scale * d3;
-            });
+        if (shared_launched_on_gpu) {
+            Status fst = ws.cuda_backend->shared_expert_finish(ws.shared_gpu_out.data(), static_cast<u32>(hidden));
+            if (!fst.is_ok()) return fst;
+            for (u64 r = 0; r < hidden; ++r) {
+                output[r] += shared_scale * ws.shared_gpu_out[r];
+            }
         } else {
-            pool.parallel_for(0, hidden, [&](u64 r) {
-                const f32 d_val = dot_quant_row_avx2(
-                    weights.shared_down_type,
-                    weights.shared_down_data + r * sh_down_row_bytes,
-                    ws.shared_act_buf.data(),
-                    sh_inter);
-                output[r] += shared_scale * d_val;
-            });
+            const u64 sh_inter = weights.shared_intermediate_size;
+            const u64 sh_gate_row_bytes = moe_ggml_row_bytes(weights.shared_gate_type, hidden);
+            const u64 sh_up_row_bytes   = moe_ggml_row_bytes(weights.shared_up_type, hidden);
+            const u64 sh_down_row_bytes = moe_ggml_row_bytes(weights.shared_down_type, sh_inter);
+
+            if (weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
+                weights.shared_up_type == cpu::kGGMLTypeQ8_0 &&
+                (hidden % cpu::kQK8_0 == 0) &&
+                (sh_inter % 4u == 0)) {
+                pool.parallel_for(0, sh_inter / 4u, [&](u64 g) {
+                    const u64 r = g * 4u;
+                    const u8* gb = weights.shared_gate_data + r * sh_gate_row_bytes;
+                    const u8* ub = weights.shared_up_data + r * sh_up_row_bytes;
+                    f32 g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f;
+                    f32 u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
+                    dot_q8_0_f32_4rows_local(gb, gb + sh_gate_row_bytes, gb + 2u * sh_gate_row_bytes, gb + 3u * sh_gate_row_bytes, input, hidden, g0, g1, g2, g3);
+                    dot_q8_0_f32_4rows_local(ub, ub + sh_up_row_bytes, ub + 2u * sh_up_row_bytes, ub + 3u * sh_up_row_bytes, input, hidden, u0, u1, u2, u3);
+                    ws.shared_act_buf[r + 0u] = silu_scalar(g0) * u0;
+                    ws.shared_act_buf[r + 1u] = silu_scalar(g1) * u1;
+                    ws.shared_act_buf[r + 2u] = silu_scalar(g2) * u2;
+                    ws.shared_act_buf[r + 3u] = silu_scalar(g3) * u3;
+                });
+            } else {
+                pool.parallel_for(0, sh_inter, [&](u64 r) {
+                    const f32 g = dot_quant_row_avx2(weights.shared_gate_type, weights.shared_gate_data + r * sh_gate_row_bytes, input, hidden);
+                    const f32 u = dot_quant_row_avx2(weights.shared_up_type, weights.shared_up_data + r * sh_up_row_bytes, input, hidden);
+                    ws.shared_act_buf[r] = silu_scalar(g) * u;
+                });
+            }
+
+            if (weights.shared_down_type == cpu::kGGMLTypeQ8_0 &&
+                (sh_inter % cpu::kQK8_0 == 0) &&
+                (hidden % 4u == 0)) {
+                pool.parallel_for(0, hidden / 4u, [&](u64 g) {
+                    const u64 r = g * 4u;
+                    const u8* db = weights.shared_down_data + r * sh_down_row_bytes;
+                    f32 d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+                    dot_q8_0_f32_4rows_local(db, db + sh_down_row_bytes, db + 2u * sh_down_row_bytes, db + 3u * sh_down_row_bytes, ws.shared_act_buf.data(), sh_inter, d0, d1, d2, d3);
+                    output[r + 0u] += shared_scale * d0;
+                    output[r + 1u] += shared_scale * d1;
+                    output[r + 2u] += shared_scale * d2;
+                    output[r + 3u] += shared_scale * d3;
+                });
+            } else {
+                pool.parallel_for(0, hidden, [&](u64 r) {
+                    const f32 d_val = dot_quant_row_avx2(
+                        weights.shared_down_type,
+                        weights.shared_down_data + r * sh_down_row_bytes,
+                        ws.shared_act_buf.data(),
+                        sh_inter);
+                    output[r] += shared_scale * d_val;
+                });
+            }
         }
     }
     if (ws.profile_timing) {

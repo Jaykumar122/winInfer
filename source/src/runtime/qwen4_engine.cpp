@@ -331,6 +331,21 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         qwen_cfg_.moe_intermediate_size,
         qwen_cfg_.shared_expert_intermediate_size);
 
+    if (cfg_.enable_expert_cache) {
+        moe::ExpertCacheConfig ecc;
+        ecc.enabled = true;
+        ecc.copy_weights = cfg_.expert_cache_copy;
+        ecc.policy = cfg_.expert_cache_policy;
+        ecc.capacity_bytes = cfg_.expert_cache_mb * 1024ULL * 1024ULL;
+        ecc.num_layers = qwen_cfg_.num_hidden_layers;
+        ecc.num_experts = qwen_cfg_.num_experts;
+        expert_cache_.init(ecc);
+        moe_ws_.expert_cache = &expert_cache_;
+    } else {
+        moe_ws_.expert_cache = nullptr;
+    }
+    moe_ws_.cuda_backend = (cuda_ && cuda_->is_available()) ? cuda_.get() : nullptr;
+
     if (cfg_.enable_expert_predictor || cfg_.enable_routing_stats) {
         moe::PredictorConfig pc;
         pc.enabled = cfg_.enable_expert_predictor;
@@ -442,6 +457,9 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         lr.moe.shared_down_type = sd_tv.type_id;
         lr.moe.shared_out_gate_data = sog_tv.data;
         lr.moe.shared_out_gate_type = sog_tv.type_id;
+        lr.shared_gate_ref = sg_tv;
+        lr.shared_up_ref = su_tv;
+        lr.shared_down_ref = sd_tv;
 
         if (qwen_cfg_.is_full_attention_layer(l)) {
             if (!(st = resolve_ref(p + "attn_q.weight", lr.attn_q)).is_ok()) return st;
@@ -553,6 +571,16 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         try_upload(output_hc_down_ref_);
         try_upload(output_hc_up_ref_);
     }
+    // Priority 7 (Campaign 007): Shared expert Q8_0 weights (40 x 3.19 MiB = 127.5 MiB) for concurrent GPU overlap
+    if (cfg_.enable_shared_gpu_overlap && cfg_.mtp_model_path.empty()) {
+        for (auto& lr : layer_refs_) {
+            if (try_upload(lr.shared_gate_ref) && try_upload(lr.shared_up_ref) && try_upload(lr.shared_down_ref)) {
+                lr.moe.shared_gate_vram = lr.shared_gate_ref.vram;
+                lr.moe.shared_up_vram = lr.shared_up_ref.vram;
+                lr.moe.shared_down_vram = lr.shared_down_ref.vram;
+            }
+        }
+    }
 
     diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
         "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
@@ -572,6 +600,9 @@ void Qwen4Engine::reset_state() {
     }
     if (expert_predictor_.active()) {
         expert_predictor_.reset();
+    }
+    if (expert_cache_.enabled()) {
+        expert_cache_.reset();
     }
     token_history_.clear();
     std::fill(ple_conv_buf_.begin(), ple_conv_buf_.end(), 0.0f);
@@ -1435,6 +1466,7 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos, bool compute_logits) {
         // 2e. MoE Layer (256 routed Q4_K experts top-8 + 1 shared Q8_0 expert)
         const auto t_moe0 = std::chrono::steady_clock::now();
         moe_ws_.layer_idx = l;
+        moe_ws_.is_speculative = false;
         moe_ws_.profile_timing = prof;
         st = moe::run_moe_layer(*pool_, lr.moe, layer_in_.data(), moe_out_.data(), moe_ws_);
         if (!st.is_ok()) return st;
@@ -1836,6 +1868,15 @@ Result<std::string> Qwen4Engine::generate(
     std::string output_text;
 
     const auto t_dec0 = std::chrono::steady_clock::now();
+    PROCESS_MEMORY_COUNTERS pmc0{};
+    IO_COUNTERS ioc0{};
+    u64 ple_bytes0 = 0;
+    if (cfg_.enable_memory_stats) {
+        GetProcessMemoryInfo(GetCurrentProcess(), &pmc0, sizeof(pmc0));
+        GetProcessIoCounters(GetCurrentProcess(), &ioc0);
+        if (cuda_ && cuda_->is_available()) cuda_->reset_pcie_counters();
+        if (ple_pager_) ple_bytes0 = ple_pager_->stats().bytes_paged_in;
+    }
     const bool use_mtp = mtp_loaded_ && (sampling.temperature <= 0.0f) && (cfg_.mtp_draft_steps > 0);
     if (!use_mtp) {
         for (u32 step = 0; step < max_new_tokens; ++step) {
@@ -2086,6 +2127,28 @@ Result<std::string> Qwen4Engine::generate(
     }
     if (expert_predictor_.active()) {
         out_stats.routing_stats = expert_predictor_.stats();
+    }
+    if (expert_cache_.enabled()) {
+        out_stats.expert_cache_stats = expert_cache_.stats();
+    }
+    if (cfg_.enable_memory_stats) {
+        PROCESS_MEMORY_COUNTERS pmc1{};
+        IO_COUNTERS ioc1{};
+        GetProcessMemoryInfo(GetCurrentProcess(), &pmc1, sizeof(pmc1));
+        GetProcessIoCounters(GetCurrentProcess(), &ioc1);
+        out_stats.mem_stats.logical_active_bytes = static_cast<u64>(generated_ids.size()) * 3273073664ULL;
+        out_stats.mem_stats.os_page_faults_decode = (pmc1.PageFaultCount >= pmc0.PageFaultCount) ? (pmc1.PageFaultCount - pmc0.PageFaultCount) : 0;
+        out_stats.mem_stats.os_read_ops_decode = (ioc1.ReadOperationCount >= ioc0.ReadOperationCount) ? (ioc1.ReadOperationCount - ioc0.ReadOperationCount) : 0;
+        out_stats.mem_stats.os_read_bytes_decode = (ioc1.ReadTransferCount >= ioc0.ReadTransferCount) ? (ioc1.ReadTransferCount - ioc0.ReadTransferCount) : 0;
+        if (cuda_ && cuda_->is_available()) {
+            out_stats.mem_stats.pcie_h2d_bytes_decode = cuda_->pcie_h2d_bytes();
+            out_stats.mem_stats.pcie_d2h_bytes_decode = cuda_->pcie_d2h_bytes();
+        }
+        if (ple_pager_) {
+            const u64 b1 = ple_pager_->stats().bytes_paged_in;
+            out_stats.mem_stats.ple_ssd_bytes_decode = (b1 >= ple_bytes0) ? (b1 - ple_bytes0) : 0;
+        }
+        out_stats.mem_stats.decode_working_set_mb = static_cast<u64>(pmc1.WorkingSetSize) / (1024ULL * 1024ULL);
     }
 
     if (ple_pager_) {

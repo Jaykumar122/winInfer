@@ -190,13 +190,44 @@ int cmd_run(int argc, char** argv) {
         if (a == "--prefetch-conf" && i + 1 < argc) {
             cfg.predictor_confidence = std::stof(argv[++i]);
         }
+        if (a == "--expert-cache-mb" && i + 1 < argc) {
+            cfg.enable_expert_cache = true;
+            cfg.expert_cache_mb = static_cast<wininfer::u64>(std::stoull(argv[++i]));
+        }
+        if (a == "--expert-cache-copy") {
+            cfg.expert_cache_copy = true;
+        }
+        if (a == "--expert-cache-policy" && i + 1 < argc) {
+            const std::string_view pol(argv[++i]);
+            if (pol == "lru") cfg.expert_cache_policy = wininfer::moe::CachePolicy::LRU;
+            else if (pol == "lfu") cfg.expert_cache_policy = wininfer::moe::CachePolicy::LFU;
+            else if (pol == "slru") cfg.expert_cache_policy = wininfer::moe::CachePolicy::SLRU;
+            else cfg.expert_cache_policy = wininfer::moe::CachePolicy::CostAware;
+        }
+        if (a == "--memory-stats") {
+            cfg.enable_memory_stats = true;
+        }
+        if (a == "--shared-gpu") {
+            cfg.enable_shared_gpu_overlap = true;
+        }
         if (a == "--mode" && i + 1 < argc) {
             cfg.runtime_mode = argv[++i];
             if (cfg.runtime_mode == "predictive-prefetch") {
                 cfg.enable_expert_predictor = true;
                 cfg.enable_routing_stats = true;
+            } else if (cfg.runtime_mode == "adaptive-cache") {
+                cfg.enable_expert_cache = true;
+            } else if (cfg.runtime_mode == "cache-predictive") {
+                cfg.enable_expert_cache = true;
+                cfg.enable_expert_predictor = true;
+                cfg.enable_routing_stats = true;
+            } else if (cfg.runtime_mode == "adaptive-execution") {
+                cfg.enable_shared_gpu_overlap = true;
             } else if (cfg.runtime_mode == "adaptive-mtp") {
                 cfg.mtp_cascade_utility = true;
+            } else if (cfg.runtime_mode == "cache-aware-mtp") {
+                cfg.enable_expert_cache = true;
+                cfg.mtp_adaptive = true;
             } else if (cfg.runtime_mode == "speculative-prefetch") {
                 cfg.enable_expert_predictor = true;
                 cfg.enable_speculative_prefetch = true;
@@ -207,6 +238,12 @@ int cmd_run(int argc, char** argv) {
                 cfg.enable_speculative_prefetch = true;
                 cfg.enable_routing_stats = true;
                 cfg.mtp_cascade_utility = true;
+            } else if (cfg.runtime_mode == "unified-adaptive") {
+                cfg.enable_shared_gpu_overlap = true;
+                cfg.enable_expert_cache = true;
+                cfg.enable_expert_predictor = true;
+                cfg.enable_routing_stats = true;
+                cfg.mtp_adaptive = true;
             }
         }
     }
@@ -285,6 +322,29 @@ int cmd_run(int argc, char** argv) {
                 std::cout << "  verify_avg_unique=" << rs.avg_verify_union_per_layer()
                           << " verify_steps=" << rs.verify_steps << "\n";
             }
+        }
+        if (cfg.enable_expert_cache && stats.expert_cache_stats.lookups > 0) {
+            const auto& cs = stats.expert_cache_stats;
+            std::cout << "--- Expert Cache (" << wininfer::moe::cache_policy_name(cfg.expert_cache_policy) << ") ---\n"
+                      << "  lookups=" << cs.lookups
+                      << " hits=" << cs.hits
+                      << " misses=" << cs.misses
+                      << " hit_rate=" << (cs.hit_rate() * 100.0) << "%\n"
+                      << "  evictions=" << cs.evictions
+                      << " spec_blocks=" << cs.speculative_blocks
+                      << " staging_copy_mb=" << (static_cast<double>(cs.staging_copy_bytes) / (1024.0 * 1024.0)) << "\n";
+        }
+        if (cfg.enable_memory_stats) {
+            const auto& ms = stats.mem_stats;
+            std::cout << "--- Physical Memory & I/O Stats (Decode Phase) ---\n"
+                      << "  logical_active_mb=" << (static_cast<double>(ms.logical_active_bytes) / (1024.0 * 1024.0))
+                      << " os_read_ops=" << ms.os_read_ops_decode
+                      << " os_read_mb=" << (static_cast<double>(ms.os_read_bytes_decode) / (1024.0 * 1024.0))
+                      << " page_faults=" << ms.os_page_faults_decode << "\n"
+                      << "  pcie_h2d_mb=" << (static_cast<double>(ms.pcie_h2d_bytes_decode) / (1024.0 * 1024.0))
+                      << " pcie_d2h_mb=" << (static_cast<double>(ms.pcie_d2h_bytes_decode) / (1024.0 * 1024.0))
+                      << " ple_ssd_mb=" << (static_cast<double>(ms.ple_ssd_bytes_decode) / (1024.0 * 1024.0))
+                      << " ws_mb=" << ms.decode_working_set_mb << "\n";
         }
         if (cfg.enable_profile && stats.profile.decode_tokens > 0) {
             const double inv_tok = 1.0 / static_cast<double>(stats.profile.decode_tokens);

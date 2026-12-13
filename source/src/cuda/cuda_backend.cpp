@@ -91,6 +91,11 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
                                 u32 hc,
                                 f32 inv_hc,
                                 cudaStream_t stream);
+cudaError_t launch_swiglu_mul(const f32* gate,
+                              const f32* up,
+                              f32* out,
+                              u32 n,
+                              cudaStream_t stream);
 }  // namespace wininfer::cuda::kernels
 #endif  // WININFER_ENABLE_CUDA
 
@@ -423,6 +428,9 @@ Status CudaBackend::copy_h2d_async(void* dst_device, const void* src_host, u64 b
                                             static_cast<size_t>(bytes),
                                             cudaMemcpyHostToDevice,
                                             static_cast<cudaStream_t>(stream_));
+    if (err == cudaSuccess) {
+        pcie_h2d_bytes_.fetch_add(bytes, std::memory_order_relaxed);
+    }
     return cuda_status(err, "cudaMemcpyAsync H2D");
 #else
     (void)dst_device;
@@ -448,6 +456,9 @@ Status CudaBackend::copy_d2h_async(void* dst_host, const void* src_device, u64 b
                                             static_cast<size_t>(bytes),
                                             cudaMemcpyDeviceToHost,
                                             static_cast<cudaStream_t>(stream_));
+    if (err == cudaSuccess) {
+        pcie_d2h_bytes_.fetch_add(bytes, std::memory_order_relaxed);
+    }
     return cuda_status(err, "cudaMemcpyAsync D2H");
 #else
     (void)dst_host;
@@ -981,6 +992,78 @@ Status CudaBackend::hc_mix_fused_sync(const VramAllocation& down_vram,
     (void)down_vram; (void)down_type_id; (void)up_vram; (void)up_type_id;
     (void)has_inject; (void)host_xn; (void)host_layer_in; (void)host_inject;
     (void)hc; (void)hs; (void)lr;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::shared_expert_async(const VramAllocation& gate_vram, u32 gate_type,
+                                        const VramAllocation& up_vram, u32 up_type,
+                                        const VramAllocation& down_vram, u32 down_type,
+                                        const f32* host_input, u32 hs, u32 sh_inter) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!gate_vram.valid() || !up_vram.valid() || !down_vram.valid() || !host_input || hs == 0 || sh_inter == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_async");
+    }
+    if (hs > kScratchMaxXFloats || static_cast<u64>(hs) + 2ULL * sh_inter > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "shared_expert_async exceeds scratch buffers");
+    }
+
+    const u64 x_bytes = static_cast<u64>(hs) * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_input, static_cast<size_t>(x_bytes));
+    Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+    if (!st.is_ok()) return st;
+
+    const f32* d_in = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_out = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_gate = d_out + hs;
+    f32* d_up = d_gate + sh_inter;
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+
+    auto launch_mv = [&](const VramAllocation& w, u32 tid, const f32* x_ptr, f32* y_ptr, u32 r, u32 c) -> cudaError_t {
+        switch (tid) {
+            case kGgmlTypeF32:  return kernels::launch_gemv_f32(static_cast<const f32*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            case kGgmlTypeF16:  return kernels::launch_vec_dot_f16(static_cast<const u16*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            case kGgmlTypeBF16: return kernels::launch_vec_dot_bf16(static_cast<const u16*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            case kGgmlTypeQ4_0: return kernels::launch_vec_dot_q4_0(static_cast<const BlockQ4_0*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            case kGgmlTypeQ8_0: return kernels::launch_vec_dot_q8_0(static_cast<const BlockQ8_0*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            case kGgmlTypeQ4_K: return kernels::launch_vec_dot_q4_k(static_cast<const BlockQ4_K*>(w.ptr), x_ptr, y_ptr, r, c, stream);
+            default: return cudaErrorInvalidValue;
+        }
+    };
+
+    st = cuda_status(launch_mv(gate_vram, gate_type, d_in, d_gate, sh_inter, hs), "shared_gate");
+    if (!st.is_ok()) return st;
+    st = cuda_status(launch_mv(up_vram, up_type, d_in, d_up, sh_inter, hs), "shared_up");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_swiglu_mul(d_gate, d_up, d_gate, sh_inter, stream), "shared_swiglu");
+    if (!st.is_ok()) return st;
+    st = cuda_status(launch_mv(down_vram, down_type, d_gate, d_out, hs, sh_inter), "shared_down");
+    if (!st.is_ok()) return st;
+    return copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+#else
+    (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
+    (void)down_vram; (void)down_type; (void)host_input; (void)hs; (void)sh_inter;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::shared_expert_finish(f32* host_out, u32 hs) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!host_out || hs == 0 || hs > kScratchMaxYFloats) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_finish");
+    }
+    Status st = synchronize();
+    if (!st.is_ok()) return st;
+    std::memcpy(host_out, h_pinned_y_.ptr, static_cast<size_t>(hs) * sizeof(f32));
+    return Status::ok();
+#else
+    (void)host_out; (void)hs;
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
 #endif
 }
