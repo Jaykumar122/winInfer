@@ -1,0 +1,16 @@
+{
+  "campaign": "014",
+  "stage": "014.23",
+  "verdict": "PASS",
+  "baseline_commit": "3964eaeac923aafeb051128a63ca53875ff4a18c",
+  "checks": {
+    "git_lineage_verified": true,
+    "model_and_mtp_untouched": true,
+    "zero_llama_cpp_or_ggml_runtime_deps": true,
+    "q8_0_int_non_saturation_proven_and_tested": true,
+    "no_false_vnni_dp4a_or_power_claims": true,
+    "thermal_controller_eligibility_recorded": true,
+    "dflash_checkpoint_not_downloaded_unapproved": true,
+    "concurrent_ctest": "PASS (13/13 Release/Debug/Profile)"
+  }
+}

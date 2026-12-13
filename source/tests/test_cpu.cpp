@@ -912,6 +912,61 @@ void test_gemm_quant_q4k_tiled_parity(std::mt19937& rng) {
     std::cout << "[PASS] gemm_quant_avx2_ex Q4_K tiled (4x4/4x8/4x16) + prefetch + Q8_0/BF16 4-row parity\n";
 }
 
+void test_q8_0_int_parity(std::mt19937& rng) {
+    ThreadPool pool(6, true);
+    std::uniform_real_distribution<f32> fdist(-1.0f, 1.0f);
+    std::uniform_real_distribution<f32> sdist(0.01f, 0.25f);
+    std::uniform_int_distribution<int> qdist(-128, 127);
+
+    // Extreme non-saturation check: w = -128 everywhere, x = +/-127 everywhere.
+    {
+        constexpr u64 cols = 256;
+        const u64 nb = cols / kQK8_0;
+        std::vector<BlockQ8_0> W(nb), X(nb);
+        for (u64 b = 0; b < nb; ++b) {
+            W[b].d = fp32_to_fp16(0.1f);
+            X[b].d = fp32_to_fp16(0.1f);
+            for (int i = 0; i < 32; ++i) {
+                W[b].qs[i] = static_cast<i8>(-128);
+                X[b].qs[i] = static_cast<i8>((i % 2 == 0) ? 127 : 127);
+            }
+        }
+        const f32 got = vec_dot_q8_0_q8_0_avx2(W.data(), X.data(), cols);
+        const f32 dw = fp16_to_fp32(W[0].d);
+        const f32 dx = fp16_to_fp32(X[0].d);
+        const f32 expected = static_cast<f32>(nb) * (dw * dx) * static_cast<f32>(32 * (-128) * 127);
+        WININFER_CHECK(std::fabs(got - expected) < 1e-2f);
+    }
+
+    // Batched differential check against FP32 Q8_0 Avx2 across row/batch tails.
+    constexpr u64 cols = 512;
+    const u64 rb = ggml_row_bytes(kGGMLTypeQ8_0, cols);
+    for (u64 rows : {u64{3}, u64{4}, u64{7}, u64{67}}) {
+        std::vector<u8> W(static_cast<size_t>(rows * rb));
+        auto* blks = reinterpret_cast<BlockQ8_0*>(W.data());
+        for (u64 i = 0; i < W.size() / sizeof(BlockQ8_0); ++i) {
+            blks[i].d = fp32_to_fp16(sdist(rng));
+            for (int j = 0; j < 32; ++j) blks[i].qs[j] = static_cast<i8>(qdist(rng));
+        }
+        for (u64 bm : {u64{2}, u64{3}, u64{5}, u64{17}}) {
+            std::vector<f32> X(static_cast<size_t>(bm * cols));
+            for (auto& v : X) v = fdist(rng);
+            std::vector<f32> Y_fp(static_cast<size_t>(bm * rows), 0.0f);
+            std::vector<f32> Y_int(static_cast<size_t>(bm * rows), 0.0f);
+            WININFER_CHECK(gemm_quant_avx2_ex(
+                pool, kGGMLTypeQ8_0, W.data(), X.data(), Y_fp.data(), bm, rows, cols,
+                GemmConfig{GemmBackend::Avx2, PrefetchPolicy::Moderate, false}).is_ok());
+            WININFER_CHECK(gemm_quant_avx2_ex(
+                pool, kGGMLTypeQ8_0, W.data(), X.data(), Y_int.data(), bm, rows, cols,
+                GemmConfig{GemmBackend::Q8_0Int, PrefetchPolicy::Moderate, false}).is_ok());
+            const auto err = compute_error(Y_fp, Y_int);
+            WININFER_CHECK(err.rel_err < 1.5e-2f);
+            WININFER_CHECK(err.cos_sim > 0.9999);
+        }
+    }
+    std::cout << "[PASS] Exact non-saturating Q8_0 x Q8_0 integer AVX2 parity + extreme -128*127 check\n";
+}
+
 }  // namespace
 
 int main() {
@@ -927,6 +982,7 @@ int main() {
     test_q4_0_and_gemm_quant(rng);
     test_gemm_quant_large_batches(rng);
     test_gemm_quant_q4k_tiled_parity(rng);
+    test_q8_0_int_parity(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

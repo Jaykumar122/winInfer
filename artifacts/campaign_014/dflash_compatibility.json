@@ -1,0 +1,23 @@
+{
+  "campaign": "014",
+  "workstream": "C (DFlash Block-Diffusion Speculative Decoding Research)",
+  "paper": "https://arxiv.org/abs/2602.06036",
+  "repo": "https://github.com/z-lab/dflash",
+  "checkpoint_downloaded": false,
+  "download_policy": "Blocked pending explicit user approval & exact revision/tokenizer/GGUF verification per Campaign 014 rules.",
+  "discovered_checkpoint": {
+    "hf_repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+    "gguf_mirror": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+    "params_approx": "395M (BF16 ~790 MB)",
+    "architecture": "DFlash2DraftModel: 5 causal GQA layers",
+    "tapped_target_layers": [19, 23, 27, 31, 35],
+    "verification_width": 8,
+    "block_tokens": "1 anchor + 7 parallel draft proposals"
+  },
+  "wininfer_integration_requirements": [
+    "Expose read-only hidden-state tap hooks after layers [19, 23, 27, 31, 35] (~5 x 2048 f32 = 40 KiB/token, bounded!)",
+    "Verify exact tokenizer/vocab/mask-token ID match against ggml-org/Qwen4-35B-A3B-GGUF rev a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "Keep MTP sidecar as default fallback until DFlash2 beats 9.37-11.11 tok/s on target hardware",
+    "VRAM note: 790 MB BF16 (~220-260 MB Q4) fits inside GTX 1650 only when replacing or shrinking resident HC/DeltaNet GPU tensors (currently 2,419 MiB with MTP vs 2,560 MiB WDDM budget)."
+  ]
+}

@@ -257,12 +257,12 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // Q8_0 and BF16 HC / DeltaNet projection shapes (Avx2 vs Tiled4x8)
+        // Q8_0 and BF16 HC / DeltaNet projection shapes (Avx2 vs Tiled4x8 vs Q8_0Int)
         const MatrixShape hc_q8[] = {{260, 8192}, {8192, 256}, {12288, 2048}, {2048, 4096}};
         for (const auto& sh : hc_q8) {
-            for (const auto& bk : {backends[0], backends[2]}) {
-                run_gemm_benchmark({"Q8_0", kGGMLTypeQ8_0}, sh, 32, 6, bk.b, bk.n, PrefetchPolicy::Moderate, "Moderate");
-            }
+            run_gemm_benchmark({"Q8_0", kGGMLTypeQ8_0}, sh, 32, 6, GemmBackend::Avx2, "Avx2", PrefetchPolicy::Moderate, "Moderate");
+            run_gemm_benchmark({"Q8_0", kGGMLTypeQ8_0}, sh, 32, 6, GemmBackend::Tiled4x8, "Tiled4x8", PrefetchPolicy::Moderate, "Moderate");
+            run_gemm_benchmark({"Q8_0", kGGMLTypeQ8_0}, sh, 32, 6, GemmBackend::Q8_0Int, "Q8_0Int", PrefetchPolicy::Moderate, "Moderate");
         }
         const MatrixShape hc_bf16[] = {{260, 8192}, {8192, 256}};
         for (const auto& sh : hc_bf16) {

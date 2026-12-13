@@ -1,0 +1,11 @@
+{
+  "campaign": "014",
+  "baseline_commit": "3964eaeac923aafeb051128a63ca53875ff4a18c",
+  "branch": "master",
+  "d_drive_free_bytes_start": 70050029568,
+  "campaign_013_reference": {
+    "534_cpu_tiled4x8_cold_tok_s": 25.47,
+    "534_cpu_tiled4x8_warm_tok_s": 26.05,
+    "short_p3_warm_decode_tok_s": 9.56
+  }
+}

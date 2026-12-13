@@ -23,6 +23,11 @@ inline u64 q8_k_buffer_bytes(u64 cols) noexcept {
 // Quantize f32 activation vector x[0..n-1] into Q8_K blocks (n must be a multiple of 256).
 void quantize_row_q8_k_avx2(const f32* x, void* vx_q8k, u64 n);
 
+// Campaign 014: Exact non-saturating Q8_0 activation quantization (qs in [-127, 127])
+// and integer AVX2 dot product (maddubs + madd; no VNNI/dp4a).
+void quantize_row_q8_0_avx2(const f32* x, void* vx_q80, u64 n);
+f32 vec_dot_q8_0_q8_0_avx2(const void* vx_q80, const void* vy_q80, u64 n);
+
 // Fast integer dot product between Q4_K weight row and pre-quantized Q8_K activation row.
 f32 vec_dot_q4_k_q8_k_avx2(const void* vx_q4k, const void* vy_q8k, u64 n);
 
@@ -62,7 +67,8 @@ enum class GemmBackend : u8 {
     Tiled4x4 = 2,   // 4-token x 4-row register-blocked microkernel
     Tiled4x8 = 3,   // 4-token x 8-row register-blocked microkernel
     Tiled4x16 = 4,  // 4-token x 16-row register-blocked microkernel
-    Auto = 5
+    Auto = 5,
+    Q8_0Int = 6     // Campaign 014: exact non-saturating Q8_0 x Q8_0 integer AVX2 kernel
 };
 
 enum class PrefetchPolicy : u8 {

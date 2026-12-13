@@ -396,6 +396,7 @@ int cmd_run(int argc, char** argv) {
             else if (val == "tiled4x4") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x4;
             else if (val == "tiled4x8") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x8;
             else if (val == "tiled4x16") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Tiled4x16;
+            else if (val == "q8int") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Q8_0Int;
             else if (val == "auto") cfg.gemm_config.backend = wininfer::cpu::GemmBackend::Auto;
             else {
                 std::cerr << "Error: invalid --gemm-backend '" << val

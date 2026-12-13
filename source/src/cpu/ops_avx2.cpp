@@ -1178,6 +1178,132 @@ inline void vec_dot_q4_k_q8_k_4rows_avx2(
 
 }  // namespace
 
+// Campaign 014: Exact non-saturating Q8_0 x Q8_0 integer dot product (AVX2 maddubs + madd).
+// Uses |w| in [0, 128] and sign(x, w) in [-127, 127]. Max pair magnitude = 128*127*2 = 32512 <= 32767.
+inline void vec_dot_q8_0_q8_0_4rows_m_tokens_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const u8* x_q80_base,
+    u64 x_row_bytes,
+    u64 cols,
+    u64 mt,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    const u64 nb = cols / kQK8_0;
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    const BlockQ8_0* r0 = reinterpret_cast<const BlockQ8_0*>(w_base + 0 * row_bytes);
+    const BlockQ8_0* r1 = reinterpret_cast<const BlockQ8_0*>(w_base + 1 * row_bytes);
+    const BlockQ8_0* r2 = reinterpret_cast<const BlockQ8_0*>(w_base + 2 * row_bytes);
+    const BlockQ8_0* r3 = reinterpret_cast<const BlockQ8_0*>(w_base + 3 * row_bytes);
+
+    f32 sums[4][4]{};
+    const BlockQ8_0* xbs[4]{};
+    for (u64 t = 0; t < mt; ++t) {
+        xbs[t] = reinterpret_cast<const BlockQ8_0*>(x_q80_base + t * x_row_bytes);
+    }
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 4 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r2 + b + 4), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r3 + b + 4), _MM_HINT_T0);
+        }
+        const BlockQ8_0* w_blks[4] = {&r0[b], &r1[b], &r2[b], &r3[b]};
+        f32 dw[4]{
+            f16_to_f32_avx(w_blks[0]->d),
+            f16_to_f32_avx(w_blks[1]->d),
+            f16_to_f32_avx(w_blks[2]->d),
+            f16_to_f32_avx(w_blks[3]->d)
+        };
+        __m256i qw[4]{
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_blks[0]->qs)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_blks[1]->qs)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_blks[2]->qs)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_blks[3]->qs))
+        };
+        __m256i aw[4]{
+            _mm256_sign_epi8(qw[0], qw[0]),
+            _mm256_sign_epi8(qw[1], qw[1]),
+            _mm256_sign_epi8(qw[2], qw[2]),
+            _mm256_sign_epi8(qw[3], qw[3])
+        };
+
+        for (u64 t = 0; t < mt; ++t) {
+            const BlockQ8_0& xb = xbs[t][b];
+            const f32 dx = f16_to_f32_avx(xb.d);
+            const __m256i qx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb.qs));
+            for (u32 k = 0; k < 4; ++k) {
+                const __m256i sx = _mm256_sign_epi8(qx, qw[k]);
+                const __m256i p16 = _mm256_maddubs_epi16(aw[k], sx);
+                const __m256i s32 = _mm256_madd_epi16(p16, ones16);
+                sums[k][t] += (dw[k] * dx) * static_cast<f32>(hsum_epi32(s32));
+            }
+        }
+    }
+
+    for (u64 t = 0; t < mt; ++t) {
+        f32* out = out_base + t * out_stride;
+        out[0] = sums[0][t];
+        out[1] = sums[1][t];
+        out[2] = sums[2][t];
+        out[3] = sums[3][t];
+    }
+}
+
+void quantize_row_q8_0_avx2(const f32* x, void* vx_q80, u64 n) {
+    auto* blocks = static_cast<BlockQ8_0*>(vx_q80);
+    const u64 nb = n / kQK8_0;
+    const __m256 sign_mask = _mm256_set1_ps(-0.0f);
+    for (u64 b = 0; b < nb; ++b) {
+        const f32* xb = x + b * kQK8_0;
+        __m256 amax_v = _mm256_setzero_ps();
+        const __m256 v0 = _mm256_loadu_ps(xb + 0);
+        const __m256 v1 = _mm256_loadu_ps(xb + 8);
+        const __m256 v2 = _mm256_loadu_ps(xb + 16);
+        const __m256 v3 = _mm256_loadu_ps(xb + 24);
+        amax_v = _mm256_max_ps(amax_v, _mm256_andnot_ps(sign_mask, v0));
+        amax_v = _mm256_max_ps(amax_v, _mm256_andnot_ps(sign_mask, v1));
+        amax_v = _mm256_max_ps(amax_v, _mm256_andnot_ps(sign_mask, v2));
+        amax_v = _mm256_max_ps(amax_v, _mm256_andnot_ps(sign_mask, v3));
+        const f32 amax = hmax_ps(amax_v);
+        const f32 d = amax / 127.0f;
+        const f32 id = (d > 0.0f) ? (1.0f / d) : 0.0f;
+        blocks[b].d = fp32_to_fp16(d);
+        const __m256 vid = _mm256_set1_ps(id);
+        const __m256i i0 = _mm256_cvtps_epi32(_mm256_mul_ps(v0, vid));
+        const __m256i i1 = _mm256_cvtps_epi32(_mm256_mul_ps(v1, vid));
+        const __m256i i2 = _mm256_cvtps_epi32(_mm256_mul_ps(v2, vid));
+        const __m256i i3 = _mm256_cvtps_epi32(_mm256_mul_ps(v3, vid));
+        const __m256i p01 = _mm256_packs_epi32(i0, i1);
+        const __m256i p23 = _mm256_packs_epi32(i2, i3);
+        const __m256i p01_ord = _mm256_permute4x64_epi64(p01, _MM_SHUFFLE(3, 1, 2, 0));
+        const __m256i p23_ord = _mm256_permute4x64_epi64(p23, _MM_SHUFFLE(3, 1, 2, 0));
+        const __m128i b0 = _mm_packs_epi16(_mm256_castsi256_si128(p01_ord), _mm256_extracti128_si256(p01_ord, 1));
+        const __m128i b1 = _mm_packs_epi16(_mm256_castsi256_si128(p23_ord), _mm256_extracti128_si256(p23_ord, 1));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(blocks[b].qs + 0), b0);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(blocks[b].qs + 16), b1);
+    }
+}
+
+f32 vec_dot_q8_0_q8_0_avx2(const void* vx_q80, const void* vy_q80, u64 n) {
+    const auto* x = static_cast<const BlockQ8_0*>(vx_q80);
+    const auto* y = static_cast<const BlockQ8_0*>(vy_q80);
+    const u64 nb = n / kQK8_0;
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    f32 sum = 0.0f;
+    for (u64 b = 0; b < nb; ++b) {
+        const __m256i qx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
+        const __m256i qy = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[b].qs));
+        const __m256i ax = _mm256_sign_epi8(qx, qx);
+        const __m256i sy = _mm256_sign_epi8(qy, qx);
+        const __m256i p16 = _mm256_maddubs_epi16(ax, sy);
+        const __m256i s32 = _mm256_madd_epi16(p16, ones16);
+        sum += (f16_to_f32_avx(x[b].d) * f16_to_f32_avx(y[b].d)) * static_cast<f32>(hsum_epi32(s32));
+    }
+    return sum;
+}
+
 void quantize_row_q8_k_avx2(const f32* x, void* vx_q8k, u64 n) {
     auto* blocks = static_cast<QuantizedQ8KBlock*>(vx_q8k);
     const u64 nb = n / kQK_K;
@@ -1805,6 +1931,46 @@ Status gemm_quant_avx2_ex(
         case kGGMLTypeQ8_0: {
             if (cols % kQK8_0 != 0) {
                 return Status::error(StatusCode::InvalidArgument, "Q8_0 cols must be a multiple of 32");
+            }
+            if (backend == GemmBackend::Q8_0Int) {
+                const u64 x_row_bytes = (cols / kQK8_0) * sizeof(BlockQ8_0);
+                const u64 total_x_bytes = batch_m * x_row_bytes;
+                thread_local std::vector<u8> tl_q80_batch;
+                if (tl_q80_batch.size() < total_x_bytes) {
+                    tl_q80_batch.resize(static_cast<size_t>(total_x_bytes));
+                }
+                u8* q80_base = tl_q80_batch.data();
+                if (batch_m >= 4) {
+                    pool.parallel_for(0, batch_m, [&](u64 m) {
+                        quantize_row_q8_0_avx2(X_batch + m * cols, q80_base + m * x_row_bytes, cols);
+                    });
+                } else {
+                    for (u64 m = 0; m < batch_m; ++m) {
+                        quantize_row_q8_0_avx2(X_batch + m * cols, q80_base + m * x_row_bytes, cols);
+                    }
+                }
+                const u64 num_groups = (rows + 3) / 4;
+                pool.parallel_for(0, num_groups, [&](u64 g) {
+                    const u64 r_begin = g * 4;
+                    const u64 r_end = (std::min)(rows, r_begin + 4);
+                    if (r_end - r_begin == 4) {
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            vec_dot_q8_0_q8_0_4rows_m_tokens_avx2(
+                                W + r_begin * row_bytes, row_bytes,
+                                q80_base + m0 * x_row_bytes, x_row_bytes,
+                                cols, mt, Y_batch + m0 * rows + r_begin, rows);
+                        }
+                    } else {
+                        for (u64 r = r_begin; r < r_end; ++r) {
+                            for (u64 m = 0; m < batch_m; ++m) {
+                                Y_batch[m * rows + r] = vec_dot_q8_0_q8_0_avx2(
+                                    W + r * row_bytes, q80_base + m * x_row_bytes, cols);
+                            }
+                        }
+                    }
+                });
+                return Status::ok();
             }
             const u64 num_groups = (rows + 3) / 4;
             pool.parallel_for(0, num_groups, [&](u64 g) {
