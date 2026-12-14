@@ -349,6 +349,14 @@ inline bool is_moe_split_enabled() noexcept {
     return enabled;
 }
 
+inline bool is_moe_split_exact_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_MOE_SPLIT_EXACT");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
+}
+
 void quantize_row_q8k(const f32* x, LocalBlockQ8K* out_blocks, u64 n) noexcept {
     if (!is_moe_c043_simd_disabled()) {
         const u64 nb = n / cpu::kQK_K;
@@ -2175,9 +2183,10 @@ Status run_moe_layer_batch(
     const auto t_routed0 = std::chrono::steady_clock::now();
     const u64 U = ws.batch_unique_experts.size();
     const bool use_single_barrier = (U >= 12u && num_threads > 1u);
+    const bool use_moe_split_exact = !is_moe_split_exact_disabled() && !is_moe_split_enabled();
     const bool use_moe_split =
         use_single_barrier &&
-        is_moe_split_enabled() &&
+        (use_moe_split_exact || is_moe_split_enabled()) &&
         use_q4k_in &&
         use_q4k_down &&
         (batch_m <= 4u) &&
@@ -2187,11 +2196,6 @@ Status run_moe_layer_batch(
     u64 barriers = 0u;
 
     if (use_moe_split) {
-        u32 tok_cnt[4]{};
-        for (u32 pos = 0; pos < static_cast<u32>(total_assign); ++pos) {
-            const u32 m = ws.batch_assignments[pos].token_idx;
-            ws.batch_token_assign_pos[static_cast<u64>(m) * top_k + tok_cnt[m]++] = pos;
-        }
         bool has_multi = false;
         for (const auto& grp : ws.batch_unique_experts) {
             if (grp.count > 1u) {
@@ -2212,6 +2216,48 @@ Status run_moe_layer_batch(
         }
 
         const u32 U_u32 = static_cast<u32>(U);
+        if (use_moe_split_exact) {
+            const u32 nt = static_cast<u32>(num_threads);
+            const u32 num_buckets = batch_m * nt;
+            std::fill(ws.batch_tid_offsets.begin(), ws.batch_tid_offsets.begin() + num_buckets + 1u, 0u);
+            const bool use_snake = is_snake_lpt_enabled();
+            auto idx_to_tid = [&](u32 idx) noexcept -> u32 {
+                const u32 pass = idx / nt;
+                const u32 base = pass * nt;
+                const u32 slot = idx - base;
+                const bool rev = use_snake && ((pass & 1u) != 0u || (base + nt > U_u32 && base > 0u));
+                return rev ? (nt - 1u - slot) : slot;
+            };
+            for (u32 idx = 0u; idx < U_u32; ++idx) {
+                const u32 tid = idx_to_tid(idx);
+                const auto& grp = ws.batch_unique_experts[idx];
+                for (u32 t = 0u; t < grp.count; ++t) {
+                    const u32 m = ws.batch_assignments[grp.offset + t].token_idx;
+                    ws.batch_tid_offsets[m * nt + tid + 1u] += 1u;
+                }
+            }
+            for (u32 b = 1u; b <= num_buckets; ++b) {
+                ws.batch_tid_offsets[b] += ws.batch_tid_offsets[b - 1u];
+            }
+            std::array<u32, 48> cur_off{};
+            std::memcpy(cur_off.data(), ws.batch_tid_offsets.data(), num_buckets * sizeof(u32));
+            for (u32 idx = 0u; idx < U_u32; ++idx) {
+                const u32 tid = idx_to_tid(idx);
+                const auto& grp = ws.batch_unique_experts[idx];
+                for (u32 t = 0u; t < grp.count; ++t) {
+                    const u32 pos = grp.offset + t;
+                    const u32 m = ws.batch_assignments[pos].token_idx;
+                    ws.batch_token_assign_pos[cur_off[m * nt + tid]++] = pos;
+                }
+            }
+        } else {
+            u32 tok_cnt[4]{};
+            for (u32 pos = 0; pos < static_cast<u32>(total_assign); ++pos) {
+                const u32 m = ws.batch_assignments[pos].token_idx;
+                ws.batch_token_assign_pos[static_cast<u64>(m) * top_k + tok_cnt[m]++] = pos;
+            }
+        }
+
         const u32 act_blks = static_cast<u32>(act_blocks);
         const u32 b1_tasks = U_u32 * act_blks;
         const bool pf_outer = !is_moe_kernel_opt_disabled();
@@ -2926,10 +2972,23 @@ Status run_moe_layer_batch(
                     for (u32 m = 0; m < batch_m; ++m) {
                         const u64 base = static_cast<u64>(m) * hidden + r;
                         __m256 v_sum = _mm256_setzero_ps();
-                        const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
-                        for (u32 k = 0; k < top_k; ++k) {
-                            const u64 p = pos_ptr[k];
-                            v_sum = _mm256_add_ps(v_sum, _mm256_loadu_ps(ws.batch_assign_out.data() + p * hidden + r));
+                        if (use_moe_split_exact) {
+                            for (u32 t = 0; t < num_threads; ++t) {
+                                const u32 beg = ws.batch_tid_offsets[m * num_threads + t];
+                                const u32 end = ws.batch_tid_offsets[m * num_threads + t + 1u];
+                                __m256 v_t = _mm256_setzero_ps();
+                                for (u32 i = beg; i < end; ++i) {
+                                    const u64 p = ws.batch_token_assign_pos[i];
+                                    v_t = _mm256_add_ps(v_t, _mm256_loadu_ps(ws.batch_assign_out.data() + p * hidden + r));
+                                }
+                                v_sum = _mm256_add_ps(v_sum, v_t);
+                            }
+                        } else {
+                            const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+                            for (u32 k = 0; k < top_k; ++k) {
+                                const u64 p = pos_ptr[k];
+                                v_sum = _mm256_add_ps(v_sum, _mm256_loadu_ps(ws.batch_assign_out.data() + p * hidden + r));
+                            }
                         }
                         const __m256 v_dv = _mm256_setr_ps(
                             dv[0][m], dv[1][m], dv[2][m], dv[3][m],
@@ -2974,11 +3033,27 @@ Status run_moe_layer_batch(
                         const u64 base = static_cast<u64>(m) * hidden + r;
                         f32 s0 = 0.0f;
                         f32 s1 = 0.0f;
-                        const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
-                        for (u32 k = 0; k < top_k; ++k) {
-                            const u64 p = pos_ptr[k];
-                            s0 += ws.batch_assign_out[p * hidden + r + 0u];
-                            s1 += ws.batch_assign_out[p * hidden + r + 1u];
+                        if (use_moe_split_exact) {
+                            for (u32 t = 0; t < num_threads; ++t) {
+                                const u32 beg = ws.batch_tid_offsets[m * num_threads + t];
+                                const u32 end = ws.batch_tid_offsets[m * num_threads + t + 1u];
+                                f32 t0 = 0.0f;
+                                f32 t1 = 0.0f;
+                                for (u32 i = beg; i < end; ++i) {
+                                    const u64 p = ws.batch_token_assign_pos[i];
+                                    t0 += ws.batch_assign_out[p * hidden + r + 0u];
+                                    t1 += ws.batch_assign_out[p * hidden + r + 1u];
+                                }
+                                s0 += t0;
+                                s1 += t1;
+                            }
+                        } else {
+                            const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+                            for (u32 k = 0; k < top_k; ++k) {
+                                const u64 p = pos_ptr[k];
+                                s0 += ws.batch_assign_out[p * hidden + r + 0u];
+                                s1 += ws.batch_assign_out[p * hidden + r + 1u];
+                            }
                         }
                         const f32 sc = ws.batch_shared_scale[m];
                         output_batch[base + 0u] = s0 + sc * dv0[m];
@@ -3054,9 +3129,21 @@ Status run_moe_layer_batch(
                     const u64 tok_m = idx / hidden;
                     const u64 r = idx % hidden;
                     f32 sum = 0.0f;
-                    const u32* pos_ptr = ws.batch_token_assign_pos.data() + tok_m * top_k;
-                    for (u32 k = 0; k < top_k; ++k) {
-                        sum += ws.batch_assign_out[static_cast<u64>(pos_ptr[k]) * hidden + r];
+                    if (use_moe_split_exact) {
+                        for (u32 t = 0; t < num_threads; ++t) {
+                            const u32 beg = ws.batch_tid_offsets[tok_m * num_threads + t];
+                            const u32 end = ws.batch_tid_offsets[tok_m * num_threads + t + 1u];
+                            f32 ts = 0.0f;
+                            for (u32 i = beg; i < end; ++i) {
+                                ts += ws.batch_assign_out[static_cast<u64>(ws.batch_token_assign_pos[i]) * hidden + r];
+                            }
+                            sum += ts;
+                        }
+                    } else {
+                        const u32* pos_ptr = ws.batch_token_assign_pos.data() + tok_m * top_k;
+                        for (u32 k = 0; k < top_k; ++k) {
+                            sum += ws.batch_assign_out[static_cast<u64>(pos_ptr[k]) * hidden + r];
+                        }
                     }
                     if (has_shared) {
                         sum += ws.batch_shared_scale[tok_m] * ws.batch_shared_out[idx];
