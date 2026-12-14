@@ -530,9 +530,14 @@ void dot_q4k_q8k_4rows_avx2(
 }
 
 // Register-blocked 2-row x m_count-token Q4_K x Q8_K dot (m_count in [1, 4]).
-// Campaign 035: Uses b+0_HW (removes 6 redundant inner SW prefetches per super-block
-// matching dot_q4k_q8k_4rows_avx2) and single-step madd_epi16(..., vsc16) instead of
-// madd_epi16(ones16) + mullo_epi32(vsc32) — 100% exact since |maddubs*sc| <= 240030.
+// Campaign 035/036 Intermediate Saturation Proof:
+//   1. _mm256_maddubs_epi16(u8 q4, i8 q8): q4 in [0, 15], q8 in [-128, 127].
+//      Pairwise int16 result = q4[0]*q8[0] + q4[1]*q8[1] in [-3840, +3810].
+//      Since -32768 < -3840 <= val <= +3810 < +32767, signed 16-bit saturation NEVER occurs.
+//   2. _mm256_madd_epi16(i16 p, i16 sc): p in [-3840, +3810], 6-bit sc in [0, 63].
+//      Pairwise int32 result in [-483840, +480060]; summed 8 times per super-block
+//      => |acc| <= 3,870,720 << INT32_MAX (2,147,483,647). Zero overflow.
+//   3. Uses b+0_HW (no inner SW prefetch, matching dot_q4k_q8k_4rows_avx2).
 void dot_q4k_q8k_2rows_m_tokens_avx2(
     const u8* vx0,
     const u8* vx1,

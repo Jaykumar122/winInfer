@@ -967,6 +967,104 @@ void test_q8_0_int_parity(std::mt19937& rng) {
     std::cout << "[PASS] Exact non-saturating Q8_0 x Q8_0 integer AVX2 parity + extreme -128*127 check\n";
 }
 
+// Campaign 036: Independent scalar + original madd_epi16(ones16)+mullo_epi32 vs
+// optimized madd_epi16(maddubs, vsc16) integer-exactness & saturation-freedom test.
+void test_q4k_2rows_saturation_and_diff(std::mt19937& rng) {
+    auto unpack_sc = [](const u8* scales, u32 g, u32& sc0, u32& sc1) {
+        const u32 j0 = g * 2u;
+        const u32 j1 = g * 2u + 1u;
+        if (j0 < 4u) {
+            sc0 = scales[j0] & 63u;
+            sc1 = scales[j1] & 63u;
+        } else {
+            sc0 = (scales[j0 + 4u] & 0x0Fu) | ((scales[j0 - 4u] >> 6) << 4);
+            sc1 = (scales[j1 + 4u] & 0x0Fu) | ((scales[j1 - 4u] >> 6) << 4);
+        }
+    };
+
+    auto eval_superblock = [&](const BlockQ4_K& w, const i8* q8_qs) {
+        const __m256i low_mask = _mm256_set1_epi8(0x0F);
+        const __m256i ones16 = _mm256_set1_epi16(1);
+        __m256i acc_orig = _mm256_setzero_si256();
+        __m256i acc_opt = _mm256_setzero_si256();
+        i64 scalar_sum = 0;
+
+        for (u32 g = 0; g < 4u; ++g) {
+            u32 sc0 = 0, sc1 = 0;
+            unpack_sc(w.scales, g, sc0, sc1);
+
+            for (u32 i = 0; i < 32u; ++i) {
+                const u8 p = w.qs[g * 32u + i];
+                const i32 lo = static_cast<i32>(p & 0x0Fu);
+                const i32 hi = static_cast<i32>((p >> 4) & 0x0Fu);
+                scalar_sum += static_cast<i64>(lo) * static_cast<i64>(q8_qs[g * 64u + i]) * static_cast<i64>(sc0);
+                scalar_sum += static_cast<i64>(hi) * static_cast<i64>(q8_qs[g * 64u + 32u + i]) * static_cast<i64>(sc1);
+            }
+
+            const __m256i q4_p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qs + g * 32u));
+            const __m256i q4_lo = _mm256_and_si256(q4_p, low_mask);
+            const __m256i q4_hi = _mm256_and_si256(_mm256_srli_epi16(q4_p, 4), low_mask);
+            const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q8_qs + g * 64u));
+            const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q8_qs + g * 64u + 32u));
+
+            // Original: madd_epi16(ones16) + mullo_epi32(vsc32)
+            const __m256i s32_lo = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo, q8_lo), ones16);
+            const __m256i s32_hi = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi, q8_hi), ones16);
+            acc_orig = _mm256_add_epi32(acc_orig, _mm256_mullo_epi32(s32_lo, _mm256_set1_epi32(static_cast<i32>(sc0))));
+            acc_orig = _mm256_add_epi32(acc_orig, _mm256_mullo_epi32(s32_hi, _mm256_set1_epi32(static_cast<i32>(sc1))));
+
+            // Optimized: single-step madd_epi16(maddubs, vsc16)
+            acc_opt = _mm256_add_epi32(acc_opt, _mm256_madd_epi16(
+                _mm256_maddubs_epi16(q4_lo, q8_lo), _mm256_set1_epi16(static_cast<i16>(sc0))));
+            acc_opt = _mm256_add_epi32(acc_opt, _mm256_madd_epi16(
+                _mm256_maddubs_epi16(q4_hi, q8_hi), _mm256_set1_epi16(static_cast<i16>(sc1))));
+        }
+
+        auto hsum32 = [](__m256i v) -> i32 {
+            const __m128i lo = _mm256_castsi256_si128(v);
+            const __m128i hi = _mm256_extracti128_si256(v, 1);
+            __m128i s = _mm_add_epi32(lo, hi);
+            s = _mm_hadd_epi32(s, s);
+            s = _mm_hadd_epi32(s, s);
+            return _mm_cvtsi128_si32(s);
+        };
+        const i32 v_orig = hsum32(acc_orig);
+        const i32 v_opt = hsum32(acc_opt);
+        WININFER_CHECK(static_cast<i64>(v_orig) == scalar_sum);
+        WININFER_CHECK(static_cast<i64>(v_opt) == scalar_sum);
+        WININFER_CHECK(v_orig == v_opt);
+    };
+
+    // Adversarial cases: all-zero, max negative (-128*15, sc=63), max positive (+127*15, sc=63), alternating
+    BlockQ4_K adv{};
+    std::vector<i8> q8(256, 0);
+    eval_superblock(adv, q8.data());  // all zero
+
+    std::memset(adv.scales, 0xFF, sizeof(adv.scales));  // max scales (sc=63)
+    std::memset(adv.qs, 0xFF, sizeof(adv.qs));          // max nibbles (15)
+    std::fill(q8.begin(), q8.end(), static_cast<i8>(-128));
+    eval_superblock(adv, q8.data());  // worst-case negative pairwise (-3840)
+
+    std::fill(q8.begin(), q8.end(), static_cast<i8>(127));
+    eval_superblock(adv, q8.data());  // worst-case positive pairwise (+3810)
+
+    for (size_t i = 0; i < q8.size(); ++i) {
+        q8[i] = static_cast<i8>((i % 2 == 0) ? -128 : 127);
+    }
+    eval_superblock(adv, q8.data());  // alternating extremes
+
+    // 500 randomized Q4_K x Q8_K super-blocks
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+    std::uniform_int_distribution<int> i8_dist(-128, 127);
+    for (int iter = 0; iter < 500; ++iter) {
+        for (auto& s : adv.scales) s = static_cast<u8>(byte_dist(rng));
+        for (auto& q : adv.qs) q = static_cast<u8>(byte_dist(rng));
+        for (auto& v : q8) v = static_cast<i8>(i8_dist(rng));
+        eval_superblock(adv, q8.data());
+    }
+    std::cout << "[PASS] Q4_K x Q8_K maddubs/madd16 saturation-free exact integer differential (adv + 500 rand)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -983,6 +1081,7 @@ int main() {
     test_gemm_quant_large_batches(rng);
     test_gemm_quant_q4k_tiled_parity(rng);
     test_q8_0_int_parity(rng);
+    test_q4k_2rows_saturation_and_diff(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }
