@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -800,6 +801,89 @@ inline void vec_dot_bf16_4rows_m_tokens_reg_avx2(
 }
 
 // 4-row x mt-token Q8_0 microkernel keeping 8 __m256 accumulators in registers (2 tokens per pass).
+// Campaign 037: Single-pass 2-row x MT-token Q8_0 x F32 dot product (MT in 1..4).
+// Eliminates the 2x weight read in vec_dot_q8_0_4rows_m_tokens_avx2 when mt in {3, 4}
+// (cuts DeltaNet attn_qkv_gate + ssm_out Q8_0 weight reads by 1,020 MiB per MTP K=2
+// verify step) while keeping 2*MT <= 8 YMM accumulators pinned with zero spills on Zen 2.
+template <u64 MT>
+inline void vec_dot_q8_0_2rows_mt_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const f32* X_tile,
+    u64 cols,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    static_assert(MT >= 1 && MT <= 4, "MT must be in [1, 4]");
+    const u64 nb = cols / kQK8_0;
+    const BlockQ8_0* r0 = reinterpret_cast<const BlockQ8_0*>(w_base + 0 * row_bytes);
+    const BlockQ8_0* r1 = reinterpret_cast<const BlockQ8_0*>(w_base + 1 * row_bytes);
+
+    __m256 tot0[MT];
+    __m256 tot1[MT];
+    for (u64 m = 0; m < MT; ++m) {
+        tot0[m] = _mm256_setzero_ps();
+        tot1[m] = _mm256_setzero_ps();
+    }
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 4 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+        }
+        const u64 off = b * kQK8_0;
+
+        const __m256 vd0 = _mm256_set1_ps(f16_to_f32_avx(r0[b].d));
+        const __m128i q0_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 0));
+        const __m128i q0_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 16));
+        const __m256 f0_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_lo));
+        const __m256 f0_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_lo, 8)));
+        const __m256 f0_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_hi));
+        const __m256 f0_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_hi, 8)));
+
+        const __m256 vd1 = _mm256_set1_ps(f16_to_f32_avx(r1[b].d));
+        const __m128i q1_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 0));
+        const __m128i q1_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 16));
+        const __m256 f1_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_lo));
+        const __m256 f1_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_lo, 8)));
+        const __m256 f1_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_hi));
+        const __m256 f1_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_hi, 8)));
+
+        for (u64 m = 0; m < MT; ++m) {
+            const f32* xm = X_tile + m * cols + off;
+            const __m256 x0 = _mm256_loadu_ps(xm + 0);
+            const __m256 x1 = _mm256_loadu_ps(xm + 8);
+            const __m256 x2 = _mm256_loadu_ps(xm + 16);
+            const __m256 x3 = _mm256_loadu_ps(xm + 24);
+
+            __m256 a0 = _mm256_mul_ps(f0_0, x0);
+            a0 = _mm256_fmadd_ps(f0_1, x1, a0);
+            a0 = _mm256_fmadd_ps(f0_2, x2, a0);
+            a0 = _mm256_fmadd_ps(f0_3, x3, a0);
+            tot0[m] = _mm256_fmadd_ps(vd0, a0, tot0[m]);
+
+            __m256 a1 = _mm256_mul_ps(f1_0, x0);
+            a1 = _mm256_fmadd_ps(f1_1, x1, a1);
+            a1 = _mm256_fmadd_ps(f1_2, x2, a1);
+            a1 = _mm256_fmadd_ps(f1_3, x3, a1);
+            tot1[m] = _mm256_fmadd_ps(vd1, a1, tot1[m]);
+        }
+    }
+
+    for (u64 m = 0; m < MT; ++m) {
+        f32* om = out_base + m * out_stride;
+        om[0] = hsum_ps(tot0[m]);
+        om[1] = hsum_ps(tot1[m]);
+    }
+}
+
+inline bool is_singlepass_q8_0_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_SINGLEPASS_Q8_0");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
+}
+
 inline void vec_dot_q8_0_4rows_m_tokens_avx2(
     const u8* w_base,
     u64 row_bytes,
@@ -1979,14 +2063,32 @@ Status gemm_quant_avx2_ex(
                 if (r_end - r_begin == 4 && backend != GemmBackend::Reference && backend != GemmBackend::Avx2) {
                     for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        vec_dot_q8_0_4rows_m_tokens_avx2(
-                            W + r_begin * row_bytes,
-                            row_bytes,
-                            X_batch + m0 * cols,
-                            cols,
-                            mt,
-                            Y_batch + m0 * rows + r_begin,
-                            rows);
+                        if (mt >= 3 && !is_singlepass_q8_0_disabled()) {
+                            if (mt == 3) {
+                                vec_dot_q8_0_2rows_mt_avx2<3>(
+                                    W + (r_begin + 0) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                vec_dot_q8_0_2rows_mt_avx2<3>(
+                                    W + (r_begin + 2) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                            } else {
+                                vec_dot_q8_0_2rows_mt_avx2<4>(
+                                    W + (r_begin + 0) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                vec_dot_q8_0_2rows_mt_avx2<4>(
+                                    W + (r_begin + 2) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                            }
+                        } else {
+                            vec_dot_q8_0_4rows_m_tokens_avx2(
+                                W + r_begin * row_bytes,
+                                row_bytes,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r_begin,
+                                rows);
+                        }
                     }
                 } else {
                     for (u64 r = r_begin; r < r_end; ++r) {

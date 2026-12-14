@@ -948,17 +948,23 @@ void test_q8_0_int_parity(std::mt19937& rng) {
             blks[i].d = fp32_to_fp16(sdist(rng));
             for (int j = 0; j < 32; ++j) blks[i].qs[j] = static_cast<i8>(qdist(rng));
         }
-        for (u64 bm : {u64{2}, u64{3}, u64{5}, u64{17}}) {
+        for (u64 bm : {u64{2}, u64{3}, u64{4}, u64{5}, u64{17}}) {
             std::vector<f32> X(static_cast<size_t>(bm * cols));
             for (auto& v : X) v = fdist(rng);
+            std::vector<f32> Y_ref(static_cast<size_t>(bm * rows), 0.0f);
             std::vector<f32> Y_fp(static_cast<size_t>(bm * rows), 0.0f);
             std::vector<f32> Y_int(static_cast<size_t>(bm * rows), 0.0f);
             WININFER_CHECK(gemm_quant_avx2_ex(
+                pool, kGGMLTypeQ8_0, W.data(), X.data(), Y_ref.data(), bm, rows, cols,
+                GemmConfig{GemmBackend::Reference, PrefetchPolicy::Moderate, false}).is_ok());
+            WININFER_CHECK(gemm_quant_avx2_ex(
                 pool, kGGMLTypeQ8_0, W.data(), X.data(), Y_fp.data(), bm, rows, cols,
-                GemmConfig{GemmBackend::Avx2, PrefetchPolicy::Moderate, false}).is_ok());
+                GemmConfig{GemmBackend::Auto, PrefetchPolicy::Moderate, false}).is_ok());
             WININFER_CHECK(gemm_quant_avx2_ex(
                 pool, kGGMLTypeQ8_0, W.data(), X.data(), Y_int.data(), bm, rows, cols,
                 GemmConfig{GemmBackend::Q8_0Int, PrefetchPolicy::Moderate, false}).is_ok());
+            const auto err_auto = compute_error(Y_ref, Y_fp);
+            WININFER_CHECK(err_auto.max_abs < 1e-4f);
             const auto err = compute_error(Y_fp, Y_int);
             WININFER_CHECK(err.rel_err < 1.5e-2f);
             WININFER_CHECK(err.cos_sim > 0.9999);
