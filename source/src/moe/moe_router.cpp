@@ -357,6 +357,14 @@ inline bool is_moe_split_exact_disabled() noexcept {
     return disabled;
 }
 
+inline bool is_shared_c046_opt_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_SHARED_C046_OPT");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
+}
+
 void quantize_row_q8k(const f32* x, LocalBlockQ8K* out_blocks, u64 n) noexcept {
     if (!is_moe_c043_simd_disabled()) {
         const u64 nb = n / cpu::kQK_K;
@@ -2919,24 +2927,52 @@ Status run_moe_layer_batch(
     if (can_use_fused_shared) {
         const u64 sh_row_bytes = (hidden / 32u) * sizeof(cpu::BlockQ8_0);
         const u64 dn_row_bytes = (sh_inter / 32u) * sizeof(cpu::BlockQ8_0);
+        const bool use_c046_shared = !is_shared_c046_opt_disabled();
 
         // Barrier 1: Fused shared Gate + Up + SiLU -> ws.batch_shared_act
-        pool.parallel_for(0, sh_inter / 2u, [&](u64 g) {
-            const u64 r = g * 2u;
-            const u8* g0 = weights.shared_gate_data + (r + 0u) * sh_row_bytes;
-            const u8* g1 = g0 + sh_row_bytes;
-            const u8* u0 = weights.shared_up_data + (r + 0u) * sh_row_bytes;
-            const u8* u1 = u0 + sh_row_bytes;
-            f32 gv0[4]{}, gv1[4]{};
-            f32 uv0[4]{}, uv1[4]{};
-            dispatch_q8_0_2rows_mt_avx2(g0, g1, input_batch, hidden, batch_m, gv0, gv1);
-            dispatch_q8_0_2rows_mt_avx2(u0, u1, input_batch, hidden, batch_m, uv0, uv1);
-            for (u32 m = 0; m < batch_m; ++m) {
-                f32* dst = ws.batch_shared_act.data() + static_cast<u64>(m) * sh_inter + r;
-                dst[0] = silu_scalar(gv0[m]) * uv0[m];
-                dst[1] = silu_scalar(gv1[m]) * uv1[m];
-            }
-        });
+        if (use_c046_shared) {
+            pool.parallel_for_range(0, sh_inter / 2u, [&](u64 g_beg, u64 g_end) {
+                for (u64 g = g_beg; g < g_end; ++g) {
+                    const u64 r = g * 2u;
+                    const u8* g0 = weights.shared_gate_data + (r + 0u) * sh_row_bytes;
+                    const u8* g1 = g0 + sh_row_bytes;
+                    const u8* u0 = weights.shared_up_data + (r + 0u) * sh_row_bytes;
+                    const u8* u1 = u0 + sh_row_bytes;
+                    if (g + 1u < g_end) {
+                        _mm_prefetch(reinterpret_cast<const char*>(g0 + 2u * sh_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(g1 + 2u * sh_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(u0 + 2u * sh_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(u1 + 2u * sh_row_bytes), _MM_HINT_T0);
+                    }
+                    f32 gv0[4]{}, gv1[4]{};
+                    f32 uv0[4]{}, uv1[4]{};
+                    dispatch_q8_0_2rows_mt_avx2(g0, g1, input_batch, hidden, batch_m, gv0, gv1);
+                    dispatch_q8_0_2rows_mt_avx2(u0, u1, input_batch, hidden, batch_m, uv0, uv1);
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        f32* dst = ws.batch_shared_act.data() + static_cast<u64>(m) * sh_inter + r;
+                        dst[0] = silu_scalar(gv0[m]) * uv0[m];
+                        dst[1] = silu_scalar(gv1[m]) * uv1[m];
+                    }
+                }
+            });
+        } else {
+            pool.parallel_for(0, sh_inter / 2u, [&](u64 g) {
+                const u64 r = g * 2u;
+                const u8* g0 = weights.shared_gate_data + (r + 0u) * sh_row_bytes;
+                const u8* g1 = g0 + sh_row_bytes;
+                const u8* u0 = weights.shared_up_data + (r + 0u) * sh_row_bytes;
+                const u8* u1 = u0 + sh_row_bytes;
+                f32 gv0[4]{}, gv1[4]{};
+                f32 uv0[4]{}, uv1[4]{};
+                dispatch_q8_0_2rows_mt_avx2(g0, g1, input_batch, hidden, batch_m, gv0, gv1);
+                dispatch_q8_0_2rows_mt_avx2(u0, u1, input_batch, hidden, batch_m, uv0, uv1);
+                for (u32 m = 0; m < batch_m; ++m) {
+                    f32* dst = ws.batch_shared_act.data() + static_cast<u64>(m) * sh_inter + r;
+                    dst[0] = silu_scalar(gv0[m]) * uv0[m];
+                    dst[1] = silu_scalar(gv1[m]) * uv1[m];
+                }
+            });
+        }
         barriers += 1u;
 
         // 0-barrier single-row F32 shared_out_gate + sigmoid
@@ -2954,6 +2990,102 @@ Status run_moe_layer_batch(
 
         // Barrier 2: Fused shared Down + final tl_batch_out reduction -> output_batch
         if (!is_moe_c043_simd_disabled() && (hidden % 8u == 0u)) {
+            if (use_c046_shared) {
+                pool.parallel_for_range(0, hidden / 8u, [&](u64 g8_beg, u64 g8_end) {
+                    const f32* assign_ptrs[32]{};
+                    u32 b_beg[48]{};
+                    u32 b_end[48]{};
+                    if (use_moe_split) {
+                        const f32* base_out = ws.batch_assign_out.data();
+                        if (use_moe_split_exact) {
+                            const u32 nb = batch_m * num_threads;
+                            for (u32 b = 0; b < nb; ++b) {
+                                b_beg[b] = ws.batch_tid_offsets[b];
+                                b_end[b] = ws.batch_tid_offsets[b + 1u];
+                            }
+                            for (u32 i = 0; i < static_cast<u32>(total_assign); ++i) {
+                                assign_ptrs[i] = base_out + static_cast<u64>(ws.batch_token_assign_pos[i]) * hidden;
+                            }
+                        } else {
+                            for (u32 i = 0; i < static_cast<u32>(total_assign); ++i) {
+                                assign_ptrs[i] = base_out + static_cast<u64>(ws.batch_token_assign_pos[i]) * hidden;
+                            }
+                        }
+                    }
+
+                    for (u64 g8 = g8_beg; g8 < g8_end; ++g8) {
+                        const u64 r = g8 * 8u;
+                        alignas(32) f32 dv[4][8]{};
+                        for (u64 sub = 0; sub < 4u; ++sub) {
+                            const u64 sr = r + sub * 2u;
+                            const u8* d0 = weights.shared_down_data + (sr + 0u) * dn_row_bytes;
+                            const u8* d1 = d0 + dn_row_bytes;
+                            if (sub + 1u < 4u) {
+                                _mm_prefetch(reinterpret_cast<const char*>(d0 + 2u * dn_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(d1 + 2u * dn_row_bytes), _MM_HINT_T0);
+                            }
+                            f32 dv0[4]{}, dv1[4]{};
+                            dispatch_q8_0_2rows_mt_avx2(d0, d1, ws.batch_shared_act.data(), sh_inter, batch_m, dv0, dv1);
+                            for (u32 m = 0; m < batch_m; ++m) {
+                                dv[m][sub * 2u + 0u] = dv0[m];
+                                dv[m][sub * 2u + 1u] = dv1[m];
+                            }
+                        }
+                        if (use_moe_split) {
+                            if (use_moe_split_exact) {
+                                for (u32 m = 0; m < batch_m; ++m) {
+                                    const u64 base = static_cast<u64>(m) * hidden + r;
+                                    __m256 v_sum = _mm256_setzero_ps();
+                                    const u32 m_off = m * num_threads;
+                                    for (u32 t = 0; t < num_threads; ++t) {
+                                        const u32 beg = b_beg[m_off + t];
+                                        const u32 end = b_end[m_off + t];
+                                        __m256 v_t = _mm256_setzero_ps();
+                                        for (u32 i = beg; i < end; ++i) {
+                                            v_t = _mm256_add_ps(v_t, _mm256_loadu_ps(assign_ptrs[i] + r));
+                                        }
+                                        v_sum = _mm256_add_ps(v_sum, v_t);
+                                    }
+                                    const __m256 v_dv = _mm256_load_ps(dv[m]);
+                                    const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                                    _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_sum, _mm256_mul_ps(v_sc, v_dv)));
+                                }
+                            } else {
+                                for (u32 m = 0; m < batch_m; ++m) {
+                                    const u64 base = static_cast<u64>(m) * hidden + r;
+                                    __m256 v_sum = _mm256_setzero_ps();
+                                    const u32 m_off = m * top_k;
+                                    for (u32 k = 0; k < top_k; ++k) {
+                                        v_sum = _mm256_add_ps(v_sum, _mm256_loadu_ps(assign_ptrs[m_off + k] + r));
+                                    }
+                                    const __m256 v_dv = _mm256_load_ps(dv[m]);
+                                    const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                                    _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_sum, _mm256_mul_ps(v_sc, v_dv)));
+                                }
+                            }
+                        } else if (use_single_barrier) {
+                            for (u32 m = 0; m < batch_m; ++m) {
+                                const u64 base = static_cast<u64>(m) * hidden + r;
+                                __m256 v_sum = _mm256_setzero_ps();
+                                for (u32 t = 0; t < num_threads; ++t) {
+                                    v_sum = _mm256_add_ps(v_sum, _mm256_loadu_ps(ws.tl_batch_out[t].data() + base));
+                                }
+                                const __m256 v_dv = _mm256_load_ps(dv[m]);
+                                const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                                _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_sum, _mm256_mul_ps(v_sc, v_dv)));
+                            }
+                        } else {
+                            for (u32 m = 0; m < batch_m; ++m) {
+                                const u64 base = static_cast<u64>(m) * hidden + r;
+                                const __m256 v_cur = _mm256_loadu_ps(output_batch + base);
+                                const __m256 v_dv = _mm256_load_ps(dv[m]);
+                                const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                                _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_cur, _mm256_mul_ps(v_sc, v_dv)));
+                            }
+                        }
+                    }
+                });
+            } else {
             pool.parallel_for(0, hidden / 8u, [&](u64 g8) {
                 const u64 r = g8 * 8u;
                 alignas(32) f32 dv[8][4]{};
@@ -3021,6 +3153,7 @@ Status run_moe_layer_batch(
                     }
                 }
             });
+            }
         } else {
             pool.parallel_for(0, hidden / 2u, [&](u64 g) {
                 const u64 r = g * 2u;
