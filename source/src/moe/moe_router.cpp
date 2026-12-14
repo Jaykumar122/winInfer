@@ -530,8 +530,9 @@ void dot_q4k_q8k_4rows_avx2(
 }
 
 // Register-blocked 2-row x m_count-token Q4_K x Q8_K dot (m_count in [1, 4]).
-// Keeps <= 8 __m256i accumulators pinned in ymm0..ymm7 (zero inner-loop spills)
-// and prefetches all 3 cache lines (+0, +64, +128) of both 144B weight blocks.
+// Campaign 035: Uses b+0_HW (removes 6 redundant inner SW prefetches per super-block
+// matching dot_q4k_q8k_4rows_avx2) and single-step madd_epi16(..., vsc16) instead of
+// madd_epi16(ones16) + mullo_epi32(vsc32) — 100% exact since |maddubs*sc| <= 240030.
 void dot_q4k_q8k_2rows_m_tokens_avx2(
     const u8* vx0,
     const u8* vx1,
@@ -544,23 +545,11 @@ void dot_q4k_q8k_2rows_m_tokens_avx2(
     const auto* x1 = reinterpret_cast<const cpu::BlockQ4_K*>(vx1);
     const u64 nb = n / cpu::kQK_K;
     const __m256i low_mask = _mm256_set1_epi8(0x0F);
-    const __m256i ones16 = _mm256_set1_epi16(1);
 
     f32 sf0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     f32 sf1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     for (u64 b = 0; b < nb; ++b) {
-        if (b + 1 < nb) {
-            const char* p0 = reinterpret_cast<const char*>(&x0[b + 1]);
-            const char* p1 = reinterpret_cast<const char*>(&x1[b + 1]);
-            _mm_prefetch(p0, _MM_HINT_T0);
-            _mm_prefetch(p0 + 64, _MM_HINT_T0);
-            _mm_prefetch(p0 + 128, _MM_HINT_T0);
-            _mm_prefetch(p1, _MM_HINT_T0);
-            _mm_prefetch(p1 + 64, _MM_HINT_T0);
-            _mm_prefetch(p1 + 128, _MM_HINT_T0);
-        }
-
         const f32 xd0 = cpu::fp16_to_fp32(x0[b].d);
         const f32 xdmin0 = cpu::fp16_to_fp32(x0[b].dmin);
         const f32 xd1 = cpu::fp16_to_fp32(x1[b].d);
@@ -586,29 +575,29 @@ void dot_q4k_q8k_2rows_m_tokens_avx2(
             const __m256i q4_p0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x0[b].qs + g * 32u));
             const __m256i q4_lo0 = _mm256_and_si256(q4_p0, low_mask);
             const __m256i q4_hi0 = _mm256_and_si256(_mm256_srli_epi16(q4_p0, 4), low_mask);
-            const __m256i vsc0a = _mm256_set1_epi32(static_cast<i32>(sc0a));
-            const __m256i vsc1a = _mm256_set1_epi32(static_cast<i32>(sc1a));
+            const __m256i vsc0a = _mm256_set1_epi16(static_cast<i16>(sc0a));
+            const __m256i vsc1a = _mm256_set1_epi16(static_cast<i16>(sc1a));
 
             const __m256i q4_p1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x1[b].qs + g * 32u));
             const __m256i q4_lo1 = _mm256_and_si256(q4_p1, low_mask);
             const __m256i q4_hi1 = _mm256_and_si256(_mm256_srli_epi16(q4_p1, 4), low_mask);
-            const __m256i vsc0b = _mm256_set1_epi32(static_cast<i32>(sc0b));
-            const __m256i vsc1b = _mm256_set1_epi32(static_cast<i32>(sc1b));
+            const __m256i vsc0b = _mm256_set1_epi16(static_cast<i16>(sc0b));
+            const __m256i vsc1b = _mm256_set1_epi16(static_cast<i16>(sc1b));
 
             for (u32 m = 0; m < m_count; ++m) {
                 const LocalBlockQ8K& ym = y_ptrs[m][b];
                 const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u));
                 const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u + 32u));
 
-                const __m256i s32_lo0 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo0, q8_lo), ones16);
-                const __m256i s32_hi0 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi0, q8_hi), ones16);
-                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_mullo_epi32(s32_lo0, vsc0a));
-                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_mullo_epi32(s32_hi0, vsc1a));
+                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_lo0, q8_lo), vsc0a));
+                acc0[m] = _mm256_add_epi32(acc0[m], _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_hi0, q8_hi), vsc1a));
 
-                const __m256i s32_lo1 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_lo1, q8_lo), ones16);
-                const __m256i s32_hi1 = _mm256_madd_epi16(_mm256_maddubs_epi16(q4_hi1, q8_hi), ones16);
-                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_mullo_epi32(s32_lo1, vsc0b));
-                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_mullo_epi32(s32_hi1, vsc1b));
+                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_lo1, q8_lo), vsc0b));
+                acc1[m] = _mm256_add_epi32(acc1[m], _mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_hi1, q8_hi), vsc1b));
 
                 const i32 bsum_lo = static_cast<i32>(ym.bsums[g * 4u + 0u]) + static_cast<i32>(ym.bsums[g * 4u + 1u]);
                 const i32 bsum_hi = static_cast<i32>(ym.bsums[g * 4u + 2u]) + static_cast<i32>(ym.bsums[g * 4u + 3u]);
