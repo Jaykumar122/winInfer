@@ -727,6 +727,76 @@ inline f32 vec_dot_q4_k_f32_scalar_ref(const BlockQ4_K* w_blocks, const f32* y, 
     return sum;
 }
 
+// Campaign 041: Single-pass 2-row x MT-token BF16 x F32 dot product (MT in 1..4).
+// Eliminates the 2x BF16 weight read/conversion in vec_dot_bf16_4rows_m_tokens_reg_avx2
+// when mt in {3, 4} (e.g. ssm_beta_alpha [64, 2048] across 30 DeltaNet layers)
+// while keeping 2*MT <= 8 YMM accumulators pinned with zero spills on Zen 2.
+template <u64 MT>
+inline void vec_dot_bf16_2rows_mt_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const f32* X_tile,
+    u64 cols,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    static_assert(MT >= 1 && MT <= 4, "MT must be in [1, 4]");
+    const u16* w0 = reinterpret_cast<const u16*>(w_base + 0 * row_bytes);
+    const u16* w1 = reinterpret_cast<const u16*>(w_base + 1 * row_bytes);
+
+    __m256 a0[MT];
+    __m256 a1[MT];
+    for (u64 m = 0; m < MT; ++m) {
+        a0[m] = _mm256_setzero_ps();
+        a1[m] = _mm256_setzero_ps();
+    }
+
+    u64 i = 0;
+    for (; i + 8 <= cols; i += 8) {
+        if (i + 64 < cols) {
+            _mm_prefetch(reinterpret_cast<const char*>(w0 + i + 64), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(w1 + i + 64), _MM_HINT_T0);
+        }
+        const __m256 vw0 = _mm256_castsi256_ps(_mm256_slli_epi32(
+            _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w0 + i))), 16));
+        const __m256 vw1 = _mm256_castsi256_ps(_mm256_slli_epi32(
+            _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w1 + i))), 16));
+        for (u64 m = 0; m < MT; ++m) {
+            const __m256 vx = _mm256_loadu_ps(X_tile + m * cols + i);
+            a0[m] = _mm256_fmadd_ps(vw0, vx, a0[m]);
+            a1[m] = _mm256_fmadd_ps(vw1, vx, a1[m]);
+        }
+    }
+
+    f32 s0[MT]{};
+    f32 s1[MT]{};
+    for (u64 m = 0; m < MT; ++m) {
+        s0[m] = hsum_ps(a0[m]);
+        s1[m] = hsum_ps(a1[m]);
+    }
+    for (; i < cols; ++i) {
+        const f32 fw0 = bf16_to_fp32(w0[i]);
+        const f32 fw1 = bf16_to_fp32(w1[i]);
+        for (u64 m = 0; m < MT; ++m) {
+            const f32 xv = X_tile[m * cols + i];
+            s0[m] += fw0 * xv;
+            s1[m] += fw1 * xv;
+        }
+    }
+    for (u64 m = 0; m < MT; ++m) {
+        f32* om = out_base + m * out_stride;
+        om[0] = s0[m];
+        om[1] = s1[m];
+    }
+}
+
+inline bool is_singlepass_bf16_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_SINGLEPASS_BF16");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
+}
+
 // Fast 4-row x mt-token BF16 kernel keeping __m256 accumulators in registers (2 tokens at a time).
 inline void vec_dot_bf16_4rows_m_tokens_reg_avx2(
     const u8* w_base,
@@ -1984,14 +2054,32 @@ Status gemm_quant_avx2_ex(
                 if (r_end - r_begin == 4 && backend != GemmBackend::Reference && backend != GemmBackend::Avx2) {
                     for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        vec_dot_bf16_4rows_m_tokens_reg_avx2(
-                            W + r_begin * row_bytes,
-                            row_bytes,
-                            X_batch + m0 * cols,
-                            cols,
-                            mt,
-                            Y_batch + m0 * rows + r_begin,
-                            rows);
+                        if (mt >= 3 && !is_singlepass_bf16_disabled()) {
+                            if (mt == 3) {
+                                vec_dot_bf16_2rows_mt_avx2<3>(
+                                    W + (r_begin + 0) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                vec_dot_bf16_2rows_mt_avx2<3>(
+                                    W + (r_begin + 2) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                            } else {
+                                vec_dot_bf16_2rows_mt_avx2<4>(
+                                    W + (r_begin + 0) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                vec_dot_bf16_2rows_mt_avx2<4>(
+                                    W + (r_begin + 2) * row_bytes, row_bytes,
+                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                            }
+                        } else {
+                            vec_dot_bf16_4rows_m_tokens_reg_avx2(
+                                W + r_begin * row_bytes,
+                                row_bytes,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r_begin,
+                                rows);
+                        }
                     }
                 } else {
                     for (u64 r = r_begin; r < r_end; ++r) {

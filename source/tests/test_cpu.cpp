@@ -1071,6 +1071,48 @@ void test_q4k_2rows_saturation_and_diff(std::mt19937& rng) {
     std::cout << "[PASS] Q4_K x Q8_K maddubs/madd16 saturation-free exact integer differential (adv + 500 rand)\n";
 }
 
+// Campaign 041: BF16 single-pass multi-token (mt=1,2,3,4,5,17) + edge-case parity test.
+void test_bf16_singlepass_parity(std::mt19937& rng) {
+    ThreadPool pool(4, false);
+    std::uniform_real_distribution<f32> fdist(-2.0f, 2.0f);
+    for (u64 rows : {u64{4}, u64{64}}) {
+        for (u64 cols : {u64{256}, u64{261}}) {  // aligned + odd tail
+            const u64 rb = ggml_row_bytes(kGGMLTypeBF16, cols);
+            std::vector<u8> W(static_cast<size_t>(rows * rb));
+            std::vector<u16> wb(static_cast<size_t>(rows * cols));
+            for (size_t i = 0; i < wb.size(); ++i) {
+                if (i == 0) { wb[i] = 0x8000u; continue; }      // -0.0
+                if (i == 1) { wb[i] = 0x0001u; continue; }      // smallest subnormal
+                if (i == 2) { wb[i] = 0x477Fu; continue; }      // large finite BF16 (65472.0f) without f32 overflow
+                const f32 f = fdist(rng);
+                u32 bits = 0;
+                std::memcpy(&bits, &f, sizeof(bits));
+                wb[i] = static_cast<u16>(bits >> 16);
+            }
+            std::memcpy(W.data(), wb.data(), W.size());
+
+            for (u64 bm : {u64{1}, u64{2}, u64{3}, u64{4}, u64{5}, u64{17}}) {
+                std::vector<f32> X(static_cast<size_t>(bm * cols));
+                for (auto& v : X) v = fdist(rng);
+                std::vector<f32> Y_ref(static_cast<size_t>(bm * rows), 0.0f);
+                std::vector<f32> Y_auto(static_cast<size_t>(bm * rows), 0.0f);
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, kGGMLTypeBF16, W.data(), X.data(), Y_ref.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Reference, PrefetchPolicy::Moderate, false}).is_ok());
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, kGGMLTypeBF16, W.data(), X.data(), Y_auto.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Auto, PrefetchPolicy::Moderate, false}).is_ok());
+                for (size_t i = 0; i < Y_ref.size(); ++i) {
+                    const f32 diff = std::fabs(Y_ref[i] - Y_auto[i]);
+                    const f32 tol = 1e-4f * (1.0f + std::fabs(Y_ref[i]));
+                    WININFER_CHECK(diff <= tol);
+                }
+            }
+        }
+    }
+    std::cout << "[PASS] BF16 single-pass multi-token (mt=1,2,3,4,5,17) + edge-case parity\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1088,6 +1130,7 @@ int main() {
     test_gemm_quant_q4k_tiled_parity(rng);
     test_q8_0_int_parity(rng);
     test_q4k_2rows_saturation_and_diff(rng);
+    test_bf16_singlepass_parity(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }
