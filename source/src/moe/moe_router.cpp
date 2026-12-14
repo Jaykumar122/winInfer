@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -98,6 +99,107 @@ inline f32 dot_f16_f32_avx2_local(const u8* vx, const f32* y, u64 n) noexcept {
         sum += cpu::fp16_to_fp32(x[i]) * y[i];
     }
     return sum;
+}
+
+// Campaign 034: Single-pass 2-row x MT-token Q8_0 x F32 dot product (MT in 1..4).
+// Reads each Q8_0 weight block ONCE across all MT tokens (eliminates the 2x weight
+// read in ops_avx2.cpp vec_dot_q8_0_4rows_m_tokens_avx2 when MT=3) while keeping
+// <= 8 accumulator YMMs for zero register spills on Zen 2.
+template <u32 MT>
+inline void dot_q8_0_2rows_mt_avx2(
+    const u8* w_row0,
+    const u8* w_row1,
+    const f32* x_batch,
+    u64 cols,
+    f32* out_row0,
+    f32* out_row1) noexcept {
+    static_assert(MT >= 1 && MT <= 4, "MT must be in [1,4]");
+    const u64 nb = cols / 32u;
+    const auto* r0 = reinterpret_cast<const cpu::BlockQ8_0*>(w_row0);
+    const auto* r1 = reinterpret_cast<const cpu::BlockQ8_0*>(w_row1);
+
+    __m256 tot0[MT];
+    __m256 tot1[MT];
+    for (u32 m = 0; m < MT; ++m) {
+        tot0[m] = _mm256_setzero_ps();
+        tot1[m] = _mm256_setzero_ps();
+    }
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 4u < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4u), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4u), _MM_HINT_T0);
+        }
+        const u64 off = b * 32u;
+
+        // Decode row 0 once
+        const __m256 vd0 = _mm256_set1_ps(cpu::fp16_to_fp32(r0[b].d));
+        const __m128i q0_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 0));
+        const __m128i q0_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 16));
+        const __m256 f0_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_lo));
+        const __m256 f0_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_lo, 8)));
+        const __m256 f0_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_hi));
+        const __m256 f0_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_hi, 8)));
+
+        // Decode row 1 once
+        const __m256 vd1 = _mm256_set1_ps(cpu::fp16_to_fp32(r1[b].d));
+        const __m128i q1_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 0));
+        const __m128i q1_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 16));
+        const __m256 f1_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_lo));
+        const __m256 f1_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_lo, 8)));
+        const __m256 f1_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_hi));
+        const __m256 f1_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_hi, 8)));
+
+        for (u32 m = 0; m < MT; ++m) {
+            const f32* xm = x_batch + static_cast<u64>(m) * cols + off;
+            const __m256 x0 = _mm256_loadu_ps(xm + 0);
+            const __m256 x1 = _mm256_loadu_ps(xm + 8);
+            const __m256 x2 = _mm256_loadu_ps(xm + 16);
+            const __m256 x3 = _mm256_loadu_ps(xm + 24);
+
+            __m256 a0 = _mm256_mul_ps(f0_0, x0);
+            a0 = _mm256_fmadd_ps(f0_1, x1, a0);
+            a0 = _mm256_fmadd_ps(f0_2, x2, a0);
+            a0 = _mm256_fmadd_ps(f0_3, x3, a0);
+            tot0[m] = _mm256_fmadd_ps(vd0, a0, tot0[m]);
+
+            __m256 a1 = _mm256_mul_ps(f1_0, x0);
+            a1 = _mm256_fmadd_ps(f1_1, x1, a1);
+            a1 = _mm256_fmadd_ps(f1_2, x2, a1);
+            a1 = _mm256_fmadd_ps(f1_3, x3, a1);
+            tot1[m] = _mm256_fmadd_ps(vd1, a1, tot1[m]);
+        }
+    }
+
+    for (u32 m = 0; m < MT; ++m) {
+        out_row0[m] = hsum_ps(tot0[m]);
+        out_row1[m] = hsum_ps(tot1[m]);
+    }
+}
+
+inline void dispatch_q8_0_2rows_mt_avx2(
+    const u8* w_row0,
+    const u8* w_row1,
+    const f32* x_batch,
+    u64 cols,
+    u32 mt,
+    f32* out_row0,
+    f32* out_row1) noexcept {
+    switch (mt) {
+        case 1: dot_q8_0_2rows_mt_avx2<1>(w_row0, w_row1, x_batch, cols, out_row0, out_row1); break;
+        case 2: dot_q8_0_2rows_mt_avx2<2>(w_row0, w_row1, x_batch, cols, out_row0, out_row1); break;
+        case 3: dot_q8_0_2rows_mt_avx2<3>(w_row0, w_row1, x_batch, cols, out_row0, out_row1); break;
+        case 4: dot_q8_0_2rows_mt_avx2<4>(w_row0, w_row1, x_batch, cols, out_row0, out_row1); break;
+        default: break;
+    }
+}
+
+inline bool is_fused_shared_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_FUSED_SHARED");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
 }
 
 inline f32 dot_bf16_f32_avx2_local(const u8* vx, const f32* y, u64 n) noexcept {
@@ -2067,68 +2169,151 @@ Status run_moe_layer_batch(
          weights.shared_down_data != nullptr &&
          sh_inter > 0);
 
-    if (has_shared) {
-        if (!is_supported_moe_type(weights.shared_gate_type) ||
-            !is_supported_moe_type(weights.shared_up_type) ||
-            !is_supported_moe_type(weights.shared_down_type)) {
-            return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared expert tensor type");
-        }
+    // Campaign 034: Fused single-pass Q8_0 shared-expert path for batch_m in [1, 4].
+    // Reduces real dispatch_parallel barriers from 4/layer -> 2/layer (saves 80 real
+    // barriers per 40-layer verify step) and cuts Q8_0 weight traffic in half at S=3
+    // (eliminating the 2x weight read in vec_dot_q8_0_4rows_m_tokens_avx2).
+    const bool can_use_fused_shared =
+        has_shared &&
+        !is_fused_shared_disabled() &&
+        batch_m >= 1u && batch_m <= 4u &&
+        weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
+        weights.shared_up_type == cpu::kGGMLTypeQ8_0 &&
+        weights.shared_down_type == cpu::kGGMLTypeQ8_0 &&
+        (hidden % 32u == 0u) && (hidden % 2u == 0u) &&
+        (sh_inter % 32u == 0u) && (sh_inter % 2u == 0u) &&
+        (weights.shared_out_gate_data == nullptr || weights.shared_out_gate_type == cpu::kGGMLTypeF32);
 
-        st = cpu::gemm_quant_avx2(pool, weights.shared_gate_type, weights.shared_gate_data, input_batch, ws.batch_shared_gate.data(), batch_m, sh_inter, hidden);
-        if (!st.is_ok()) return st;
-        st = cpu::gemm_quant_avx2(pool, weights.shared_up_type, weights.shared_up_data, input_batch, ws.batch_shared_up.data(), batch_m, sh_inter, hidden);
-        if (!st.is_ok()) return st;
+    if (can_use_fused_shared) {
+        const u64 sh_row_bytes = (hidden / 32u) * sizeof(cpu::BlockQ8_0);
+        const u64 dn_row_bytes = (sh_inter / 32u) * sizeof(cpu::BlockQ8_0);
 
-        const u64 sh_total = static_cast<u64>(batch_m) * sh_inter;
-        // Campaign 032: Replace 6-thread parallel scalar SiLU wake-up (~1536 elems for MTP K=2)
-        // with single-thread vectorized AVX2 SwiGLU (eliminates 1 barrier per MoE layer).
-        cpu::swiglu_avx2(
-            ws.batch_shared_gate.data(),
-            ws.batch_shared_up.data(),
-            ws.batch_shared_act.data(),
-            sh_total);
-
-        st = cpu::gemm_quant_avx2(pool, weights.shared_down_type, weights.shared_down_data, ws.batch_shared_act.data(), ws.batch_shared_out.data(), batch_m, hidden, sh_inter);
-        if (!st.is_ok()) return st;
-
-        if (weights.shared_out_gate_data != nullptr) {
-            if (!is_supported_moe_type(weights.shared_out_gate_type)) {
-                return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared gate type");
-            }
-            st = cpu::gemm_quant_avx2(pool, weights.shared_out_gate_type, weights.shared_out_gate_data, input_batch, ws.batch_shared_scale.data(), batch_m, 1, hidden);
-            if (!st.is_ok()) return st;
+        // Barrier 1: Fused shared Gate + Up + SiLU -> ws.batch_shared_act
+        pool.parallel_for(0, sh_inter / 2u, [&](u64 g) {
+            const u64 r = g * 2u;
+            const u8* g0 = weights.shared_gate_data + (r + 0u) * sh_row_bytes;
+            const u8* g1 = g0 + sh_row_bytes;
+            const u8* u0 = weights.shared_up_data + (r + 0u) * sh_row_bytes;
+            const u8* u1 = u0 + sh_row_bytes;
+            f32 gv0[4]{}, gv1[4]{};
+            f32 uv0[4]{}, uv1[4]{};
+            dispatch_q8_0_2rows_mt_avx2(g0, g1, input_batch, hidden, batch_m, gv0, gv1);
+            dispatch_q8_0_2rows_mt_avx2(u0, u1, input_batch, hidden, batch_m, uv0, uv1);
             for (u32 m = 0; m < batch_m; ++m) {
-                ws.batch_shared_scale[m] = 1.0f / (1.0f + std::exp(-ws.batch_shared_scale[m]));
+                f32* dst = ws.batch_shared_act.data() + static_cast<u64>(m) * sh_inter + r;
+                dst[0] = silu_scalar(gv0[m]) * uv0[m];
+                dst[1] = silu_scalar(gv1[m]) * uv1[m];
+            }
+        });
+        barriers += 1u;
+
+        // 0-barrier single-row F32 shared_out_gate + sigmoid
+        if (weights.shared_out_gate_data != nullptr) {
+            const f32* og = reinterpret_cast<const f32*>(weights.shared_out_gate_data);
+            for (u32 m = 0; m < batch_m; ++m) {
+                const f32 s = dot_f32_avx2_local(og, input_batch + static_cast<u64>(m) * hidden, hidden);
+                ws.batch_shared_scale[m] = 1.0f / (1.0f + std::exp(-s));
             }
         } else {
-            std::fill(ws.batch_shared_scale.begin(), ws.batch_shared_scale.begin() + batch_m, 1.0f);
+            for (u32 m = 0; m < batch_m; ++m) {
+                ws.batch_shared_scale[m] = 1.0f;
+            }
         }
-    }
 
-    const u64 total_out = static_cast<u64>(batch_m) * hidden;
-    if (use_single_barrier) {
-        pool.parallel_for_range(0, total_out, [&](u64 r_begin, u64 r_end) {
-            for (u64 idx = r_begin; idx < r_end; ++idx) {
-                f32 sum = 0.0f;
-                for (u32 t = 0; t < num_threads; ++t) {
-                    sum += ws.tl_batch_out[t][idx];
+        // Barrier 2: Fused shared Down + final tl_batch_out reduction -> output_batch
+        pool.parallel_for(0, hidden / 2u, [&](u64 g) {
+            const u64 r = g * 2u;
+            const u8* d0 = weights.shared_down_data + (r + 0u) * dn_row_bytes;
+            const u8* d1 = d0 + dn_row_bytes;
+            f32 dv0[4]{}, dv1[4]{};
+            dispatch_q8_0_2rows_mt_avx2(d0, d1, ws.batch_shared_act.data(), sh_inter, batch_m, dv0, dv1);
+            if (use_single_barrier) {
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const u64 base = static_cast<u64>(m) * hidden + r;
+                    f32 s0 = 0.0f;
+                    f32 s1 = 0.0f;
+                    for (u32 t = 0; t < num_threads; ++t) {
+                        s0 += ws.tl_batch_out[t][base + 0u];
+                        s1 += ws.tl_batch_out[t][base + 1u];
+                    }
+                    const f32 sc = ws.batch_shared_scale[m];
+                    output_batch[base + 0u] = s0 + sc * dv0[m];
+                    output_batch[base + 1u] = s1 + sc * dv1[m];
                 }
-                if (has_shared) {
+            } else {
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const u64 base = static_cast<u64>(m) * hidden + r;
+                    const f32 sc = ws.batch_shared_scale[m];
+                    output_batch[base + 0u] += sc * dv0[m];
+                    output_batch[base + 1u] += sc * dv1[m];
+                }
+            }
+        });
+        barriers += 1u;
+    } else {
+        if (has_shared) {
+            if (!is_supported_moe_type(weights.shared_gate_type) ||
+                !is_supported_moe_type(weights.shared_up_type) ||
+                !is_supported_moe_type(weights.shared_down_type)) {
+                return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared expert tensor type");
+            }
+
+            st = cpu::gemm_quant_avx2(pool, weights.shared_gate_type, weights.shared_gate_data, input_batch, ws.batch_shared_gate.data(), batch_m, sh_inter, hidden);
+            if (!st.is_ok()) return st;
+            st = cpu::gemm_quant_avx2(pool, weights.shared_up_type, weights.shared_up_data, input_batch, ws.batch_shared_up.data(), batch_m, sh_inter, hidden);
+            if (!st.is_ok()) return st;
+
+            const u64 sh_total = static_cast<u64>(batch_m) * sh_inter;
+            // Campaign 032: Replace 6-thread parallel scalar SiLU wake-up (~1536 elems for MTP K=2)
+            // with single-thread vectorized AVX2 SwiGLU (eliminates 1 barrier per MoE layer).
+            cpu::swiglu_avx2(
+                ws.batch_shared_gate.data(),
+                ws.batch_shared_up.data(),
+                ws.batch_shared_act.data(),
+                sh_total);
+
+            st = cpu::gemm_quant_avx2(pool, weights.shared_down_type, weights.shared_down_data, ws.batch_shared_act.data(), ws.batch_shared_out.data(), batch_m, hidden, sh_inter);
+            if (!st.is_ok()) return st;
+
+            if (weights.shared_out_gate_data != nullptr) {
+                if (!is_supported_moe_type(weights.shared_out_gate_type)) {
+                    return Status::error(StatusCode::UnsupportedFormat, "run_moe_layer_batch: unsupported shared gate type");
+                }
+                st = cpu::gemm_quant_avx2(pool, weights.shared_out_gate_type, weights.shared_out_gate_data, input_batch, ws.batch_shared_scale.data(), batch_m, 1, hidden);
+                if (!st.is_ok()) return st;
+                for (u32 m = 0; m < batch_m; ++m) {
+                    ws.batch_shared_scale[m] = 1.0f / (1.0f + std::exp(-ws.batch_shared_scale[m]));
+                }
+            } else {
+                std::fill(ws.batch_shared_scale.begin(), ws.batch_shared_scale.begin() + batch_m, 1.0f);
+            }
+        }
+
+        const u64 total_out = static_cast<u64>(batch_m) * hidden;
+        if (use_single_barrier) {
+            pool.parallel_for_range(0, total_out, [&](u64 r_begin, u64 r_end) {
+                for (u64 idx = r_begin; idx < r_end; ++idx) {
+                    f32 sum = 0.0f;
+                    for (u32 t = 0; t < num_threads; ++t) {
+                        sum += ws.tl_batch_out[t][idx];
+                    }
+                    if (has_shared) {
+                        const u64 tok_m = idx / hidden;
+                        sum += ws.batch_shared_scale[tok_m] * ws.batch_shared_out[idx];
+                    }
+                    output_batch[idx] = sum;
+                }
+            });
+            barriers += 1u;
+        } else if (has_shared) {
+            pool.parallel_for_range(0, total_out, [&](u64 r_begin, u64 r_end) {
+                for (u64 idx = r_begin; idx < r_end; ++idx) {
                     const u64 tok_m = idx / hidden;
-                    sum += ws.batch_shared_scale[tok_m] * ws.batch_shared_out[idx];
+                    output_batch[idx] += ws.batch_shared_scale[tok_m] * ws.batch_shared_out[idx];
                 }
-                output_batch[idx] = sum;
-            }
-        });
-        barriers += 1u;
-    } else if (has_shared) {
-        pool.parallel_for_range(0, total_out, [&](u64 r_begin, u64 r_end) {
-            for (u64 idx = r_begin; idx < r_end; ++idx) {
-                const u64 tok_m = idx / hidden;
-                output_batch[idx] += ws.batch_shared_scale[tok_m] * ws.batch_shared_out[idx];
-            }
-        });
-        barriers += 1u;
+            });
+            barriers += 1u;
+        }
     }
 
     const f64 shared_ms = std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_sh0).count();
