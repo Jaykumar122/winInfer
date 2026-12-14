@@ -751,6 +751,14 @@ inline bool is_snake_lpt_enabled() noexcept {
     return enabled;
 }
 
+inline bool is_q4k_vec_epilogue_c047_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ENABLE_Q4K_VEC_EPILOGUE_C047");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
 template <u32 M>
 void dot_q4k_q8k_2rows_m_tokens_avx2_opt(
     const u8* vx0,
@@ -764,6 +772,115 @@ void dot_q4k_q8k_2rows_m_tokens_avx2_opt(
     const auto* x1 = reinterpret_cast<const cpu::BlockQ4_K*>(vx1);
     const u64 nb = n / cpu::kQK_K;
     const __m256i low_mask = _mm256_set1_epi8(0x0F);
+    const bool use_vec_epilogue = is_q4k_vec_epilogue_c047_enabled();
+
+    if (use_vec_epilogue) {
+        __m128 v_sf0 = _mm_setzero_ps();
+        __m128 v_sf1 = _mm_setzero_ps();
+        const __m256i z = _mm256_setzero_si256();
+
+        for (u64 b = 0; b < nb; ++b) {
+            __m256i acc0[M];
+            __m256i acc1[M];
+            i32 sm0[M]{};
+            i32 sm1[M]{};
+            for (u32 m = 0; m < M; ++m) {
+                acc0[m] = _mm256_setzero_si256();
+                acc1[m] = _mm256_setzero_si256();
+            }
+
+            for (u32 g = 0; g < 4; ++g) {
+                u32 sc0a = 0, sc1a = 0, m0a = 0, m1a = 0;
+                u32 sc0b = 0, sc1b = 0, m0b = 0, m1b = 0;
+                unpack_q4k_scales(x0[b].scales, sc0a, sc1a, m0a, m1a, g);
+                unpack_q4k_scales(x1[b].scales, sc0b, sc1b, m0b, m1b, g);
+
+                const __m256i q4_p0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x0[b].qs + g * 32u));
+                const __m256i q4_lo0 = _mm256_and_si256(q4_p0, low_mask);
+                const __m256i q4_hi0 = _mm256_and_si256(_mm256_srli_epi16(q4_p0, 4), low_mask);
+                const __m256i vsc0a = _mm256_set1_epi16(static_cast<i16>(sc0a));
+                const __m256i vsc1a = _mm256_set1_epi16(static_cast<i16>(sc1a));
+
+                const __m256i q4_p1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x1[b].qs + g * 32u));
+                const __m256i q4_lo1 = _mm256_and_si256(q4_p1, low_mask);
+                const __m256i q4_hi1 = _mm256_and_si256(_mm256_srli_epi16(q4_p1, 4), low_mask);
+                const __m256i vsc0b = _mm256_set1_epi16(static_cast<i16>(sc0b));
+                const __m256i vsc1b = _mm256_set1_epi16(static_cast<i16>(sc1b));
+
+                for (u32 m = 0; m < M; ++m) {
+                    const LocalBlockQ8K& ym = y_ptrs[m][b];
+                    const __m256i q8_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u));
+                    const __m256i q8_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ym.qs.data() + g * 64u + 32u));
+
+                    acc0[m] = _mm256_add_epi32(acc0[m], _mm256_madd_epi16(
+                        _mm256_maddubs_epi16(q4_lo0, q8_lo), vsc0a));
+                    acc0[m] = _mm256_add_epi32(acc0[m], _mm256_madd_epi16(
+                        _mm256_maddubs_epi16(q4_hi0, q8_hi), vsc1a));
+
+                    acc1[m] = _mm256_add_epi32(acc1[m], _mm256_madd_epi16(
+                        _mm256_maddubs_epi16(q4_lo1, q8_lo), vsc0b));
+                    acc1[m] = _mm256_add_epi32(acc1[m], _mm256_madd_epi16(
+                        _mm256_maddubs_epi16(q4_hi1, q8_hi), vsc1b));
+
+                    const i32 bsum_lo = static_cast<i32>(ym.bsums[g * 4u + 0u]) + static_cast<i32>(ym.bsums[g * 4u + 1u]);
+                    const i32 bsum_hi = static_cast<i32>(ym.bsums[g * 4u + 2u]) + static_cast<i32>(ym.bsums[g * 4u + 3u]);
+                    sm0[m] += static_cast<i32>(m0a) * bsum_lo + static_cast<i32>(m1a) * bsum_hi;
+                    sm1[m] += static_cast<i32>(m0b) * bsum_lo + static_cast<i32>(m1b) * bsum_hi;
+                }
+            }
+
+            const __m128 d01 = _mm_cvtph_ps(_mm_set_epi16(
+                0, 0, 0, 0,
+                static_cast<i16>(x1[b].dmin), static_cast<i16>(x0[b].dmin),
+                static_cast<i16>(x1[b].d), static_cast<i16>(x0[b].d)));
+            const __m128 v_xd0 = _mm_shuffle_ps(d01, d01, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 v_xd1 = _mm_shuffle_ps(d01, d01, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 v_xdm0 = _mm_shuffle_ps(d01, d01, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 v_xdm1 = _mm_shuffle_ps(d01, d01, _MM_SHUFFLE(3, 3, 3, 3));
+
+            auto hadd4 = [](const __m256i& a0, const __m256i& a1, const __m256i& a2, const __m256i& a3) -> __m128 {
+                const __m256i h01 = _mm256_hadd_epi32(a0, a1);
+                const __m256i h23 = _mm256_hadd_epi32(a2, a3);
+                const __m256i h0123 = _mm256_hadd_epi32(h01, h23);
+                const __m128i s128 = _mm_add_epi32(
+                    _mm256_castsi256_si128(h0123),
+                    _mm256_extracti128_si256(h0123, 1));
+                return _mm_cvtepi32_ps(s128);
+            };
+
+            const __m128 v_acc0 = hadd4(
+                acc0[0], (M >= 2) ? acc0[1] : z, (M >= 3) ? acc0[2] : z, (M >= 4) ? acc0[3] : z);
+            const __m128 v_acc1 = hadd4(
+                acc1[0], (M >= 2) ? acc1[1] : z, (M >= 3) ? acc1[2] : z, (M >= 4) ? acc1[3] : z);
+
+            const __m128 v_yd = _mm_set_ps(
+                (M >= 4) ? y_ptrs[3][b].d : 0.0f,
+                (M >= 3) ? y_ptrs[2][b].d : 0.0f,
+                (M >= 2) ? y_ptrs[1][b].d : 0.0f,
+                y_ptrs[0][b].d);
+            const __m128 v_sm0 = _mm_cvtepi32_ps(_mm_set_epi32(
+                (M >= 4) ? sm0[3] : 0, (M >= 3) ? sm0[2] : 0, (M >= 2) ? sm0[1] : 0, sm0[0]));
+            const __m128 v_sm1 = _mm_cvtepi32_ps(_mm_set_epi32(
+                (M >= 4) ? sm1[3] : 0, (M >= 3) ? sm1[2] : 0, (M >= 2) ? sm1[1] : 0, sm1[0]));
+
+            v_sf0 = _mm_add_ps(v_sf0, _mm_sub_ps(
+                _mm_mul_ps(_mm_mul_ps(v_xd0, v_yd), v_acc0),
+                _mm_mul_ps(_mm_mul_ps(v_xdm0, v_yd), v_sm0)));
+            v_sf1 = _mm_add_ps(v_sf1, _mm_sub_ps(
+                _mm_mul_ps(_mm_mul_ps(v_xd1, v_yd), v_acc1),
+                _mm_mul_ps(_mm_mul_ps(v_xdm1, v_yd), v_sm1)));
+        }
+
+        alignas(16) f32 r0[4]{};
+        alignas(16) f32 r1[4]{};
+        _mm_store_ps(r0, v_sf0);
+        _mm_store_ps(r1, v_sf1);
+        for (u32 m = 0; m < M; ++m) {
+            out0[m] = r0[m];
+            out1[m] = r1[m];
+        }
+        return;
+    }
 
     f32 sf0[M]{};
     f32 sf1[M]{};
