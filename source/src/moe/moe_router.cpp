@@ -759,6 +759,59 @@ inline bool is_q4k_vec_epilogue_c047_enabled() noexcept {
     return enabled;
 }
 
+inline bool is_moe_dynamic_sched_c048_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ENABLE_MOE_DYNAMIC_SCHED_C048");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
+inline bool is_swiglu_amax_c048_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ENABLE_SWIGLU_AMAX_C048");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
+inline void quantize_row_q8k_256_with_amax(const f32* xb, LocalBlockQ8K& blk, f32 amax) noexcept {
+    if (amax <= 0.0f) {
+        blk.d = 0.0f;
+        std::memset(blk.qs.data(), 0, blk.qs.size());
+        std::memset(blk.bsums.data(), 0, blk.bsums.size() * sizeof(i16));
+        return;
+    }
+    const __m256 min_val = _mm256_set1_ps(-127.0f);
+    const __m256 max_val = _mm256_set1_ps(127.0f);
+    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    const __m256i ones_u8 = _mm256_set1_epi8(1);
+    const __m256i ones_i16 = _mm256_set1_epi16(1);
+    const f32 iscale = 127.0f / amax;
+    blk.d = amax / 127.0f;
+    const __m256 viscale = _mm256_set1_ps(iscale);
+
+    for (u64 j = 0; j < cpu::kQK_K; j += 32) {
+        const __m256i i0 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 0), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+        const __m256i i1 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 8), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+        const __m256i i2 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 16), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+        const __m256i i3 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 24), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+
+        const __m256i p16_01 = _mm256_packs_epi32(i0, i1);
+        const __m256i p16_23 = _mm256_packs_epi32(i2, i3);
+        const __m256i p8_raw = _mm256_packs_epi16(p16_01, p16_23);
+        const __m256i q8 = _mm256_permutevar8x32_epi32(p8_raw, perm);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(blk.qs.data() + j), q8);
+
+        const __m256i pairs = _mm256_maddubs_epi16(ones_u8, q8);
+        const __m256i quads = _mm256_madd_epi16(pairs, ones_i16);
+        const __m256i s0 = _mm256_hadd_epi32(quads, quads);
+        const __m256i s1 = _mm256_hadd_epi32(s0, s0);
+        blk.bsums[j / 16 + 0] = static_cast<i16>(_mm256_extract_epi32(s1, 0));
+        blk.bsums[j / 16 + 1] = static_cast<i16>(_mm256_extract_epi32(s1, 4));
+    }
+}
+
 template <u32 M>
 void dot_q4k_q8k_2rows_m_tokens_avx2_opt(
     const u8* vx0,
@@ -2386,13 +2439,18 @@ Status run_moe_layer_batch(
         const u32 act_blks = static_cast<u32>(act_blocks);
         const u32 b1_tasks = U_u32 * act_blks;
         const bool pf_outer = !is_moe_kernel_opt_disabled();
+        const bool dyn_sched = is_moe_dynamic_sched_c048_enabled();
+        const bool swiglu_amax = is_swiglu_amax_c048_enabled();
+        std::atomic<u32> b1_next{0u};
 
         // Barrier 1: Split Gate+Up+SwiGLU+Q8K into (expert, 256-row block) tasks
         pool.parallel_for(0, num_threads, [&](u64 tid_u64) {
             const u32 tid = static_cast<u32>(tid_u64);
             f32* gate_buf = ws.tl_batch_gate[tid].data();
             f32* up_buf = ws.tl_batch_up[tid].data();
-            for (u32 task = tid; task < b1_tasks; task += num_threads) {
+            for (u32 task = dyn_sched ? b1_next.fetch_add(1u, std::memory_order_relaxed) : tid;
+                 task < b1_tasks;
+                 task = dyn_sched ? b1_next.fetch_add(1u, std::memory_order_relaxed) : (task + num_threads)) {
                 const u32 idx = task / act_blks;
                 const u32 blk = task % act_blks;
                 const auto& grp = ws.batch_unique_experts[idx];
@@ -2442,8 +2500,13 @@ Status run_moe_layer_batch(
                         up_buf[lr + 2u] = uv2;
                         up_buf[lr + 3u] = uv3;
                     }
-                    cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, cpu::kQK_K);
-                    quantize_row_q8k(gate_buf, ws.batch_q8k_acts.data() + static_cast<u64>(off) * act_blocks + blk, cpu::kQK_K);
+                    if (swiglu_amax) {
+                        const f32 amax = cpu::swiglu_amax_avx2(gate_buf, up_buf, gate_buf, cpu::kQK_K);
+                        quantize_row_q8k_256_with_amax(gate_buf, ws.batch_q8k_acts[static_cast<u64>(off) * act_blocks + blk], amax);
+                    } else {
+                        cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, cpu::kQK_K);
+                        quantize_row_q8k(gate_buf, ws.batch_q8k_acts.data() + static_cast<u64>(off) * act_blocks + blk, cpu::kQK_K);
+                    }
                 } else {
                     const LocalBlockQ8K* y_ptrs[4]{};
                     for (u32 t = 0; t < cnt; ++t) {
@@ -2480,12 +2543,20 @@ Status run_moe_layer_batch(
                             up_buf[static_cast<u64>(t) * cpu::kQK_K + lr + 1u] = uv1[t];
                         }
                     }
-                    cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, static_cast<u64>(cnt) * cpu::kQK_K);
-                    for (u32 t = 0; t < cnt; ++t) {
-                        quantize_row_q8k(
-                            gate_buf + static_cast<u64>(t) * cpu::kQK_K,
-                            ws.batch_q8k_acts.data() + static_cast<u64>(off + t) * act_blocks + blk,
-                            cpu::kQK_K);
+                    if (swiglu_amax) {
+                        for (u32 t = 0; t < cnt; ++t) {
+                            const u64 t_off = static_cast<u64>(t) * cpu::kQK_K;
+                            const f32 amax = cpu::swiglu_amax_avx2(gate_buf + t_off, up_buf + t_off, gate_buf + t_off, cpu::kQK_K);
+                            quantize_row_q8k_256_with_amax(gate_buf + t_off, ws.batch_q8k_acts[static_cast<u64>(off + t) * act_blocks + blk], amax);
+                        }
+                    } else {
+                        cpu::swiglu_avx2(gate_buf, up_buf, gate_buf, static_cast<u64>(cnt) * cpu::kQK_K);
+                        for (u32 t = 0; t < cnt; ++t) {
+                            quantize_row_q8k(
+                                gate_buf + static_cast<u64>(t) * cpu::kQK_K,
+                                ws.batch_q8k_acts.data() + static_cast<u64>(off + t) * act_blocks + blk,
+                                cpu::kQK_K);
+                        }
                     }
                 }
             }
@@ -2496,9 +2567,12 @@ Status run_moe_layer_batch(
         constexpr u32 kDownTiles = 4u;
         const u64 tile_rows = hidden / kDownTiles;
         const u32 b2_tasks = U_u32 * kDownTiles;
+        std::atomic<u32> b2_next{0u};
         pool.parallel_for(0, num_threads, [&](u64 tid_u64) {
             const u32 tid = static_cast<u32>(tid_u64);
-            for (u32 task = tid; task < b2_tasks; task += num_threads) {
+            for (u32 task = dyn_sched ? b2_next.fetch_add(1u, std::memory_order_relaxed) : tid;
+                 task < b2_tasks;
+                 task = dyn_sched ? b2_next.fetch_add(1u, std::memory_order_relaxed) : (task + num_threads)) {
                 const u32 idx = task / kDownTiles;
                 const u32 tile = task % kDownTiles;
                 const auto& grp = ws.batch_unique_experts[idx];

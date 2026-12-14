@@ -1,0 +1,17 @@
+﻿wininfer_cli.exe : 2026-12-14 23:38:15 [INFO] [Runtime] Qwen4Engine loaded in 353.473200 ms, WorkingSet=695 MB
+At line:15 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --prompt $py --max-t ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-14 23:3...rkingSet=695 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 354.423 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user wants a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation. Maybe
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1303.97 prefill_tok_s=13.0371 decode_tok_s=8.5832
+  median_itl_ms=117.469 p90_itl_ms=134.1 p95_itl_ms=141.835 p99_itl_ms=146.03
+  ple_hits=88 ple_misses=680
+  peak_ram_mb=9164 peak_vram_mb=0 cpu_ops=64992 gpu_ops=0

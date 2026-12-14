@@ -1,0 +1,12 @@
+﻿pair_1:cand,base
+pair_2:base,cand
+pair_3:base,cand
+pair_4:cand,base
+pair_5:cand,base
+pair_6:base,cand
+pair_7:cand,base
+pair_8:cand,base
+pair_9:cand,base
+pair_10:cand,base
+pair_11:base,cand
+pair_12:cand,base

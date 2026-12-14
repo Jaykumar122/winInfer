@@ -1747,6 +1747,37 @@ void swiglu_avx2(const f32* gate, const f32* up, f32* y, u64 n) {
     }
 }
 
+f32 swiglu_amax_avx2(const f32* gate, const f32* up, f32* y, u64 n) {
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vmax = _mm256_setzero_ps();
+    u64 i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 vg = _mm256_loadu_ps(gate + i);
+        const __m256 vu = _mm256_loadu_ps(up + i);
+        const __m256 neg_g = _mm256_sub_ps(zero, vg);
+        const __m256 sig = _mm256_div_ps(vg, _mm256_add_ps(one, fast_exp_ps(neg_g)));
+        const __m256 val = _mm256_mul_ps(sig, vu);
+        _mm256_storeu_ps(y + i, val);
+        vmax = _mm256_max_ps(vmax, _mm256_and_ps(val, abs_mask));
+    }
+    const __m128 m128 = _mm_max_ps(_mm256_castps256_ps128(vmax), _mm256_extractf128_ps(vmax, 1));
+    const __m128 m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+    const __m128 m32 = _mm_max_ss(m64, _mm_shuffle_ps(m64, m64, 1));
+    f32 amax = _mm_cvtss_f32(m32);
+    for (; i < n; ++i) {
+        const f32 g = gate[i];
+        const f32 val = (g / (1.0f + std::exp(-g))) * up[i];
+        y[i] = val;
+        const f32 aval = std::fabs(val);
+        if (aval > amax) {
+            amax = aval;
+        }
+    }
+    return amax;
+}
+
 void gemv_f32_avx2(const f32* W, const f32* x, f32* y, u64 rows, u64 cols) {
     for (u64 r = 0; r < rows; ++r) {
         y[r] = dot_f32_avx2(W + r * cols, x, cols);

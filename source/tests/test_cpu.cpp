@@ -1171,6 +1171,40 @@ void test_q8_0_lowspill_and_sigmoid_parity() {
     std::cout << "[PASS] Q8_0 low-spill (mt=1,2,3,4,5,17) + sigmoid_mul_inplace_avx2 parity\n";
 }
 
+void test_swiglu_amax_c048_parity(std::mt19937& rng) {
+    std::uniform_real_distribution<f32> fdist(-4.0f, 4.0f);
+    for (u64 n : {u64{7}, u64{15}, u64{256}, u64{263}}) {
+        std::vector<f32> gate(static_cast<size_t>(n));
+        std::vector<f32> up(static_cast<size_t>(n));
+        std::vector<f32> y_ref(static_cast<size_t>(n));
+        std::vector<f32> y_fused(static_cast<size_t>(n));
+        for (u64 i = 0; i < n; ++i) {
+            gate[i] = fdist(rng);
+            up[i] = fdist(rng);
+        }
+        swiglu_avx2(gate.data(), up.data(), y_ref.data(), n);
+        f32 ref_amax = 0.0f;
+        for (u64 i = 0; i < n; ++i) {
+            const f32 a = std::fabs(y_ref[i]);
+            if (a > ref_amax) ref_amax = a;
+        }
+        const f32 fused_amax = swiglu_amax_avx2(gate.data(), up.data(), y_fused.data(), n);
+        WININFER_CHECK(fused_amax == ref_amax);
+        for (u64 i = 0; i < n; ++i) {
+            WININFER_CHECK(y_fused[i] == y_ref[i]);
+        }
+    }
+    // Zero-input edge case
+    std::vector<f32> zeros(256, 0.0f);
+    std::vector<f32> out(256, 1.0f);
+    const f32 z_amax = swiglu_amax_avx2(zeros.data(), zeros.data(), out.data(), 256);
+    WININFER_CHECK(z_amax == 0.0f);
+    for (f32 v : out) {
+        WININFER_CHECK(v == 0.0f);
+    }
+    std::cout << "[PASS] swiglu_amax_avx2 bit-exact parity\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1190,6 +1224,7 @@ int main() {
     test_q4k_2rows_saturation_and_diff(rng);
     test_bf16_singlepass_parity(rng);
     test_q8_0_lowspill_and_sigmoid_parity();
+    test_swiglu_amax_c048_parity(rng);
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

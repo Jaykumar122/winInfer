@@ -38,6 +38,7 @@ void rmsnorm_avx2(const f32* x, const f32* weight, f32* y, u64 n, f32 eps = 1e-6
 void fast_silu_inplace_avx2(f32* x, u64 n);
 void sigmoid_mul_inplace_avx2(f32* out, const f32* z, u64 n);
 void swiglu_avx2(const f32* gate, const f32* up, f32* y, u64 n);
+f32 swiglu_amax_avx2(const f32* gate, const f32* up, f32* y, u64 n);
 
 // Single-threaded AVX2 + FMA row-major GEMV: y = W * x
 void gemv_f32_avx2(const f32* W, const f32* x, f32* y, u64 rows, u64 cols);
