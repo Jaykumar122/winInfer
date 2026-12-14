@@ -1,0 +1,46 @@
+{
+  "campaign": "040",
+  "baseline_commit": "b3cab13b36be5a2cbfaba8e32f5569a96396d80e",
+  "baseline_parent": "422e6f2cf63ce6d3d7efa390186eb710efa72181",
+  "branch": "master",
+  "production_command": "--mtp <sidecar> --mtp-drafts 2 --no-cuda --threads 6",
+  "audit_findings": {
+    "f32_router_gate_inp": "dot_f32_m_tokens_avx2 already single-pass (no 2x read bug).",
+    "bf16_ssm_beta_alpha": "vec_dot_bf16_4rows_m_tokens_reg_avx2 loops t0 += 2 (2x read at mt=3,4 on 256 KB/layer ssm_beta_alpha).",
+    "snake_lpt_experiment": {
+      "file": "source/src/moe/moe_router.cpp",
+      "selector": "WININFER_ENABLE_SNAKE_LPT=1 (opt-in; Round-Robin LPT retained as default)",
+      "warmup_tok_s": 9.68532,
+      "snake_10trials_tok_s": [10.9628, 10.8810, 10.9791, 11.4155, 11.2667, 11.2830, 11.1697, 11.3170, 11.2026, 11.3708],
+      "rr_10trials_tok_s": [11.5250, 12.0319, 11.8940, 10.9744, 11.7863, 12.2981, 12.2034, 10.6329, 12.2528, 12.0535],
+      "snake_median_tok_s": 11.2347,
+      "rr_median_tok_s": 11.9597,
+      "median_paired_diff_tok_s": -0.7794,
+      "rr_wins_out_of_10": 8,
+      "snake_accept_pct": 83.3333,
+      "rr_accept_pct": 90.9091,
+      "decision": "NEGATIVE RESULT (kept opt-in): changing tl_batch_out[tid] summation order flipped a near-tie greedy token and cost 1 MTP step (12 vs 11) and -7.58 pp acceptance. Round-Robin LPT won 8/10 pairs."
+    }
+  },
+  "multi_prompt_no_cuda_t6": {
+    "py_ord_tok_s": 8.26939,
+    "geo_mtp_tok_s": 10.308,
+    "arith_mtp_tok_s": 5.87976,
+    "long_os_mtp_tok_s": 11.0469
+  },
+  "thread_sweep_default_c038_rr": {
+    "4": {"decode_tok_s": 8.37317, "accept_rate_pct": 73.0769},
+    "6": {"decode_tok_s": 12.0793, "accept_rate_pct": 90.9091, "median_itl_ms": 77.0607, "p95_itl_ms": 88.8786},
+    "8": {"decode_tok_s": 10.7144, "accept_rate_pct": 83.3333},
+    "12": {"decode_tok_s": 8.29143, "accept_rate_pct": 73.0769}
+  },
+  "ctest_matrix": {
+    "release_j4": "16/16 PASS (2.45s)",
+    "debug_j4_r1": "16/16 PASS (19.97s)",
+    "debug_j4_r2": "16/16 PASS (19.77s)",
+    "profile_j4_r1": "16/16 PASS (2.37s)",
+    "profile_j4_r2": "16/16 PASS (2.27s)",
+    "total_passed": 80,
+    "total_failed": 0
+  }
+}

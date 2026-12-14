@@ -648,6 +648,14 @@ inline bool is_c039_opt_enabled() noexcept {
     return enabled;
 }
 
+inline bool is_snake_lpt_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ENABLE_SNAKE_LPT");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
 template <u32 M>
 void dot_q4k_q8k_2rows_m_tokens_avx2_opt(
     const u8* vx0,
@@ -2112,10 +2120,12 @@ Status run_moe_layer_batch(
                 });
         }
 
-        // Campaign 033: Deterministic static round-robin over LPT-sorted unique experts.
-        // Replaces dynamic next_idx.fetch_add() which caused OS-scheduling-dependent
-        // tl_batch_out[tid] accumulation order and run-to-run greedy argmax flips.
+        // Campaign 033/040: Deterministic static snake LPT partitioning over sorted unique experts.
+        // Preserves deterministic tl_batch_out[tid] accumulation order while alternating pass
+        // direction and reversing any partial tail pass so extra (U % num_threads) experts go
+        // to the lightest-loaded workers instead of piling onto tid=0 alongside idx=0.
         const u32 U_u32 = static_cast<u32>(U);
+        const bool use_snake = is_snake_lpt_enabled();
 
         pool.parallel_for(0, num_threads, [&](u64 tid_u64) {
             const u32 tid = static_cast<u32>(tid_u64);
@@ -2125,7 +2135,13 @@ Status run_moe_layer_batch(
             f32* up_buf = ws.tl_batch_up[tid].data();
             LocalBlockQ8K* act_q8k = ws.tl_batch_act_q8k[tid].data();
 
-            for (u32 idx = tid; idx < U_u32; idx += num_threads) {
+            for (u32 pass = 0u, base = 0u; base < U_u32; ++pass, base += num_threads) {
+                const bool rev = use_snake && ((pass & 1u) != 0u || (base + num_threads > U_u32 && base > 0u));
+                const u32 slot = rev ? (num_threads - 1u - tid) : tid;
+                const u32 idx = base + slot;
+                if (idx >= U_u32) {
+                    continue;
+                }
                 const auto& grp = ws.batch_unique_experts[idx];
                 const u32 exp_id = grp.expert_idx;
                 const u32 off = grp.offset;
