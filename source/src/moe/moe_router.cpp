@@ -333,7 +333,78 @@ void dot_q8_0_f32_4rows_local(
     out3 = hsum_ps(sum3);
 }
 
+inline bool is_moe_c043_simd_disabled() noexcept {
+    static const bool disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_MOE_C043_SIMD");
+        return v != nullptr && v[0] == '1';
+    }();
+    return disabled;
+}
+
 void quantize_row_q8k(const f32* x, LocalBlockQ8K* out_blocks, u64 n) noexcept {
+    if (!is_moe_c043_simd_disabled()) {
+        const u64 nb = n / cpu::kQK_K;
+        const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+        const __m256 min_val = _mm256_set1_ps(-127.0f);
+        const __m256 max_val = _mm256_set1_ps(127.0f);
+        const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+        const __m256i ones_u8 = _mm256_set1_epi8(1);
+        const __m256i ones_i16 = _mm256_set1_epi16(1);
+
+        for (u64 b = 0; b < nb; ++b) {
+            const f32* xb = x + b * cpu::kQK_K;
+            LocalBlockQ8K& blk = out_blocks[b];
+
+            __m256 vmax0 = _mm256_setzero_ps();
+            __m256 vmax1 = _mm256_setzero_ps();
+            __m256 vmax2 = _mm256_setzero_ps();
+            __m256 vmax3 = _mm256_setzero_ps();
+            for (u64 i = 0; i < cpu::kQK_K; i += 32) {
+                vmax0 = _mm256_max_ps(vmax0, _mm256_and_ps(_mm256_loadu_ps(xb + i + 0), abs_mask));
+                vmax1 = _mm256_max_ps(vmax1, _mm256_and_ps(_mm256_loadu_ps(xb + i + 8), abs_mask));
+                vmax2 = _mm256_max_ps(vmax2, _mm256_and_ps(_mm256_loadu_ps(xb + i + 16), abs_mask));
+                vmax3 = _mm256_max_ps(vmax3, _mm256_and_ps(_mm256_loadu_ps(xb + i + 24), abs_mask));
+            }
+            vmax0 = _mm256_max_ps(_mm256_max_ps(vmax0, vmax1), _mm256_max_ps(vmax2, vmax3));
+            const __m128 m128 = _mm_max_ps(_mm256_castps256_ps128(vmax0), _mm256_extractf128_ps(vmax0, 1));
+            const __m128 m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+            const __m128 m32 = _mm_max_ss(m64, _mm_shuffle_ps(m64, m64, 1));
+            const f32 amax = _mm_cvtss_f32(m32);
+
+            if (amax <= 0.0f) {
+                blk.d = 0.0f;
+                std::memset(blk.qs.data(), 0, blk.qs.size());
+                std::memset(blk.bsums.data(), 0, blk.bsums.size() * sizeof(i16));
+                continue;
+            }
+
+            const f32 iscale = 127.0f / amax;
+            blk.d = amax / 127.0f;
+            const __m256 viscale = _mm256_set1_ps(iscale);
+
+            for (u64 j = 0; j < cpu::kQK_K; j += 32) {
+                const __m256i i0 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 0), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+                const __m256i i1 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 8), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+                const __m256i i2 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 16), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+                const __m256i i3 = _mm256_cvtps_epi32(_mm256_min_ps(max_val, _mm256_max_ps(min_val, _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(xb + j + 24), viscale), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC))));
+
+                const __m256i p16_01 = _mm256_packs_epi32(i0, i1);
+                const __m256i p16_23 = _mm256_packs_epi32(i2, i3);
+                const __m256i p8_raw = _mm256_packs_epi16(p16_01, p16_23);
+                const __m256i q8 = _mm256_permutevar8x32_epi32(p8_raw, perm);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(blk.qs.data() + j), q8);
+
+                const __m256i pairs = _mm256_maddubs_epi16(ones_u8, q8);
+                const __m256i quads = _mm256_madd_epi16(pairs, ones_i16);
+                const __m256i s0 = _mm256_hadd_epi32(quads, quads);
+                const __m256i s1 = _mm256_hadd_epi32(s0, s0);
+                blk.bsums[j / 16 + 0] = static_cast<i16>(_mm256_extract_epi32(s1, 0));
+                blk.bsums[j / 16 + 1] = static_cast<i16>(_mm256_extract_epi32(s1, 4));
+            }
+        }
+        return;
+    }
+
     const u64 nb = n / cpu::kQK_K;
     const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     const __m256 min_val = _mm256_set1_ps(-127.0f);
@@ -2620,34 +2691,76 @@ Status run_moe_layer_batch(
         }
 
         // Barrier 2: Fused shared Down + final tl_batch_out reduction -> output_batch
-        pool.parallel_for(0, hidden / 2u, [&](u64 g) {
-            const u64 r = g * 2u;
-            const u8* d0 = weights.shared_down_data + (r + 0u) * dn_row_bytes;
-            const u8* d1 = d0 + dn_row_bytes;
-            f32 dv0[4]{}, dv1[4]{};
-            dispatch_q8_0_2rows_mt_avx2(d0, d1, ws.batch_shared_act.data(), sh_inter, batch_m, dv0, dv1);
-            if (use_single_barrier) {
-                for (u32 m = 0; m < batch_m; ++m) {
-                    const u64 base = static_cast<u64>(m) * hidden + r;
-                    f32 s0 = 0.0f;
-                    f32 s1 = 0.0f;
-                    for (u32 t = 0; t < num_threads; ++t) {
-                        s0 += ws.tl_batch_out[t][base + 0u];
-                        s1 += ws.tl_batch_out[t][base + 1u];
+        if (!is_moe_c043_simd_disabled() && (hidden % 8u == 0u)) {
+            pool.parallel_for(0, hidden / 8u, [&](u64 g8) {
+                const u64 r = g8 * 8u;
+                alignas(32) f32 dv[8][4]{};
+                for (u64 sub = 0; sub < 4u; ++sub) {
+                    const u64 sr = r + sub * 2u;
+                    const u8* d0 = weights.shared_down_data + (sr + 0u) * dn_row_bytes;
+                    const u8* d1 = d0 + dn_row_bytes;
+                    f32 dv0[4]{}, dv1[4]{};
+                    dispatch_q8_0_2rows_mt_avx2(d0, d1, ws.batch_shared_act.data(), sh_inter, batch_m, dv0, dv1);
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        dv[sub * 2u + 0u][m] = dv0[m];
+                        dv[sub * 2u + 1u][m] = dv1[m];
                     }
-                    const f32 sc = ws.batch_shared_scale[m];
-                    output_batch[base + 0u] = s0 + sc * dv0[m];
-                    output_batch[base + 1u] = s1 + sc * dv1[m];
                 }
-            } else {
-                for (u32 m = 0; m < batch_m; ++m) {
-                    const u64 base = static_cast<u64>(m) * hidden + r;
-                    const f32 sc = ws.batch_shared_scale[m];
-                    output_batch[base + 0u] += sc * dv0[m];
-                    output_batch[base + 1u] += sc * dv1[m];
+                if (use_single_barrier) {
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        const u64 base = static_cast<u64>(m) * hidden + r;
+                        __m256 v_sum = _mm256_setzero_ps();
+                        for (u32 t = 0; t < num_threads; ++t) {
+                            v_sum = _mm256_add_ps(v_sum, _mm256_loadu_ps(ws.tl_batch_out[t].data() + base));
+                        }
+                        const __m256 v_dv = _mm256_setr_ps(
+                            dv[0][m], dv[1][m], dv[2][m], dv[3][m],
+                            dv[4][m], dv[5][m], dv[6][m], dv[7][m]);
+                        const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                        _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_sum, _mm256_mul_ps(v_sc, v_dv)));
+                    }
+                } else {
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        const u64 base = static_cast<u64>(m) * hidden + r;
+                        const __m256 v_cur = _mm256_loadu_ps(output_batch + base);
+                        const __m256 v_dv = _mm256_setr_ps(
+                            dv[0][m], dv[1][m], dv[2][m], dv[3][m],
+                            dv[4][m], dv[5][m], dv[6][m], dv[7][m]);
+                        const __m256 v_sc = _mm256_set1_ps(ws.batch_shared_scale[m]);
+                        _mm256_storeu_ps(output_batch + base, _mm256_add_ps(v_cur, _mm256_mul_ps(v_sc, v_dv)));
+                    }
                 }
-            }
-        });
+            });
+        } else {
+            pool.parallel_for(0, hidden / 2u, [&](u64 g) {
+                const u64 r = g * 2u;
+                const u8* d0 = weights.shared_down_data + (r + 0u) * dn_row_bytes;
+                const u8* d1 = d0 + dn_row_bytes;
+                f32 dv0[4]{}, dv1[4]{};
+                dispatch_q8_0_2rows_mt_avx2(d0, d1, ws.batch_shared_act.data(), sh_inter, batch_m, dv0, dv1);
+                if (use_single_barrier) {
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        const u64 base = static_cast<u64>(m) * hidden + r;
+                        f32 s0 = 0.0f;
+                        f32 s1 = 0.0f;
+                        for (u32 t = 0; t < num_threads; ++t) {
+                            s0 += ws.tl_batch_out[t][base + 0u];
+                            s1 += ws.tl_batch_out[t][base + 1u];
+                        }
+                        const f32 sc = ws.batch_shared_scale[m];
+                        output_batch[base + 0u] = s0 + sc * dv0[m];
+                        output_batch[base + 1u] = s1 + sc * dv1[m];
+                    }
+                } else {
+                    for (u32 m = 0; m < batch_m; ++m) {
+                        const u64 base = static_cast<u64>(m) * hidden + r;
+                        const f32 sc = ws.batch_shared_scale[m];
+                        output_batch[base + 0u] += sc * dv0[m];
+                        output_batch[base + 1u] += sc * dv1[m];
+                    }
+                }
+            });
+        }
         barriers += 1u;
     } else {
         if (has_shared) {
