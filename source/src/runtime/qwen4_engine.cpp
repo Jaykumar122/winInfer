@@ -2137,9 +2137,26 @@ Status Qwen4Engine::forward_tokens_batch(
             dp.a_is_precomputed_neg_exp = true;
             dp.gate_is_sigmoid = true;
 
-            if (cfg_.prefill_mode != PrefillMode::Sequential && batch_m > 1u && !save_mtp_checkpoints) {
+            static const bool dn_mtp_batch_disabled = []() {
+                const char* v = std::getenv("WININFER_DISABLE_DELTANET_MTP_BATCH");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (cfg_.prefill_mode != PrefillMode::Sequential && batch_m > 1u &&
+                (!save_mtp_checkpoints || !dn_mtp_batch_disabled)) {
                 recurrent::DeltaNetBatchStats dn_stats{};
                 const bool collect_dn_stats = cfg_.enable_profile || cfg_.prefill_stats || cfg_.deltanet_stats;
+                std::vector<recurrent::DeltaNetCheckpointSink> ckpt_sinks;
+                if (save_mtp_checkpoints && batch_m > 1u) {
+                    const u32 dn_idx = layer_to_dn_idx_[l];
+                    ckpt_sinks.resize(batch_m - 1u);
+                    for (u32 m = 0; m + 1u < batch_m; ++m) {
+                        auto& ck = mtp_dn_ckpts_[m][dn_idx];
+                        ckpt_sinks[m].conv_buf = ck.conv_buf.data();
+                        ckpt_sinks[m].state = ck.state.data();
+                        ckpt_sinks[m].conv_pos = &ck.conv_pos;
+                        ckpt_sinks[m].step_count = &ck.step_count;
+                    }
+                }
                 st = recurrent::deltanet_batch_mt(
                     *pool_,
                     dp,
@@ -2150,7 +2167,8 @@ Status Qwen4Engine::forward_tokens_batch(
                     ssm_val_batch_.data(),
                     cfg_.deltanet_backend,
                     cfg_.deltanet_chunk_size,
-                    collect_dn_stats ? &dn_stats : nullptr);
+                    collect_dn_stats ? &dn_stats : nullptr,
+                    ckpt_sinks.empty() ? nullptr : ckpt_sinks.data());
                 if (!st.is_ok()) return st;
                 if (collect_dn_stats) {
                     active_profile_.dn_conv_norm_ms += dn_stats.conv_norm_ms;

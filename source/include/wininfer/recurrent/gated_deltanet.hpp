@@ -118,7 +118,15 @@ struct DeltaNetBatchStats {
     u32 effective_chunk_size = 0;
 };
 
+struct DeltaNetCheckpointSink {
+    f32* conv_buf = nullptr;
+    f32* state = nullptr;
+    u32* conv_pos = nullptr;
+    u64* step_count = nullptr;
+};
+
 // Multi-threaded AVX2+FMA batched Gated DeltaNet prefill with a single ThreadPool barrier.
+// When ckpt_sinks is non-null, it must point to (batch_m - 1) sinks capturing post-token-m state.
 Status deltanet_batch_mt(
     cpu::ThreadPool& pool,
     const DeltaNetParams& params,
@@ -129,6 +137,7 @@ Status deltanet_batch_mt(
     f32* out_batch,
     DeltaNetBackend backend = DeltaNetBackend::Auto,
     u32 chunk_size = 16,
-    DeltaNetBatchStats* stats = nullptr);
+    DeltaNetBatchStats* stats = nullptr,
+    const DeltaNetCheckpointSink* ckpt_sinks = nullptr);
 
 }  // namespace wininfer::recurrent

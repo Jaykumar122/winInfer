@@ -363,8 +363,10 @@ void process_value_head_avx2_qkv(
 
     if (z_gate != nullptr) {
         const f32* z_h = z_gate + static_cast<u64>(hv) * v_dim;
-        for (u32 j = 0; j < v_dim; ++j) {
-            out_h[j] *= params.gate_is_sigmoid ? sigmoid_scalar(z_h[j]) : silu_scalar(z_h[j]);
+        if (params.gate_is_sigmoid) {
+            cpu::sigmoid_mul_inplace_avx2(out_h, z_h, v_dim);
+        } else {
+            cpu::swiglu_avx2(z_h, out_h, out_h, v_dim);
         }
     }
 }
@@ -717,7 +719,7 @@ Status deltanet_step(
         return st;
     }
 
-    process_conv_and_qk_norm(state, params, qkv_in);
+    process_conv_and_qk_norm_simd(state, params, qkv_in);
 
     for (u32 hv = 0; hv < params.num_value_heads; ++hv) {
         process_value_head_avx2(state, params, hv, alpha_in, beta_in, z_gate, out_val);
@@ -741,7 +743,7 @@ Status deltanet_step_mt(
         return st;
     }
 
-    process_conv_and_qk_norm(state, params, qkv_in);
+    process_conv_and_qk_norm_simd(state, params, qkv_in);
 
     pool.parallel_for(0, params.num_value_heads, [&](u64 hv) {
         process_value_head_avx2(
@@ -768,7 +770,8 @@ Status deltanet_batch_mt(
     f32* out_batch,
     DeltaNetBackend backend,
     u32 chunk_size,
-    DeltaNetBatchStats* stats) {
+    DeltaNetBatchStats* stats,
+    const DeltaNetCheckpointSink* ckpt_sinks) {
     if (batch_m == 0u) {
         if (stats != nullptr) {
             *stats = DeltaNetBatchStats{};
@@ -806,15 +809,18 @@ Status deltanet_batch_mt(
     if (state.batch_v_scratch.size() < req_v) {
         state.batch_v_scratch.resize(req_v);
     }
-    if (state.batch_z_scratch.size() < req_v) {
-        state.batch_z_scratch.resize(req_v);
-    }
 
     // Empirically, L2-resident sequential FMA outperforms Chunked WY/UT on Ryzen 5 4600H (562ms vs 1508ms at 534 tok);
     // Auto therefore selects Sequential recurrence + SIMD conv1d, while Chunked remains selectable via --deltanet-backend chunked.
-    const bool use_chunked = (backend == DeltaNetBackend::Chunked);
+    const bool use_chunked = (backend == DeltaNetBackend::Chunked) && (ckpt_sinks == nullptr);
+    if (use_chunked && state.batch_z_scratch.size() < req_v) {
+        state.batch_z_scratch.resize(req_v);
+    }
     const bool use_simd_conv = (backend != DeltaNetBackend::Sequential);
     const u32 eff_chunk = (chunk_size == 0u) ? 16u : std::min(chunk_size, kMaxChunkSize);
+    const u64 initial_step_count = state.step_count;
+    const std::size_t conv_bytes = state.conv_buffer.size() * sizeof(f32);
+    const std::size_t head_state_elems = static_cast<std::size_t>(params.key_head_dim) * params.value_head_dim;
 
     using Clock = std::chrono::steady_clock;
     const auto t0 = (stats != nullptr) ? Clock::now() : Clock::time_point{};
@@ -841,10 +847,19 @@ Status deltanet_batch_mt(
             state.batch_v_scratch.data() + static_cast<u64>(m) * val_dim,
             conv_out + 2u * key_dim,
             static_cast<u64>(val_dim) * sizeof(f32));
-        std::memcpy(
-            state.batch_z_scratch.data() + static_cast<u64>(m) * val_dim,
-            qkvm + conv_dim,
-            static_cast<u64>(val_dim) * sizeof(f32));
+        if (use_chunked) {
+            std::memcpy(
+                state.batch_z_scratch.data() + static_cast<u64>(m) * val_dim,
+                qkvm + conv_dim,
+                static_cast<u64>(val_dim) * sizeof(f32));
+        }
+
+        if (ckpt_sinks != nullptr && (m + 1u < batch_m)) {
+            const auto& sink = ckpt_sinks[m];
+            std::memcpy(sink.conv_buf, state.conv_buffer.data(), conv_bytes);
+            *sink.conv_pos = state.conv_pos;
+            *sink.step_count = initial_step_count + static_cast<u64>(m + 1u);
+        }
     }
 
     const auto t1 = (stats != nullptr) ? Clock::now() : Clock::time_point{};
@@ -864,11 +879,12 @@ Status deltanet_batch_mt(
     } else {
         pool.parallel_for(0, params.num_value_heads, [&](u64 hv_idx) {
             const u32 hv = static_cast<u32>(hv_idx);
+            const f32* head_s = state.head_state(hv);
             for (u32 m = 0; m < batch_m; ++m) {
                 const f32* q_ptr = state.batch_q_scratch.data() + static_cast<u64>(m) * key_dim;
                 const f32* k_ptr = state.batch_k_scratch.data() + static_cast<u64>(m) * key_dim;
                 const f32* v_ptr = state.batch_v_scratch.data() + static_cast<u64>(m) * val_dim;
-                const f32* z_ptr = state.batch_z_scratch.data() + static_cast<u64>(m) * val_dim;
+                const f32* z_ptr = qkv_gate_batch + static_cast<u64>(m) * qkvz_stride + conv_dim;
                 const f32* bam = beta_alpha_batch + static_cast<u64>(m) * ba_stride;
                 const f32* beta_in = bam;
                 const f32* alpha_in = bam + params.num_value_heads;
@@ -885,6 +901,13 @@ Status deltanet_batch_mt(
                     beta_in,
                     z_ptr,
                     out_m);
+
+                if (ckpt_sinks != nullptr && (m + 1u < batch_m)) {
+                    std::memcpy(
+                        ckpt_sinks[m].state + static_cast<std::size_t>(hv) * head_state_elems,
+                        head_s,
+                        head_state_elems * sizeof(f32));
+                }
             }
         });
     }

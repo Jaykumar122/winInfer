@@ -34,8 +34,9 @@ f32 vec_dot_q4_k_q8_k_avx2(const void* vx_q4k, const void* vy_q8k, u64 n);
 // AVX2 + FMA RMSNorm
 void rmsnorm_avx2(const f32* x, const f32* weight, f32* y, u64 n, f32 eps = 1e-6f);
 
-// AVX2 fast SiLU in-place and SwiGLU
+// AVX2 fast SiLU in-place, sigmoid-mul in-place, and SwiGLU
 void fast_silu_inplace_avx2(f32* x, u64 n);
+void sigmoid_mul_inplace_avx2(f32* out, const f32* z, u64 n);
 void swiglu_avx2(const f32* gate, const f32* up, f32* y, u64 n);
 
 // Single-threaded AVX2 + FMA row-major GEMV: y = W * x

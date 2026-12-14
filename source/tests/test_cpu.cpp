@@ -1113,6 +1113,64 @@ void test_bf16_singlepass_parity(std::mt19937& rng) {
     std::cout << "[PASS] BF16 single-pass multi-token (mt=1,2,3,4,5,17) + edge-case parity\n";
 }
 
+void test_q8_0_lowspill_and_sigmoid_parity() {
+    ThreadPool pool(4);
+    std::mt19937 rng(4201);
+    std::uniform_real_distribution<f32> fdist(-2.0f, 2.0f);
+    std::uniform_int_distribution<int> qdist(-127, 127);
+    std::uniform_real_distribution<f32> sdist(-0.25f, 0.25f);
+
+    // 1. Q8_0 low-spill multi-token GEMM parity across aligned & odd rows, mt in {1,2,3,4,5,17}
+    for (u64 rows : {u64{16}, u64{19}}) {
+        for (u64 cols : {u64{128}, u64{256}}) {
+            const u64 nb = cols / kQK8_0;
+            std::vector<BlockQ8_0> wb(static_cast<size_t>(rows * nb));
+            for (auto& blk : wb) {
+                blk.d = f32_to_f16(sdist(rng));
+                for (u64 k = 0; k < kQK8_0; ++k) {
+                    blk.qs[k] = static_cast<i8>(qdist(rng));
+                }
+            }
+            for (u64 bm : {u64{1}, u64{2}, u64{3}, u64{4}, u64{5}, u64{17}}) {
+                std::vector<f32> X(static_cast<size_t>(bm * cols));
+                for (auto& v : X) v = fdist(rng);
+                std::vector<f32> Y_ref(static_cast<size_t>(bm * rows), 0.0f);
+                std::vector<f32> Y_auto(static_cast<size_t>(bm * rows), 0.0f);
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, kGGMLTypeQ8_0, reinterpret_cast<const u8*>(wb.data()), X.data(), Y_ref.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Reference, PrefetchPolicy::Moderate, false}).is_ok());
+                WININFER_CHECK(gemm_quant_avx2_ex(
+                    pool, kGGMLTypeQ8_0, reinterpret_cast<const u8*>(wb.data()), X.data(), Y_auto.data(), bm, rows, cols,
+                    GemmConfig{GemmBackend::Auto, PrefetchPolicy::Moderate, false}).is_ok());
+                for (size_t i = 0; i < Y_ref.size(); ++i) {
+                    const f32 diff = std::fabs(Y_ref[i] - Y_auto[i]);
+                    const f32 tol = 1e-4f * (1.0f + std::fabs(Y_ref[i]));
+                    WININFER_CHECK(diff <= tol);
+                }
+            }
+        }
+    }
+
+    // 2. sigmoid_mul_inplace_avx2 vs scalar across aligned + tail sizes
+    for (u64 n : {u64{7}, u64{15}, u64{128}, u64{133}}) {
+        std::vector<f32> out_ref(static_cast<size_t>(n));
+        std::vector<f32> out_avx(static_cast<size_t>(n));
+        std::vector<f32> z(static_cast<size_t>(n));
+        for (u64 i = 0; i < n; ++i) {
+            out_ref[i] = fdist(rng);
+            out_avx[i] = out_ref[i];
+            z[i] = fdist(rng) * 3.0f;
+            out_ref[i] *= 1.0f / (1.0f + std::exp(-z[i]));
+        }
+        sigmoid_mul_inplace_avx2(out_avx.data(), z.data(), n);
+        for (u64 i = 0; i < n; ++i) {
+            const f32 diff = std::fabs(out_ref[i] - out_avx[i]);
+            WININFER_CHECK(diff < 1e-5f);
+        }
+    }
+    std::cout << "[PASS] Q8_0 low-spill (mt=1,2,3,4,5,17) + sigmoid_mul_inplace_avx2 parity\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1131,6 +1189,7 @@ int main() {
     test_q8_0_int_parity(rng);
     test_q4k_2rows_saturation_and_diff(rng);
     test_bf16_singlepass_parity(rng);
+    test_q8_0_lowspill_and_sigmoid_parity();
     std::cout << "All CPU TurboCore tests passed!\n";
     return 0;
 }

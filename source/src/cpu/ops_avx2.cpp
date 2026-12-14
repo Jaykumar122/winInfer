@@ -954,6 +954,88 @@ inline bool is_singlepass_q8_0_disabled() noexcept {
     return disabled;
 }
 
+inline bool is_q8_0_lowspill_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ENABLE_Q8_0_LOWSPILL");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
+// Low-spill variant of vec_dot_q8_0_2rows_mt_avx2<MT>: dequantizes r0 then r1 sequentially
+// per BlockQ8_0 so peak live YMMs <= 15 at MT=4 (<= 13 at MT=3), eliminating stack spills
+// while preserving single-pass weight reads and bit-identical per-token accumulation.
+template <u64 MT>
+inline void vec_dot_q8_0_2rows_mt_lowspill_avx2(
+    const u8* w_base,
+    u64 row_bytes,
+    const f32* X_tile,
+    u64 cols,
+    f32* out_base,
+    u64 out_stride) noexcept {
+    static_assert(MT >= 1 && MT <= 4, "MT must be in [1, 4]");
+    const u64 nb = cols / kQK8_0;
+    const BlockQ8_0* r0 = reinterpret_cast<const BlockQ8_0*>(w_base + 0 * row_bytes);
+    const BlockQ8_0* r1 = reinterpret_cast<const BlockQ8_0*>(w_base + 1 * row_bytes);
+
+    __m256 tot0[MT];
+    __m256 tot1[MT];
+    for (u64 m = 0; m < MT; ++m) {
+        tot0[m] = _mm256_setzero_ps();
+        tot1[m] = _mm256_setzero_ps();
+    }
+
+    for (u64 b = 0; b < nb; ++b) {
+        if (b + 4 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+        }
+        const u64 off = b * kQK8_0;
+
+        {
+            const __m256 vd0 = _mm256_set1_ps(f16_to_f32_avx(r0[b].d));
+            const __m128i q0_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 0));
+            const __m128i q0_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0[b].qs + 16));
+            const __m256 f0_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_lo));
+            const __m256 f0_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_lo, 8)));
+            const __m256 f0_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0_hi));
+            const __m256 f0_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q0_hi, 8)));
+            for (u64 m = 0; m < MT; ++m) {
+                const f32* xm = X_tile + m * cols + off;
+                __m256 a0 = _mm256_mul_ps(f0_0, _mm256_loadu_ps(xm + 0));
+                a0 = _mm256_fmadd_ps(f0_1, _mm256_loadu_ps(xm + 8), a0);
+                a0 = _mm256_fmadd_ps(f0_2, _mm256_loadu_ps(xm + 16), a0);
+                a0 = _mm256_fmadd_ps(f0_3, _mm256_loadu_ps(xm + 24), a0);
+                tot0[m] = _mm256_fmadd_ps(vd0, a0, tot0[m]);
+            }
+        }
+
+        {
+            const __m256 vd1 = _mm256_set1_ps(f16_to_f32_avx(r1[b].d));
+            const __m128i q1_lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 0));
+            const __m128i q1_hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1[b].qs + 16));
+            const __m256 f1_0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_lo));
+            const __m256 f1_1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_lo, 8)));
+            const __m256 f1_2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1_hi));
+            const __m256 f1_3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(q1_hi, 8)));
+            for (u64 m = 0; m < MT; ++m) {
+                const f32* xm = X_tile + m * cols + off;
+                __m256 a1 = _mm256_mul_ps(f1_0, _mm256_loadu_ps(xm + 0));
+                a1 = _mm256_fmadd_ps(f1_1, _mm256_loadu_ps(xm + 8), a1);
+                a1 = _mm256_fmadd_ps(f1_2, _mm256_loadu_ps(xm + 16), a1);
+                a1 = _mm256_fmadd_ps(f1_3, _mm256_loadu_ps(xm + 24), a1);
+                tot1[m] = _mm256_fmadd_ps(vd1, a1, tot1[m]);
+            }
+        }
+    }
+
+    for (u64 m = 0; m < MT; ++m) {
+        f32* om = out_base + m * out_stride;
+        om[0] = hsum_ps(tot0[m]);
+        om[1] = hsum_ps(tot1[m]);
+    }
+}
+
 inline void vec_dot_q8_0_4rows_m_tokens_avx2(
     const u8* w_base,
     u64 row_bytes,
@@ -1633,6 +1715,21 @@ void fast_silu_inplace_avx2(f32* x, u64 n) {
     }
 }
 
+void sigmoid_mul_inplace_avx2(f32* out, const f32* z, u64 n) {
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    u64 i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 vz = _mm256_loadu_ps(z + i);
+        const __m256 vo = _mm256_loadu_ps(out + i);
+        const __m256 denom = _mm256_add_ps(one, fast_exp_ps(_mm256_sub_ps(zero, vz)));
+        _mm256_storeu_ps(out + i, _mm256_div_ps(vo, denom));
+    }
+    for (; i < n; ++i) {
+        out[i] *= 1.0f / (1.0f + std::exp(-z[i]));
+    }
+}
+
 void swiglu_avx2(const f32* gate, const f32* up, f32* y, u64 n) {
     const __m256 one = _mm256_set1_ps(1.0f);
     const __m256 zero = _mm256_setzero_ps();
@@ -2153,19 +2250,37 @@ Status gemm_quant_avx2_ex(
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
                         if (mt >= 3 && !is_singlepass_q8_0_disabled()) {
                             if (mt == 3) {
-                                vec_dot_q8_0_2rows_mt_avx2<3>(
-                                    W + (r_begin + 0) * row_bytes, row_bytes,
-                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
-                                vec_dot_q8_0_2rows_mt_avx2<3>(
-                                    W + (r_begin + 2) * row_bytes, row_bytes,
-                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                if (is_q8_0_lowspill_enabled()) {
+                                    vec_dot_q8_0_2rows_mt_lowspill_avx2<3>(
+                                        W + (r_begin + 0) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                    vec_dot_q8_0_2rows_mt_lowspill_avx2<3>(
+                                        W + (r_begin + 2) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                } else {
+                                    vec_dot_q8_0_2rows_mt_avx2<3>(
+                                        W + (r_begin + 0) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                    vec_dot_q8_0_2rows_mt_avx2<3>(
+                                        W + (r_begin + 2) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                }
                             } else {
-                                vec_dot_q8_0_2rows_mt_avx2<4>(
-                                    W + (r_begin + 0) * row_bytes, row_bytes,
-                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
-                                vec_dot_q8_0_2rows_mt_avx2<4>(
-                                    W + (r_begin + 2) * row_bytes, row_bytes,
-                                    X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                if (is_q8_0_lowspill_enabled()) {
+                                    vec_dot_q8_0_2rows_mt_lowspill_avx2<4>(
+                                        W + (r_begin + 0) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                    vec_dot_q8_0_2rows_mt_lowspill_avx2<4>(
+                                        W + (r_begin + 2) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                } else {
+                                    vec_dot_q8_0_2rows_mt_avx2<4>(
+                                        W + (r_begin + 0) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 0), rows);
+                                    vec_dot_q8_0_2rows_mt_avx2<4>(
+                                        W + (r_begin + 2) * row_bytes, row_bytes,
+                                        X_batch + m0 * cols, cols, Y_batch + m0 * rows + (r_begin + 2), rows);
+                                }
                             }
                         } else {
                             vec_dot_q8_0_4rows_m_tokens_avx2(
