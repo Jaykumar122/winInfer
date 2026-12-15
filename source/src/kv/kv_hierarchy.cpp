@@ -477,13 +477,15 @@ void KvHierarchy::dispatch_writes(std::vector<PendingWrite>& writes) {
         const u32 payload_bytes = static_cast<u32>(pw.payload.size());
         const u8* payload_ptr = pw.payload.data();
 
+        const auto io_start = std::chrono::steady_clock::now();
         Status ws = block_store_.write_block_async(
             store_key,
             tc,
             config_.compression,
             payload_ptr,
             payload_bytes,
-            [this, map_key](Status st) {
+            [this, map_key, io_start](Status st) {
+                ssd_write_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
                 std::lock_guard<std::mutex> lk(mutex_);
                 auto it = blocks_.find(map_key);
                 if (it != blocks_.end()) {
@@ -1115,7 +1117,9 @@ Status KvHierarchy::get_block_view(u32 layer_id,
     KvCompression comp = config_.compression;
 
     lock.unlock();
+    const auto io_start = std::chrono::steady_clock::now();
     Status rs = block_store_.read_block(store_key, payload, tc, comp);
+    ssd_read_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
     lock.lock();
     if (!rs.is_ok()) {
         return rs;
@@ -1344,9 +1348,11 @@ Status KvHierarchy::prefetch_blocks(u32 layer_id, const std::vector<u32>& block_
 
     for (const BlockKey& key : to_prefetch) {
         const KvBlockKey store_key{key.layer_id, sequence_id_, key.block_idx};
+        const auto io_start = std::chrono::steady_clock::now();
         Status rs = block_store_.read_block_async(
             store_key,
-            [this, key](Status st, std::vector<u8> payload, u32 tc, KvCompression comp) {
+            [this, key, io_start](Status st, std::vector<u8> payload, u32 tc, KvCompression comp) {
+                ssd_read_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
                 std::vector<PendingWrite> writes;
                 std::unique_lock<std::mutex> lock(mutex_);
                 auto it = blocks_.find(key);
@@ -1586,6 +1592,8 @@ KvCacheTelemetry KvHierarchy::telemetry() const {
     t.prefetch_wasted = prefetch_wasted_;
     t.encode_us = encode_us_;
     t.decode_us = decode_us_;
+    t.ssd_read_us = ssd_read_us_.load(std::memory_order_relaxed);
+    t.ssd_write_us = ssd_write_us_.load(std::memory_order_relaxed);
 
     u64 dirty = 0;
     for (const auto& kv : blocks_) {

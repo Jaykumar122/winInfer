@@ -195,6 +195,8 @@ private:
     u64 prefetch_wasted_ = 0;
     u64 encode_us_ = 0;
     u64 decode_us_ = 0;
+    std::atomic<u64> ssd_read_us_{0};
+    std::atomic<u64> ssd_write_us_{0};
     u64 vram_hits_ = 0;
     u64 h2d_bytes_ = 0;
     u64 d2h_bytes_ = 0;

@@ -698,27 +698,47 @@ bool KvBlockStore::contains(const KvBlockKey& key) const {
 }
 
 void KvBlockStore::erase_from(u32 sequence_id, u32 min_block_idx) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = key_to_slot_.begin(); it != key_to_slot_.end();) {
-        if (it->first.sequence_id == sequence_id && it->first.block_idx >= min_block_idx) {
-            const u32 slot_idx = it->second;
-            auto& s = slots_[slot_idx];
-            resident_ssd_bytes_.fetch_sub(s.payload_bytes, std::memory_order_relaxed);
-            lru_list_.erase(s.lru_iter);
-            it = key_to_slot_.erase(it);
-            if (s.in_flight_ops == 0) {
-                s.occupied = false;
-                s.detached = false;
-                s.key = KvBlockKey{};
-                s.payload_bytes = 0;
-                s.token_count = 0;
-                s.write_seq = 0;
-                free_slots_.push_back(slot_idx);
+    std::vector<u32> slots_to_invalidate;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = key_to_slot_.begin(); it != key_to_slot_.end();) {
+            if (it->first.sequence_id == sequence_id && it->first.block_idx >= min_block_idx) {
+                const u32 slot_idx = it->second;
+                auto& s = slots_[slot_idx];
+                resident_ssd_bytes_.fetch_sub(s.payload_bytes, std::memory_order_relaxed);
+                lru_list_.erase(s.lru_iter);
+                it = key_to_slot_.erase(it);
+                if (s.in_flight_ops == 0) {
+                    s.occupied = false;
+                    s.detached = false;
+                    s.key = KvBlockKey{};
+                    s.payload_bytes = 0;
+                    s.token_count = 0;
+                    s.write_seq = 0;
+                    free_slots_.push_back(slot_idx);
+                    slots_to_invalidate.push_back(slot_idx);
+                } else {
+                    s.detached = true;
+                }
             } else {
-                s.detached = true;
+                ++it;
             }
-        } else {
-            ++it;
+        }
+    }
+    if (!slots_to_invalidate.empty() && initialized_.load(std::memory_order_acquire) &&
+        !shutting_down_.load(std::memory_order_acquire)) {
+        auto zero_buf = std::make_shared<AlignedIoBuffer>(kKvSlotAlignment);
+        if (zero_buf->data() != nullptr) {
+            for (u32 slot_idx : slots_to_invalidate) {
+                const u64 offset = static_cast<u64>(slot_idx) * static_cast<u64>(slot_stride_bytes_);
+                (void)io_engine_.submit_write(
+                    file_handle_,
+                    offset,
+                    zero_buf->data(),
+                    kKvSlotAlignment,
+                    [zero_buf](const storage::IoCompletion&) {});
+            }
+            (void)io_engine_.drain();
         }
     }
 }
