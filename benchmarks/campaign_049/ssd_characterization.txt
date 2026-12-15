@@ -1,0 +1,30 @@
+﻿Creating 1 GiB test file at D:\WinInfer\artifacts\campaign_049\ssd_test.bin...
+
+--- 049.03 & 049.07 Sequential Read (Unbuffered vs Buffered, 1 GiB file) ---
+seq_1M_unbuf_qd1           | Seq  | Unbuf | blk=1048576 | QD= 1 | rd=1 | dur=0.33s | MB/s= 1538.97 | IOPS=   1539.0 | p50=  429.3us | p95=  578.7us | p99=  732.2us
+seq_1M_unbuf_qd8           | Seq  | Unbuf | blk=1048576 | QD= 8 | rd=1 | dur=0.44s | MB/s= 2311.58 | IOPS=   2311.6 | p50= 3361.4us | p95= 3972.2us | p99= 4271.7us
+seq_4M_unbuf_qd8           | Seq  | Unbuf | blk=4194304 | QD= 8 | rd=1 | dur=0.33s | MB/s= 3085.94 | IOPS=    771.5 | p50= 9322.0us | p95=11881.9us | p99=24914.3us
+seq_1M_buff_warm_qd8       | Seq  | Buff  | blk=1048576 | QD= 8 | rd=1 | dur=0.30s | MB/s= 3426.65 | IOPS=   3426.7 | p50= 2306.0us | p95= 2623.9us | p99= 2996.7us
+seq_4M_buff_warm_qd8       | Seq  | Buff  | blk=4194304 | QD= 8 | rd=1 | dur=0.24s | MB/s= 4265.60 | IOPS=   1066.4 | p50= 7293.5us | p95= 7786.5us | p99=10303.5us
+
+--- 049.04 Random Read (Unbuffered, QD=8, 1 GiB file) ---
+rand_4K_unbuf_qd8          | Rand | Unbuf | blk=   4096 | QD= 8 | rd=1 | dur=0.65s | MB/s=   49.57 | IOPS=  12689.1 | p50=  631.8us | p95=  681.6us | p99=  828.4us
+rand_16K_unbuf_qd8         | Rand | Unbuf | blk=  16384 | QD= 8 | rd=1 | dur=0.08s | MB/s=  799.69 | IOPS=  51180.4 | p50=  152.2us | p95=  219.1us | p99=  275.0us
+rand_64K_unbuf_qd8         | Rand | Unbuf | blk=  65536 | QD= 8 | rd=1 | dur=0.07s | MB/s= 1735.78 | IOPS=  27772.5 | p50=  284.9us | p95=  380.7us | p99=  416.8us
+rand_256K_unbuf_qd8        | Rand | Unbuf | blk= 262144 | QD= 8 | rd=1 | dur=0.12s | MB/s= 2203.48 | IOPS=   8813.9 | p50=  901.7us | p95=  951.8us | p99=  997.3us
+rand_1M_unbuf_qd8          | Rand | Unbuf | blk=1048576 | QD= 8 | rd=1 | dur=0.17s | MB/s= 3034.62 | IOPS=   3034.6 | p50= 2613.2us | p95= 2732.4us | p99= 2910.0us
+
+--- 049.05 Queue-Depth & Concurrency Sweep (Unbuffered, 576 KiB Expert Tensor Size) ---
+rand_576K_qd1_r1           | Rand | Unbuf | blk= 589824 | QD= 1 | rd=1 | dur=0.17s | MB/s= 1652.14 | IOPS=   2937.1 | p50=  321.9us | p95=  417.9us | p99=  545.0us
+rand_576K_qd2_r1           | Rand | Unbuf | blk= 589824 | QD= 2 | rd=1 | dur=0.11s | MB/s= 2637.89 | IOPS=   4689.6 | p50=  420.3us | p95=  496.8us | p99=  545.3us
+rand_576K_qd4_r1           | Rand | Unbuf | blk= 589824 | QD= 4 | rd=1 | dur=0.10s | MB/s= 3009.52 | IOPS=   5350.3 | p50=  738.1us | p95=  828.9us | p99=  872.7us
+rand_576K_qd8_r1           | Rand | Unbuf | blk= 589824 | QD= 8 | rd=1 | dur=0.10s | MB/s= 3003.79 | IOPS=   5340.1 | p50= 1469.6us | p95= 1605.8us | p99= 1681.5us
+rand_576K_qd16_r1          | Rand | Unbuf | blk= 589824 | QD=16 | rd=1 | dur=0.10s | MB/s= 3000.22 | IOPS=   5333.7 | p50= 2940.5us | p95= 3126.7us | p99= 3166.5us
+rand_576K_qd4_r2           | Rand | Unbuf | blk= 589824 | QD= 4 | rd=2 | dur=0.10s | MB/s= 3007.72 | IOPS=   5347.1 | p50= 1469.1us | p95= 1604.0us | p99= 1653.8us
+rand_576K_qd4_r4           | Rand | Unbuf | blk= 589824 | QD= 4 | rd=4 | dur=0.19s | MB/s= 3023.69 | IOPS=   5375.4 | p50= 2951.8us | p95= 3121.8us | p99= 3202.0us
+rand_576K_qd4_r6           | Rand | Unbuf | blk= 589824 | QD= 4 | rd=6 | dur=0.29s | MB/s= 3015.51 | IOPS=   5360.9 | p50= 4417.8us | p95= 4635.2us | p99= 4702.8us
+
+--- 049.06 Sustained 10s Unbuffered Sequential Read (1 MiB, QD=8, 2 readers) ---
+sustained_10s_1M_qd8_r2    | Seq  | Unbuf | blk=1048576 | QD= 8 | rd=2 | dur=10.01s | MB/s= 3271.54 | IOPS=   3271.5 | p50= 4888.2us | p95= 5169.8us | p99= 5311.7us
+
+Cleaned up ssd_test.bin.

@@ -1,0 +1,21 @@
+﻿wininfer_cli.exe : 2026-12-15 16:05:05 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:29 char:5
++     & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-d ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-15 16:0...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-15 16:05:05 [INFO] [Runtime] Qwen4Engine loaded in 486.893600 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 486.925 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple Python function to add two numbers. This is a straightforward coding request. I should provide a clean, working solution with a
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1583.53 prefill_tok_s=10.7355 decode_tok_s=10.619
+  median_itl_ms=81.8232 p90_itl_ms=142.003 p95_itl_ms=160.024 p99_itl_ms=236.123
+  ple_hits=96 ple_misses=736
+  peak_ram_mb=9993 peak_vram_mb=0 cpu_ops=72401 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=12 total_drafts=23 accepted_drafts=19 accept_rate=82.6087%
+  draft_ms=476.864 verify_ms=2476.85 accepted_tok_s=6.30501

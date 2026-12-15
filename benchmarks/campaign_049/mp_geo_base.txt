@@ -1,0 +1,22 @@
+﻿wininfer_cli.exe : 2026-12-15 16:06:54 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:57 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-15 16:0...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-15 16:06:54 [INFO] [Runtime] Qwen4Engine loaded in 469.783100 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 469.825 ms
+Prompt: What is the capital of France? Answer concisely.
+Output: <think>Thinking Process:
+<think>The user asks a simple factual question and wants a concise answer.</think>Paris.
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=22
+  ttft_ms=1565.59 prefill_tok_s=12.7748 decode_tok_s=8.68793
+  median_itl_ms=86.7774 p90_itl_ms=196.662 p95_itl_ms=241.87 p99_itl_ms=257.47
+  ple_hits=56 ple_misses=713
+  peak_ram_mb=9789 peak_vram_mb=0 cpu_ops=66757 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=10 total_drafts=18 accepted_drafts=13 accept_rate=72.2222%
+  draft_ms=323.339 verify_ms=2159.53 accepted_tok_s=5.13378
