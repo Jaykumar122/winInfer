@@ -185,6 +185,9 @@ private:
     u64 resident_ram_bytes_ = 0;
     u64 resident_vram_bytes_ = 0;
     u64 allocated_bytes_ = 0;
+    bool pressure_active_ = false;
+    u64 pressure_check_counter_ = 0;
+    u64 cached_avail_phys_bytes_ = 0;
 
     // Telemetry counters
     u64 hits_ = 0;

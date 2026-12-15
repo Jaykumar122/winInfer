@@ -1,0 +1,29 @@
+﻿wininfer_cli.exe : 2026-12-15 18:33:11 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:53 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-15 18:3...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-15 18:33:11 [INFO] [Runtime] Qwen4Engine loaded in 436.003700 ms, WorkingSet=724 MB
+Loaded Qwen4 model in 436.036 ms
+Prompt: What is the capital of France? Answer concisely.
+Output: <think>Thinking Process:
+<think>The user asks a simple factual question and wants a concise answer.</think>Paris.
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=22
+  ttft_ms=1910.73 prefill_tok_s=10.4672 decode_tok_s=9.24011
+  median_itl_ms=80.3299 p90_itl_ms=196.216 p95_itl_ms=245.569 p99_itl_ms=263.29
+  ple_hits=56 ple_misses=713
+  peak_ram_mb=9634 peak_vram_mb=0 cpu_ops=66757 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=10 total_drafts=18 accepted_drafts=13 accept_rate=72.2222%
+  draft_ms=305.744 verify_ms=2027.53 accepted_tok_s=5.46006
+--- KV Cache Hierarchy Stats ---
+  mode=ram-only allocated_mb=2.5 ram_mb=2.5 vram_mb=0 ssd_mb=0
+  active_blocks=10 dirty_blocks=10 hits=130 misses=0 evictions=0
+  ssd_reads=0 ssd_writes=0 ssd_read_mb=0 ssd_write_mb=0 ssd_queue_depth=0
+  prefetch_issued=0 prefetch_hits=0 prefetch_wasted=0
+  encode_ms=0 decode_ms=0 ssd_read_ms=0 ssd_write_ms=0
+  checksum_errors=0 model_mismatches=0

@@ -1,0 +1,21 @@
+﻿wininfer_cli.exe : 2026-12-15 18:33:53 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:56 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-15 18:3...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 485.316 ms
+Prompt: Explain how a CPU cache hierarchy works, including L1, L2, and L3 caches, cache lines, associativity, and why spatial and temporal locality matter for high-performance matrix multiplication in modern processors.
+2026-12-15 18:33:53 [INFO] [Runtime] Qwen4Engine loaded in 485.287500 ms, WorkingSet=884 MB
+Output: <think>The user wants an explanation of CPU cache hierarchy: L1, L2, L3, cache lines, associativity, and locality (spatial/temp
+
+--- Stats ---
+  prompt_tokens=52 generated_tokens=32
+  ttft_ms=3072.76 prefill_tok_s=16.9229 decode_tok_s=13.1448
+  median_itl_ms=73.2566 p90_itl_ms=94.7403 p95_itl_ms=94.7403 p99_itl_ms=204.773
+  ple_hits=232 ple_misses=1133
+  peak_ram_mb=11842 peak_vram_mb=0 cpu_ops=118408 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=11 total_drafts=22 accepted_drafts=20 accept_rate=90.9091%
+  draft_ms=360.901 verify_ms=2029.95 accepted_tok_s=8.2155
