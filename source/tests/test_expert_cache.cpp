@@ -181,7 +181,7 @@ int main() {
         ws_batched.backend = MoeBackend::CpuBatched;
         ws_batched.init(pool.num_threads());
 
-        for (u32 batch_m : {1u, 8u, 16u, 32u}) {
+        for (u32 batch_m : {1u, 2u, 3u, 4u, 8u, 16u, 32u}) {
             std::vector<f32> input_batch(static_cast<u64>(batch_m) * kHidden);
             for (f32& v : input_batch) {
                 v = next_f32(0.5f);

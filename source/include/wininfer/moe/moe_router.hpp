@@ -125,6 +125,9 @@ struct MoeWorkspace {
     std::vector<LocalBlockQ8K> batch_q8k_inputs;
     std::vector<f32> batch_routed_act;
     std::vector<LocalBlockQ8K> batch_q8k_acts;
+    std::vector<f32> batch_assign_out;
+    std::vector<u32> batch_token_assign_pos;
+    std::vector<u32> batch_tid_offsets;
     std::vector<ExpertTokenAssignment> batch_assignments;
     std::vector<UniqueExpertGroup> batch_unique_experts;
     std::vector<u32> batch_expert_counts;
@@ -209,6 +212,9 @@ struct MoeWorkspace {
         if (batch_q8k_inputs.size() < bm * in_blocks) batch_q8k_inputs.resize(bm * in_blocks);
         if (batch_routed_act.size() < total_assign * moe_inter) batch_routed_act.resize(total_assign * moe_inter);
         if (batch_q8k_acts.size() < total_assign * act_blocks) batch_q8k_acts.resize(total_assign * act_blocks);
+        if (batch_assign_out.size() < total_assign * hidden_size) batch_assign_out.resize(total_assign * hidden_size);
+        if (batch_token_assign_pos.size() < total_assign) batch_token_assign_pos.resize(total_assign);
+        if (batch_tid_offsets.size() < bm * num_threads + 1u) batch_tid_offsets.resize(bm * num_threads + 1u);
         if (batch_expert_counts.size() < num_experts) batch_expert_counts.resize(num_experts);
         if (batch_expert_offsets.size() < num_experts) batch_expert_offsets.resize(num_experts);
         batch_assignments.reserve(total_assign);
