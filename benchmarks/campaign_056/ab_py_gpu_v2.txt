@@ -1,0 +1,31 @@
+﻿wininfer_cli.exe : 2026-12-19 02:10:36 [INFO] [C053-F1] Prefaulted 18703 MiB in 6215.880600 ms
+At line:38 char:5
++     & $cli @argsList 2>&1 | Out-File $outFile -Encoding UTF8
++     ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:1... 6215.880600 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:10:37 [INFO] [CUDA] Uploaded 363 resident tensors (2419 MiB / budget 3000 MiB, policy=auto)
+2026-12-19 02:10:38 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:10:38 [INFO] [Runtime] Qwen4Engine loaded in 7922.977900 ms, WorkingSet=21033 MB
+Loaded Qwen4 model in 7923 ms
+Prompt: Write a Python function to implement binary search on a sorted list and explain its time complexity.
+Output: <think>The user wants a Python function implementing binary search plus an explanation of time complexity. Straightforward technical request. Let me write clean code, explain, and cover complexity analysis including iterative vs recursive, space complexity, edge cases, and maybe a note on `bisect` module.
+
+Let me write a good answer with code, docstring, example usage, and complexity explanation.
+
+I'll include:
+1. Iterative implementation (preferred)
+2. Recursive version (optional)
+3. Complexity analysis: O(log n) time, O(1) space iterative, O(log n) stack for recursive
+4. Why
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=1726.23 prefill_tok_s=15.0617 decode_tok_s=9.98746
+  median_itl_ms=78.996 p90_itl_ms=128.103 p95_itl_ms=215.441 p99_itl_ms=283.426
+  ple_hits=195 ple_misses=2726
+  peak_ram_mb=21504 peak_vram_mb=2717 cpu_ops=208710 gpu_ops=44577
+--- MTP Speculative Decoding ---
+  draft_steps=52 total_drafts=104 accepted_drafts=76 accept_rate=73.0769%
+  draft_ms=1099.32 verify_ms=11443.6 accepted_tok_s=5.93006

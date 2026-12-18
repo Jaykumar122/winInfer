@@ -231,9 +231,13 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     // Initialize optional CUDA backend & Adaptive Hybrid Scheduler
     cuda_ = std::make_unique<cuda::CudaBackend>();
     if (cfg_.enable_cuda) {
+        const char* gv2_env = std::getenv("WININFER_GPU_DENSE_V2_C056");
+        const bool gv2 = (gv2_env && gv2_env[0] == '1');
+        const u64 default_cap = gv2 ? (3000ULL * 1024ULL * 1024ULL)
+                                    : (2560ULL * 1024ULL * 1024ULL);
         const u64 cap = (cfg_.gpu_vram_budget_mb > 0)
             ? (cfg_.gpu_vram_budget_mb * 1024ULL * 1024ULL)
-            : (2560ULL * 1024ULL * 1024ULL);
+            : default_cap;
         Status cst = cuda_->initialize(0, cap);
         if (!cst.is_ok()) {
             diag::Logger::instance().log(diag::LogLevel::Warn, "Runtime",
@@ -723,11 +727,13 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
     }
 
     const std::string& pol = cfg_.gpu_residency_policy;
+    const char* gv2_env = std::getenv("WININFER_GPU_DENSE_V2_C056");
+    const bool gv2 = (gv2_env && gv2_env[0] == '1');
     // Adaptive policy: when MTP is enabled, reserve VRAM headroom for mtp output.weight (Q4_0)
     // so draft latency stays ~540 ms instead of falling back to CPU (~850 ms).
     const bool use_auto_non_mtp = (pol == "auto" && cfg_.mtp_model_path.empty());
-    const bool upload_hc_q8 = (pol == "hc_q8" || pol == "hc_all" || use_auto_non_mtp);
-    const bool upload_hc_bf16 = (pol == "hc_all" || use_auto_non_mtp);
+    const bool upload_hc_q8 = (pol == "hc_q8" || pol == "hc_all" || use_auto_non_mtp || gv2);
+    const bool upload_hc_bf16 = (pol == "hc_all" || use_auto_non_mtp || gv2);
 
     // Priority 5: Hyper-Connection Attention projections (40 x 4.28 MiB = 171.3 MiB Q8_0)
     if (upload_hc_q8) {
@@ -745,8 +751,8 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         try_upload(output_hc_down_ref_);
         try_upload(output_hc_up_ref_);
     }
-    // Priority 7 (Campaign 007): Shared expert Q8_0 weights (40 x 3.19 MiB = 127.5 MiB) for concurrent GPU overlap
-    if (cfg_.enable_shared_gpu_overlap && cfg_.mtp_model_path.empty()) {
+    // Priority 7 (Campaign 007 / C056): Shared expert Q8_0 weights (40 x 3.19 MiB = 127.5 MiB) for concurrent GPU overlap
+    if ((cfg_.enable_shared_gpu_overlap && cfg_.mtp_model_path.empty()) || gv2) {
         for (auto& lr : layer_refs_) {
             if (try_upload(lr.shared_gate_ref) && try_upload(lr.shared_up_ref) && try_upload(lr.shared_down_ref)) {
                 lr.moe.shared_gate_vram = lr.shared_gate_ref.vram;

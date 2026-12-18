@@ -1,0 +1,31 @@
+﻿wininfer_cli.exe : 2026-12-19 02:11:55 [INFO] [C053-F1] Prefaulted 18703 MiB in 6076.839800 ms
+At line:38 char:5
++     & $cli @argsList 2>&1 | Out-File $outFile -Encoding UTF8
++     ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:1... 6076.839800 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:11:56 [INFO] [CUDA] Uploaded 363 resident tensors (2419 MiB / budget 3000 MiB, policy=auto)
+2026-12-19 02:11:57 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:11:57 [INFO] [Runtime] Qwen4Engine loaded in 7823.861500 ms, WorkingSet=21033 MB
+Loaded Qwen4 model in 7823.9 ms
+Prompt: Explain how virtual memory and page tables work in modern operating systems.
+Output: <think>The user is asking for an explanation of virtual memory and page tables in modern operating systems. This is a technical/educational question. I should give a thorough, well-organized explanation. Let me think about what to cover:
+
+1. The core problem virtual memory solves
+2. Address translation basics: virtual addresses → physical addresses
+3. Paging: pages, page frames, page table entries
+4. The multi-level page table problem (why not flat page tables)
+5. TLBs and page walk performance
+6. Page table entry contents: valid bit, permissions, dirty/accessed bits, present bit
+7
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=128
+  ttft_ms=1207.01 prefill_tok_s=18.2268 decode_tok_s=9.76643
+  median_itl_ms=76.6846 p90_itl_ms=213.062 p95_itl_ms=222.349 p99_itl_ms=253.507
+  ple_hits=269 ple_misses=2834
+  peak_ram_mb=21503 peak_vram_mb=2717 cpu_ops=221038 gpu_ops=47276
+--- MTP Speculative Decoding ---
+  draft_steps=57 total_drafts=114 accepted_drafts=70 accept_rate=61.4035%
+  draft_ms=1128.44 verify_ms=11655.6 accepted_tok_s=5.34102
