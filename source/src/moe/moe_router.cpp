@@ -12,14 +12,53 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace wininfer::moe {
 
 namespace {
+
+// Campaign 052 opt-in expert popularity histogram (zero overhead when env unset)
+void record_expert_hist_c052(u32 layer, u32 num_exp, const u32* sel, u32 count) noexcept {
+    static const char* const kHistPath = std::getenv("WININFER_LOG_EXPERT_HIST");
+    if (kHistPath == nullptr || kHistPath[0] == '\0') {
+        return;
+    }
+    struct ExpertHistLogger {
+        std::string path;
+        std::vector<std::vector<u64>> counts;
+        std::mutex mtx;
+        explicit ExpertHistLogger(const char* p) : path(p) {}
+        ~ExpertHistLogger() {
+            FILE* fp = std::fopen(path.c_str(), "w");
+            if (!fp) return;
+            for (size_t l = 0; l < counts.size(); ++l) {
+                for (size_t e = 0; e < counts[l].size(); ++e) {
+                    if (counts[l][e] > 0) {
+                        std::fprintf(fp, "%zu %zu %llu\n", l, e, static_cast<unsigned long long>(counts[l][e]));
+                    }
+                }
+            }
+            std::fclose(fp);
+        }
+        void record(u32 l, u32 n, const u32* s, u32 c) {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (l >= counts.size()) counts.resize(l + 1u);
+            if (counts[l].size() < n) counts[l].resize(n, 0ULL);
+            for (u32 i = 0; i < c; ++i) {
+                if (s[i] < n) ++counts[l][s[i]];
+            }
+        }
+    };
+    static ExpertHistLogger logger(kHistPath);
+    logger.record(layer, num_exp, sel, count);
+}
 
 inline constexpr u32 kTypeQ4_0 = 2;
 inline constexpr u64 kQK4_0 = 32;
@@ -1977,6 +2016,8 @@ static Status run_moe_layer_batch_reference(
         ws.predictor->observe_verify_union(ws.layer_idx, static_cast<u32>(ws.batch_unique_experts.size()), total_assign);
     }
 
+    record_expert_hist_c052(ws.layer_idx, weights.num_experts, ws.batch_selected_indices.data(), total_assign);
+
     if (ws.profile_timing) {
         ws.router_ms += std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - t_r0).count();
     }
@@ -2330,6 +2371,8 @@ Status run_moe_layer_batch(
     if (ws.predictor != nullptr && ws.predictor->active()) {
         ws.predictor->observe_verify_union(ws.layer_idx, static_cast<u32>(ws.batch_unique_experts.size()), total_assign);
     }
+
+    record_expert_hist_c052(ws.layer_idx, weights.num_experts, ws.batch_selected_indices.data(), total_assign);
 
     if (use_q4k_in) {
         // Campaign 028: Avoid waking all 6 workers for small speculative-verify batches (batch_m < 16);
