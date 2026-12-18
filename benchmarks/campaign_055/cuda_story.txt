@@ -1,0 +1,25 @@
+﻿wininfer_cli.exe : 2026-12-19 02:01:46 [INFO] [C053-F1] Prefaulted 18703 MiB in 6007.534300 ms
+At line:15 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:0... 6007.534300 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:01:47 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, policy=auto)
+2026-12-19 02:01:47 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:01:47 [INFO] [Runtime] Qwen4Engine loaded in 7401.186300 ms, WorkingSet=20530 MB
+Loaded Qwen4 model in 7401.2 ms
+Prompt: Write a short science fiction opening scene about an engineer waking up aboard a quiet orbital station.
+Output: <think>The user wants a short science fiction opening scene about an engineer waking up aboard a quiet orbital station. Let me write something evocative, with strong sensory detail, a sense of unease, and character voice. Short — maybe 400-600 words. Let me make it feel alive and specific, with technical texture that feels earned rather than generic.
+
+Let me think about an angle. "Quiet orbital station" — the quiet is the hook. Something's wrong with the quiet. Maybe the station should be noisy — fans, pumps, life support — and the absence of sound is the anomaly. That's
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=1219.19 prefill_tok_s=21.3256 decode_tok_s=10.8429
+  median_itl_ms=71.6794 p90_itl_ms=191.859 p95_itl_ms=202.189 p99_itl_ms=216.583
+  ple_hits=348 ple_misses=2749
+  peak_ram_mb=21510 peak_vram_mb=2088 cpu_ops=252324 gpu_ops=16049
+--- MTP Speculative Decoding ---
+  draft_steps=56 total_drafts=111 accepted_drafts=72 accept_rate=64.8649%
+  draft_ms=1189.89 verify_ms=10310.8 accepted_tok_s=6.09912
