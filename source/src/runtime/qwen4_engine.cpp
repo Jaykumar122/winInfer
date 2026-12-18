@@ -710,11 +710,33 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         return true;
     };
 
+    const char* c057_lm_env = std::getenv("WININFER_GPU_LMHEAD_C057");
+    const bool c057_lm_only = (c057_lm_env && c057_lm_env[0] == '1');
+    const char* c057_qkv_env = std::getenv("WININFER_GPU_DN_QKV_C057");
+    const bool c057_dn_qkv = (c057_qkv_env && c057_qkv_env[0] == '1');
+
     // Priority 1: LM head (515 MiB Q8_0, >2.3x faster on GTX 1650 GDDR6)
     try_upload(output_weight_ref_);
+    if (c057_lm_only && !c057_dn_qkv) {
+        diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
+            "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
+            std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
+            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=C057_LMHEAD_ONLY)");
+        return;
+    }
     // Priority 2: DeltaNet attn_qkv_gate (30 x 25.5 MiB = 765 MiB Q8_0)
     for (auto& lr : layer_refs_) {
         try_upload(lr.attn_qkv_gate);
+    }
+    if (c057_dn_qkv) {
+        for (auto& lr : layer_refs_) {
+            try_upload(lr.attn_q);
+        }
+        diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
+            "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
+            std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
+            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=C057_DN_QKV)");
+        return;
     }
     // Priority 3: DeltaNet ssm_out (30 x 8.5 MiB = 255 MiB Q8_0)
     for (auto& lr : layer_refs_) {
@@ -999,9 +1021,15 @@ Status Qwen4Engine::load_mtp(const std::filesystem::path& mtp_path) {
                 }
             }
         };
+        const char* c057_lm_env = std::getenv("WININFER_GPU_LMHEAD_C057");
+        const char* c057_qkv_env = std::getenv("WININFER_GPU_DN_QKV_C057");
+        const bool c057_targeted = (c057_lm_env && c057_lm_env[0] == '1') ||
+                                   (c057_qkv_env && c057_qkv_env[0] == '1');
         try_up_mtp(mtp_refs_.output_weight);
-        try_up_mtp(lr.attn_q);
-        try_up_mtp(lr.attn_output);
+        if (!c057_targeted) {
+            try_up_mtp(lr.attn_q);
+            try_up_mtp(lr.attn_output);
+        }
     }
 
     mtp_loaded_ = true;

@@ -1,0 +1,30 @@
+﻿wininfer_cli.exe : 2026-12-19 02:22:44 [INFO] [C053-F1] Prefaulted 18703 MiB in 5979.889000 ms
+At line:39 char:5
++     & $cli @argsList 2>&1 | Out-File $outFile -Encoding UTF8
++     ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:2... 5979.889000 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:22:45 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 02:22:45 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:22:45 [INFO] [Runtime] Qwen4Engine loaded in 6913.551600 ms, WorkingSet=20504 MB
+Loaded Qwen4 model in 6913.59 ms
+Prompt: Write a short story about a lighthouse keeper who receives a mysterious radio message.
+Output: <think>The user wants a short story about a lighthouse keeper who receives a mysterious radio message. Let me write something atmospheric and complete. I should aim for literary quality, a clear arc, and a satisfying ending — not too long, but substantial enough to be a real story. Maybe 1200-1800 words.
+
+Let me think about the approach. Options:
+1. Realistic/ambiguous — a message from a ship long lost, or from himself, or coordinates.
+2. Supernatural — message from a drowned relative.
+3. Sci-fi — signal from beyond.
+
+I like something
+
+--- Stats ---
+  prompt_tokens=24 generated_tokens=128
+  ttft_ms=1341.22 prefill_tok_s=17.8942 decode_tok_s=12.4528
+  median_itl_ms=61.4944 p90_itl_ms=173.001 p95_itl_ms=179.567 p99_itl_ms=201.619
+  ple_hits=353 ple_misses=2690
+  peak_ram_mb=21514 peak_vram_mb=788 cpu_ops=262640 gpu_ops=276
+--- MTP Speculative Decoding ---
+  draft_steps=55 total_drafts=110 accepted_drafts=72 accept_rate=65.4545%
+  draft_ms=1149.84 verify_ms=8839.31 accepted_tok_s=7.00469
