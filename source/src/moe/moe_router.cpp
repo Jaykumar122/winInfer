@@ -806,6 +806,14 @@ inline bool is_moe_dynamic_sched_c048_enabled() noexcept {
     return enabled;
 }
 
+inline bool is_routed_v2_c054_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_ROUTED_V2_C054");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
 inline bool is_swiglu_amax_c048_enabled() noexcept {
     static const bool enabled = []() {
         const char* v = std::getenv("WININFER_ENABLE_SWIGLU_AMAX_C048");
@@ -2482,6 +2490,7 @@ Status run_moe_layer_batch(
         const u32 act_blks = static_cast<u32>(act_blocks);
         const u32 b1_tasks = U_u32 * act_blks;
         const bool pf_outer = !is_moe_kernel_opt_disabled();
+        const bool routed_v2_nta = is_routed_v2_c054_enabled();
         const bool dyn_sched = is_moe_dynamic_sched_c048_enabled();
         const bool swiglu_amax = is_swiglu_amax_c048_enabled();
         std::atomic<u32> b1_next{0u};
@@ -2513,10 +2522,17 @@ Status run_moe_layer_batch(
                         const u64 lr = r - r_beg;
                         if (r + 4u < r_end) {
                             const u8* ahead = exp_gate_base + (r + 4u) * gate_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * gate_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * gate_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * gate_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * gate_row_bytes), _MM_HINT_T0);
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * gate_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * gate_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * gate_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * gate_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * gate_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * gate_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * gate_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * gate_row_bytes), _MM_HINT_T0);
+                            }
                         }
                         const u8* g_base = exp_gate_base + r * gate_row_bytes;
                         f32 gv0 = 0.0f, gv1 = 0.0f, gv2 = 0.0f, gv3 = 0.0f;
@@ -2530,10 +2546,17 @@ Status run_moe_layer_batch(
                         const u64 lr = r - r_beg;
                         if (r + 4u < r_end) {
                             const u8* ahead = exp_up_base + (r + 4u) * up_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * up_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * up_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * up_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * up_row_bytes), _MM_HINT_T0);
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * up_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * up_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * up_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * up_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * up_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * up_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * up_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * up_row_bytes), _MM_HINT_T0);
+                            }
                         }
                         const u8* u_base = exp_up_base + r * up_row_bytes;
                         f32 uv0 = 0.0f, uv1 = 0.0f, uv2 = 0.0f, uv3 = 0.0f;
@@ -2560,8 +2583,15 @@ Status run_moe_layer_batch(
                         const u64 lr = r - r_beg;
                         if (pf_outer && r + 2u < r_end) {
                             const u8* ahead = exp_gate_base + (r + 2u) * gate_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + gate_row_bytes), _MM_HINT_T0);
+                            const int h = routed_v2_nta ? _MM_HINT_NTA : _MM_HINT_T0;
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + gate_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + gate_row_bytes), _MM_HINT_T0);
+                            }
+                            (void)h;
                         }
                         const u8* gate_r0 = exp_gate_base + r * gate_row_bytes;
                         f32 gv0[4]{}, gv1[4]{};
@@ -2575,8 +2605,13 @@ Status run_moe_layer_batch(
                         const u64 lr = r - r_beg;
                         if (pf_outer && r + 2u < r_end) {
                             const u8* ahead = exp_up_base + (r + 2u) * up_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + up_row_bytes), _MM_HINT_T0);
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + up_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + up_row_bytes), _MM_HINT_T0);
+                            }
                         }
                         const u8* up_r0 = exp_up_base + r * up_row_bytes;
                         f32 uv0[4]{}, uv1[4]{};
@@ -2633,10 +2668,17 @@ Status run_moe_layer_batch(
                     for (u64 r = r_beg; r < r_end; r += 4u) {
                         if (r + 4u < r_end) {
                             const u8* ahead = exp_down_base + (r + 4u) * down_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * down_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * down_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * down_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * down_row_bytes), _MM_HINT_T0);
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * down_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * down_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * down_row_bytes), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * down_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 0u * down_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 1u * down_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 2u * down_row_bytes), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + 3u * down_row_bytes), _MM_HINT_T0);
+                            }
                         }
                         const u8* d_base = exp_down_base + r * down_row_bytes;
                         f32 d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
@@ -2658,8 +2700,13 @@ Status run_moe_layer_batch(
                     for (u64 r = r_beg; r < r_end; r += 2u) {
                         if (pf_outer && r + 2u < r_end) {
                             const u8* ahead = exp_down_base + (r + 2u) * down_row_bytes;
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(ahead + down_row_bytes), _MM_HINT_T0);
+                            if (routed_v2_nta) {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_NTA);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + down_row_bytes), _MM_HINT_NTA);
+                            } else {
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+                                _mm_prefetch(reinterpret_cast<const char*>(ahead + down_row_bytes), _MM_HINT_T0);
+                            }
                         }
                         const u8* down_r0 = exp_down_base + r * down_row_bytes;
                         f32 dv0[4]{}, dv1[4]{};

@@ -593,9 +593,27 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         }
     }
 
-    // Campaign 053 F1: opt-in prefault of routed-expert & dense tensors (skips PLE n-gram tables)
+    // Campaign 053 F1 / C054 Part 0f: default-ON prefault of routed-expert & dense tensors
+    // (opt-out via WININFER_PREFAULT_C053=0; skips if free physical RAM < 20 GiB).
     const char* pf_env = std::getenv("WININFER_PREFAULT_C053");
-    if (pf_env != nullptr && pf_env[0] == '1') {
+    const bool pf_enabled = (pf_env == nullptr || pf_env[0] != '0');
+    bool pf_has_headroom = true;
+#ifdef _WIN32
+    if (pf_enabled) {
+        MEMORYSTATUSEX mem{};
+        mem.dwLength = sizeof(mem);
+        if (GlobalMemoryStatusEx(&mem)) {
+            constexpr u64 kMinFreeForPrefault = 12ULL * 1024ULL * 1024ULL * 1024ULL;
+            if (static_cast<u64>(mem.ullAvailPhys) < kMinFreeForPrefault) {
+                pf_has_headroom = false;
+                diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1",
+                    "Skipping prefault: free physical RAM " +
+                    std::to_string(mem.ullAvailPhys / (1024ULL * 1024ULL)) + " MiB < 12288 MiB safety floor");
+            }
+        }
+    }
+#endif
+    if (pf_enabled && pf_has_headroom) {
         const auto pf_t0 = std::chrono::steady_clock::now();
         u64 total_bytes = 0;
         u64 sink = 0;
@@ -1635,7 +1653,11 @@ Status Qwen4Engine::forward_token(u32 token_id, u32 pos, bool compute_logits) {
     token_history_.push_back(token_id);
 
     const bool prof = cfg_.enable_profile && profiling_decode_phase_;
-    const bool prof_prefill = (cfg_.enable_profile || cfg_.prefill_stats) && !profiling_decode_phase_;
+    static const bool kProfVerifyC054 = []() {
+        const char* v = std::getenv("WININFER_PROFILE_VERIFY_C054");
+        return v != nullptr && v[0] == '1';
+    }();
+    const bool prof_prefill = (cfg_.enable_profile || cfg_.prefill_stats) && (!profiling_decode_phase_ || kProfVerifyC054);
     const auto t_embd0 = std::chrono::steady_clock::now();
     // 1. Token embedding lookup (token_embd.weight is Q8_0 [hs, vocab_size])
     const u8* row_ptr = token_embd_ref_.data + static_cast<u64>(token_id) * token_embd_row_bytes_;
@@ -1965,7 +1987,11 @@ Status Qwen4Engine::forward_tokens_batch(
         }
     }
 
-    const bool prof_prefill = (cfg_.enable_profile || cfg_.prefill_stats) && !profiling_decode_phase_;
+    static const bool kProfVerifyC054 = []() {
+        const char* v = std::getenv("WININFER_PROFILE_VERIFY_C054");
+        return v != nullptr && v[0] == '1';
+    }();
+    const bool prof_prefill = (cfg_.enable_profile || cfg_.prefill_stats) && (!profiling_decode_phase_ || kProfVerifyC054);
     bool history_pushed = false;
 
     auto run_hc_mix_batch = [&](const f32* norm_w, const TensorViewRef& down_ref, const TensorViewRef& up_ref,

@@ -1,0 +1,5 @@
+﻿=== Campaign 054 CUDA SM75 __dp4a + Coalesced uint32/smem Q4_K Microbench ===
+GPU: NVIDIA GeForce GTX 1650 (SM 7.5), bus=128-bit, memClk=6001000 kHz, theoretical_peak=192.03 GB/s
+M=1 | ms/expert=0.0740 ms | eff_BW= 23.92 GB/s (12.5% of 192.0 GB/s peak)
+M=2 | ms/expert=0.1153 ms | eff_BW= 15.34 GB/s (8.0% of 192.0 GB/s peak)
+M=3 | ms/expert=0.1586 ms | eff_BW= 11.16 GB/s (5.8% of 192.0 GB/s peak)
