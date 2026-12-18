@@ -592,6 +592,67 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
             if (!st.is_ok()) return st;
         }
     }
+
+    // Campaign 053 F1: opt-in prefault of routed-expert & dense tensors (skips PLE n-gram tables)
+    const char* pf_env = std::getenv("WININFER_PREFAULT_C053");
+    if (pf_env != nullptr && pf_env[0] == '1') {
+        const auto pf_t0 = std::chrono::steady_clock::now();
+        u64 total_bytes = 0;
+        u64 sink = 0;
+        auto prefault_span = [&](const u8* ptr, u64 bytes) {
+            if (ptr == nullptr || bytes == 0) return;
+#ifdef _WIN32
+            WIN32_MEMORY_RANGE_ENTRY entry{};
+            entry.VirtualAddress = const_cast<u8*>(ptr);
+            entry.NumberOfBytes = static_cast<SIZE_T>(bytes);
+            (void)PrefetchVirtualMemory(GetCurrentProcess(), 1, &entry, 0);
+#endif
+            for (u64 off = 0; off < bytes; off += 4096ULL) {
+                sink += ptr[off];
+            }
+            total_bytes += bytes;
+        };
+        auto prefault_ref = [&](const TensorViewRef& ref) {
+            if (ref.data != nullptr && ref.byte_size > 0) {
+                prefault_span(ref.data, ref.byte_size);
+            }
+        };
+        auto prefault_named = [&](const std::string& name) {
+            const GgufTensorInfo* info = model_set_.find_tensor(name);
+            if (!info) return;
+            auto vr = mmap_loader_.get_tensor_view(*info);
+            if (vr.is_ok()) {
+                prefault_span(vr.value().data, info->byte_size);
+            }
+        };
+        for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+            const std::string p = "blk." + std::to_string(l) + ".";
+            prefault_named(p + "ffn_gate_exps.weight");
+            prefault_named(p + "ffn_up_exps.weight");
+            prefault_named(p + "ffn_down_exps.weight");
+            const auto& lr = layer_refs_[l];
+            prefault_ref(lr.shared_gate_ref);
+            prefault_ref(lr.shared_up_ref);
+            prefault_ref(lr.shared_down_ref);
+            if (qwen_cfg_.is_full_attention_layer(l)) {
+                prefault_ref(lr.attn_q);
+                prefault_ref(lr.attn_k);
+                prefault_ref(lr.attn_v);
+                prefault_ref(lr.attn_output);
+            } else {
+                prefault_ref(lr.attn_qkv_gate);
+                prefault_ref(lr.ssm_out);
+            }
+        }
+        const f64 pf_ms = elapsed_ms(pf_t0);
+        if (sink == 0xFFFFFFFFFFFFFFFFULL) {
+            diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1", "sink");
+        }
+        diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1",
+            "Prefaulted " + std::to_string(total_bytes / (1024ULL * 1024ULL)) +
+            " MiB in " + std::to_string(pf_ms) + " ms");
+    }
+
     return Status::ok();
 }
 

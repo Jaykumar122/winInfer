@@ -1,0 +1,17 @@
+﻿=== Campaign 053 CUDA Hot-Expert Microbench ===
+GPU: NVIDIA GeForce GTX 1650 (SM 7.5), VRAM free=3296.75 MiB / total=4095.69 MiB
+
+--- (2b) Q4_K x Q8_K Expert Throughput (113 MiB ring, GDDR6) ---
+M=1 | ms/expert=0.0909 ms | eff_BW= 19.46 GB/s (Gate+Up+Down = 1.769 MB)
+M=2 | ms/expert=0.1308 ms | eff_BW= 13.52 GB/s (Gate+Up+Down = 1.769 MB)
+M=3 | ms/expert=0.1814 ms | eff_BW=  9.76 GB/s (Gate+Up+Down = 1.769 MB)
+
+--- (2c) Per-Layer Pinned H2D+Kernel+D2H Round Trip Overlapped w/ CPU ---
+xfer= 8192B | cpu_busy=0.00 ms | total/layer=0.111 ms | overhead/layer=0.111 ms | x40=4.43 ms
+xfer= 8192B | cpu_busy=0.50 ms | total/layer=0.562 ms | overhead/layer=0.062 ms | x40=2.49 ms
+xfer= 8192B | cpu_busy=1.00 ms | total/layer=1.154 ms | overhead/layer=0.154 ms | x40=6.15 ms
+xfer= 8192B | cpu_busy=2.00 ms | total/layer=2.158 ms | overhead/layer=0.158 ms | x40=6.31 ms
+xfer=24576B | cpu_busy=0.00 ms | total/layer=0.096 ms | overhead/layer=0.096 ms | x40=3.83 ms
+xfer=24576B | cpu_busy=0.50 ms | total/layer=0.579 ms | overhead/layer=0.079 ms | x40=3.16 ms
+xfer=24576B | cpu_busy=1.00 ms | total/layer=1.131 ms | overhead/layer=0.131 ms | x40=5.24 ms
+xfer=24576B | cpu_busy=2.00 ms | total/layer=2.144 ms | overhead/layer=0.144 ms | x40=5.78 ms

@@ -1,0 +1,30 @@
+﻿wininfer_cli.exe : 2026-12-19 01:25:24 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:20 char:3
++   & $profCli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 01:2...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 01:25:24 [INFO] [Runtime] Qwen4Engine loaded in 688.705200 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 688.747 ms
+Prompt: Find the eigenvalues and eigenvectors of the 2x2 matrix [[4, 1], [2, 3]] step by step.
+Output: <think>We need to find eigenvalues and eigenvectors of A = [[4,1],[2,3]].
+
+Characteristic polynomial: det(A - λI) = (4-λ)(3-λ) - (1)(2) = 12 - 4λ - 3λ + λ² - 2 = λ² - 7λ + 10 = (λ-5)(λ-2).
+
+Eigenvalues: λ = 5, λ = 2.
+
+For λ = 5: (A - 5I) = [[-1, 1],[2, -2
+
+--- Stats ---
+  prompt_tokens=41 generated_tokens=128
+  ttft_ms=5635.01 prefill_tok_s=7.27594 decode_tok_s=10.0684
+  median_itl_ms=89.1588 p90_itl_ms=117.264 p95_itl_ms=142.432 p99_itl_ms=193.611
+  ple_hits=461 ple_misses=2313
+  peak_ram_mb=13010 peak_vram_mb=0 cpu_ops=241279 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=44 total_drafts=88 accepted_drafts=84 accept_rate=95.4545%
+  draft_ms=1533.25 verify_ms=10906.5 accepted_tok_s=6.60737
+--- Physical Memory & I/O Stats (Decode Phase) ---
+  logical_active_mb=399545 os_read_ops=1665 os_read_mb=26.0156 page_faults=943782
+  pcie_h2d_mb=0 pcie_d2h_mb=0 ple_ssd_mb=26.0156 ws_mb=13010
