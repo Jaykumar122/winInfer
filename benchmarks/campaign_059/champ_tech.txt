@@ -1,0 +1,50 @@
+﻿wininfer_cli.exe : 2026-12-19 02:54:15 [INFO] [C053-F1] Prefaulted 18703 MiB in 6007.747900 ms
+At line:26 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:5... 6007.747900 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:54:16 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 02:54:16 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:54:16 [INFO] [Runtime] Qwen4Engine loaded in 7043.881800 ms, WorkingSet=20504 MB
+Loaded Qwen4 model in 7043.9 ms
+Prompt: Explain how virtual memory and page tables work in modern operating systems.
+Output: <think>The user is asking for an explanation of virtual memory and page tables in modern operating systems. This is a technical/educational question. I should give a thorough, well-organized explanation. Let me think about what to cover:
+
+1. The basic problem virtual memory solves
+2. Address translation: virtual → physical addresses
+3. Paging: pages, page frames, page table entries
+4. The MMU and hardware role
+5. Multi-level page tables (why not flat)
+6. Page table entries: valid bit, permissions, dirty/accessed bits, present bit
+7. Page faults and demand paging
+
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=128
+  ttft_ms=1003.75 prefill_tok_s=21.9177 decode_tok_s=12.7547
+  median_itl_ms=61.0789 p90_itl_ms=98.3452 p95_itl_ms=174.663 p99_itl_ms=190.255
+  ple_hits=237 ple_misses=2724
+  peak_ram_mb=21506 peak_vram_mb=788 cpu_ops=255710 gpu_ops=271
+--- MTP Speculative Decoding ---
+  draft_steps=54 total_drafts=108 accepted_drafts=73 accept_rate=67.5926%
+  draft_ms=1150.52 verify_ms=8599.06 accepted_tok_s=7.27419
+--- Prefill Breakdown (total over 22 prompt tokens) ---
+  prefill_ple_ms=181.081
+  prefill_hc_ms=1246.98
+  prefill_attn_ms=700.859
+  prefill_deltanet_ms=2744.63
+  prefill_moe_ms=3802.63
+  prefill_lm_head_ms=838.866
+  prefill_total_ms=1003.75
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=237 ple_misses=2724 prefill_ple_ms=181.081
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=211.757 moe_routed_gemm_ms=3219.07 moe_shared_ms=365.945
+  moe_unique_experts=40005 moe_total_assignments=58880 moe_barriers=11010
+  dn_proj_ms=2261.09 dn_conv_norm_ms=113.156 dn_recurrence_ms=362.682 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

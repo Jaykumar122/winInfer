@@ -731,6 +731,20 @@ inline f32 vec_dot_q4_k_f32_scalar_ref(const BlockQ4_K* w_blocks, const f32* y, 
 // Eliminates the 2x BF16 weight read/conversion in vec_dot_bf16_4rows_m_tokens_reg_avx2
 // when mt in {3, 4} (e.g. ssm_beta_alpha [64, 2048] across 30 DeltaNet layers)
 // while keeping 2*MT <= 8 YMM accumulators pinned with zero spills on Zen 2.
+// Campaign 059 Part 2: HyperConn BF16 prefetch mode
+// 0 = legacy (i+64 T0), 1 = off, 2 = nta256 (i+128 NTA), 3 = nta512 (i+256 NTA)
+inline int hc_prefetch_c059_mode() noexcept {
+    static const int mode = []() {
+        const char* v = std::getenv("WININFER_HC_PREFETCH_C059");
+        if (v == nullptr) return 0;
+        if (std::strcmp(v, "off") == 0) return 1;
+        if (std::strcmp(v, "nta256") == 0) return 2;
+        if (std::strcmp(v, "nta512") == 0) return 3;
+        return 0;
+    }();
+    return mode;
+}
+
 template <u64 MT>
 inline void vec_dot_bf16_2rows_mt_avx2(
     const u8* w_base,
@@ -750,11 +764,18 @@ inline void vec_dot_bf16_2rows_mt_avx2(
         a1[m] = _mm256_setzero_ps();
     }
 
+    const int hc_pf = hc_prefetch_c059_mode();
     u64 i = 0;
     for (; i + 8 <= cols; i += 8) {
-        if (i + 64 < cols) {
+        if (hc_pf == 0 && i + 64 < cols) {
             _mm_prefetch(reinterpret_cast<const char*>(w0 + i + 64), _MM_HINT_T0);
             _mm_prefetch(reinterpret_cast<const char*>(w1 + i + 64), _MM_HINT_T0);
+        } else if (hc_pf == 2 && i + 128 < cols) {
+            _mm_prefetch(reinterpret_cast<const char*>(w0 + i + 128), _MM_HINT_NTA);
+            _mm_prefetch(reinterpret_cast<const char*>(w1 + i + 128), _MM_HINT_NTA);
+        } else if (hc_pf == 3 && i + 256 < cols) {
+            _mm_prefetch(reinterpret_cast<const char*>(w0 + i + 256), _MM_HINT_NTA);
+            _mm_prefetch(reinterpret_cast<const char*>(w1 + i + 256), _MM_HINT_NTA);
         }
         const __m256 vw0 = _mm256_castsi256_ps(_mm256_slli_epi32(
             _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w0 + i))), 16));
