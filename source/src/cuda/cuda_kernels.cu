@@ -32,6 +32,37 @@ inline bool use_fast_gpu_kernels_c059() noexcept {
     return fast;
 }
 
+inline bool use_preq_gpu_kernels_c060() noexcept {
+    static const bool preq = []() {
+        const char* v = std::getenv("WININFER_GPU_KERNELS_C060");
+        return v != nullptr && std::strcmp(v, "preq") == 0;
+    }();
+    return preq;
+}
+
+// Lazily allocated tiny global scratch for pre-quantized Q8_0 activations (M<=4, cols<=4096)
+inline bool ensure_preq_buffers(int32_t** out_q, f32** out_d) noexcept {
+    static int32_t* d_q = nullptr;
+    static f32* d_d = nullptr;
+    if (d_q == nullptr || d_d == nullptr) {
+        if (d_q == nullptr) {
+            if (cudaMalloc(&d_q, static_cast<size_t>(4u * (kSharedXMax / 4u)) * sizeof(int32_t)) != cudaSuccess) {
+                d_q = nullptr;
+                return false;
+            }
+        }
+        if (d_d == nullptr) {
+            if (cudaMalloc(&d_d, static_cast<size_t>(4u * (kSharedXMax / kQ8_0BlockSize)) * sizeof(f32)) != cudaSuccess) {
+                d_d = nullptr;
+                return false;
+            }
+        }
+    }
+    *out_q = d_q;
+    *out_d = d_d;
+    return true;
+}
+
 __device__ __forceinline__ f32 warp_reduce_sum(f32 val) {
     for (int offset = kWarpSize / 2; offset > 0; offset >>= 1) {
         val += __shfl_down_sync(0xFFFFFFFFu, val, offset);
@@ -503,6 +534,145 @@ __global__ void kernel_vec_dot_q4_0_block(const BlockQ4_0* __restrict__ weight,
 // Batched Multi-Token GEMM (M = 2..8): loads each weight row ONCE per warp
 // X is [batch_m, cols] row-major, Y is [batch_m, rows] row-major
 // ---------------------------------------------------------------------------
+// Campaign 060 Part 2a: Quantize X[batch_m, cols] FP32 -> Q8_0 ONCE per call (1 block, 256 threads).
+__global__ void kernel_quantize_x_q8_0_preq(const f32* __restrict__ X,
+                                            int32_t* __restrict__ q_out,
+                                            f32* __restrict__ d_out,
+                                            u32 batch_m,
+                                            u32 cols) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+
+    for (u32 m = 0; m < batch_m; ++m) {
+        const f32* xm = X + static_cast<u64>(m) * cols;
+        int32_t* qm = q_out + static_cast<u64>(m) * q_stride;
+        f32* dm = d_out + static_cast<u64>(m) * num_blocks;
+        for (u32 b = warp_id; b < num_blocks; b += kWarpsPerBlock) {
+            const f32 xv = __ldg(&xm[b * kQ8_0BlockSize + lane_id]);
+            f32 amax = fabsf(xv);
+#pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, offset));
+            }
+            const f32 d_x = amax * (1.0f / 127.0f);
+            const f32 id_x = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+            const i32 qi = __float2int_rn(xv * id_x);
+            const u32 q_u8 = static_cast<u32>(static_cast<u8>(static_cast<i8>(qi)));
+            const u32 group = lane_id >> 2;
+            const u32 sub = lane_id & 3u;
+            const u32 base_lane = group << 2;
+            const u32 b0 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 0));
+            const u32 b1 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 1));
+            const u32 b2 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 2));
+            const u32 b3 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 3));
+            if (sub == 0u) {
+                qm[b * 8u + group] = static_cast<int32_t>(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+            }
+            if (lane_id == 0u) {
+                dm[b] = d_x;
+            }
+        }
+    }
+}
+
+// Campaign 060 Part 2c: Pre-quantized Q8_0 dp4a GEMM (8 warps/block, ZERO __syncthreads, __ldg)
+template <u32 kBatchM>
+__global__ void kernel_gemm_batch_q8_0_dp4a_preq(const BlockQ8_0* __restrict__ weight,
+                                                 const int32_t* __restrict__ x_q,
+                                                 const f32* __restrict__ x_d,
+                                                 f32* __restrict__ Y,
+                                                 u32 rows,
+                                                 u32 cols) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 row = blockIdx.x * kWarpsPerBlock + warp_id;
+    if (row >= rows) {
+        return;
+    }
+
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+    const BlockQ8_0* row_blocks = weight + static_cast<u64>(row) * num_blocks;
+
+    const u32 blk_in_warp = lane_id >> 3;
+    const u32 t_in_blk = lane_id & 7u;
+    const u32 q_off = t_in_blk << 2;
+
+    f32 acc[kBatchM];
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        acc[m] = 0.0f;
+    }
+
+#pragma unroll 4
+    for (u32 b = blk_in_warp; b < num_blocks; b += 4u) {
+        const BlockQ8_0* blk = row_blocks + b;
+        const f32 d_w = fp16_bits_to_f32(__ldg(&blk->d));
+        const u16* p16 = reinterpret_cast<const u16*>(blk->qs + q_off);
+        const int32_t w_i32 = static_cast<int32_t>(
+            static_cast<u32>(__ldg(&p16[0])) | (static_cast<u32>(__ldg(&p16[1])) << 16));
+        const u32 x_idx = b * 8u + t_in_blk;
+
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            const int32_t xq_v = __ldg(&x_q[m * q_stride + x_idx]);
+            const f32 xd_v = __ldg(&x_d[m * num_blocks + b]);
+            const int32_t dot = __dp4a(w_i32, xq_v, 0);
+            acc[m] += (d_w * xd_v) * static_cast<f32>(dot);
+        }
+    }
+
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32 val = warp_reduce_sum(acc[m]);
+        if (lane_id == 0u) {
+            Y[static_cast<u64>(m) * rows + row] = val;
+        }
+    }
+}
+
+// Campaign 060 Part 2c: Pre-quantized Q4_0 dp4a GEMV for MTP output.weight (8 warps/block, ZERO __syncthreads, __ldg)
+__global__ void kernel_vec_dot_q4_0_dp4a_preq(const BlockQ4_0* __restrict__ weight,
+                                              const int32_t* __restrict__ x_q,
+                                              const f32* __restrict__ x_d,
+                                              f32* __restrict__ y,
+                                              u32 rows,
+                                              u32 cols) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 row = blockIdx.x * kWarpsPerBlock + warp_id;
+    if (row >= rows) {
+        return;
+    }
+
+    const u32 num_blocks = cols / kQ4_0BlockSize;
+    const BlockQ4_0* row_blocks = weight + static_cast<u64>(row) * num_blocks;
+    const u32 blk_in_warp = lane_id >> 2;
+    const u32 sub = lane_id & 3u;
+    const u32 q_off = sub << 2;
+
+    f32 acc = 0.0f;
+#pragma unroll 4
+    for (u32 b = blk_in_warp; b < num_blocks; b += 8u) {
+        const BlockQ4_0* blk = row_blocks + b;
+        const f32 d_w = fp16_bits_to_f32(__ldg(&blk->d));
+        const u16* p16 = reinterpret_cast<const u16*>(blk->qs + q_off);
+        const u32 q_packed = static_cast<u32>(__ldg(&p16[0])) | (static_cast<u32>(__ldg(&p16[1])) << 16);
+        const i32 lo_s = __vsub4(static_cast<i32>(q_packed & 0x0F0F0F0Fu), 0x08080808);
+        const i32 hi_s = __vsub4(static_cast<i32>((q_packed >> 4) & 0x0F0F0F0Fu), 0x08080808);
+        const i32 dot0 = __dp4a(lo_s, __ldg(&x_q[b * 8u + sub]), 0);
+        const i32 dot1 = __dp4a(hi_s, __ldg(&x_q[b * 8u + sub + 4u]), 0);
+        acc += (d_w * __ldg(&x_d[b])) * static_cast<f32>(dot0 + dot1);
+    }
+
+    acc = warp_reduce_sum(acc);
+    if (lane_id == 0u) {
+        y[row] = acc;
+    }
+}
+
 // Campaign 059 Part 3a: Fast SM 7.5 __dp4a Q4_0 GEMV for MTP output.weight (M=1).
 // 4 warps/block, streaming __ldcs loads on weight blocks, Q8_0 activations in shared memory.
 __global__ void kernel_vec_dot_q4_0_dp4a_fast(const BlockQ4_0* __restrict__ weight,
@@ -1250,6 +1420,16 @@ cudaError_t launch_vec_dot_q4_0(const BlockQ4_0* weight,
                                 u32 rows,
                                 u32 cols,
                                 cudaStream_t stream) {
+    if (use_preq_gpu_kernels_c060() && cols <= kSharedXMax && (cols % kQ4_0BlockSize) == 0 && rows > kMultiWarpRowThreshold) {
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+        if (ensure_preq_buffers(&d_q, &d_d)) {
+            kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, 1u, cols);
+            const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
+            kernel_vec_dot_q4_0_dp4a_preq<<<grid_x, kBlockThreads, 0, stream>>>(weight, d_q, d_d, y, rows, cols);
+            return cudaGetLastError();
+        }
+    }
     if (use_fast_gpu_kernels_c059() && cols <= kSharedXMax && (cols % kQ4_0BlockSize) == 0 && rows > kMultiWarpRowThreshold) {
         const u32 grid_x = (rows + kFastWarpsPerBlock - 1) / kFastWarpsPerBlock;
         kernel_vec_dot_q4_0_dp4a_fast<<<grid_x, kFastBlockThreads, 0, stream>>>(weight, x, y, rows, cols);
@@ -1272,6 +1452,30 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
                                    u32 cols,
                                    cudaStream_t stream) {
     const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
+    if (use_preq_gpu_kernels_c060() && cols <= kSharedXMax && (cols % kQ8_0BlockSize) == 0 &&
+        batch_m >= 2u && batch_m <= 4u) {
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+        if (ensure_preq_buffers(&d_q, &d_d)) {
+            kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(X, d_q, d_d, batch_m, cols);
+            switch (batch_m) {
+                case 2:
+                    kernel_gemm_batch_q8_0_dp4a_preq<2><<<grid_x, kBlockThreads, 0, stream>>>(
+                        weight, d_q, d_d, Y, rows, cols);
+                    return cudaGetLastError();
+                case 3:
+                    kernel_gemm_batch_q8_0_dp4a_preq<3><<<grid_x, kBlockThreads, 0, stream>>>(
+                        weight, d_q, d_d, Y, rows, cols);
+                    return cudaGetLastError();
+                case 4:
+                    kernel_gemm_batch_q8_0_dp4a_preq<4><<<grid_x, kBlockThreads, 0, stream>>>(
+                        weight, d_q, d_d, Y, rows, cols);
+                    return cudaGetLastError();
+                default:
+                    break;
+            }
+        }
+    }
     if (use_fast_gpu_kernels_c059() && cols <= kSharedXMax && (cols % kQ8_0BlockSize) == 0) {
         const u32 fgrid = (rows + kFastWarpsPerBlock - 1) / kFastWarpsPerBlock;
         switch (batch_m) {
