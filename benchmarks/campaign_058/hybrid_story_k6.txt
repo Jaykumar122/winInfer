@@ -1,0 +1,49 @@
+﻿wininfer_cli.exe : 2026-12-19 02:42:46 [INFO] [C053-F1] Prefaulted 18703 MiB in 5979.108200 ms
+At line:40 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:4... 5979.108200 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:42:46 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 02:42:46 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:42:46 [INFO] [Runtime] Qwen4Engine loaded in 6898.623400 ms, WorkingSet=20504 MB
+Loaded Qwen4 model in 6898.65 ms
+Prompt: Write a short story about a lighthouse keeper who receives a mysterious radio message.
+Output: <think>The user wants a short story about a lighthouse keeper who receives a mysterious radio message. Let me write something atmospheric and complete. I should aim for literary quality, a strong sense of place, and a satisfying arc. Let me think about what makes this interesting rather than generic.
+
+Options:
+- Classic ghost story: message from a ship long lost
+- Sci-fi: message from the future / from space
+- Ambiguous literary: message from a long-dead relative
+- Emotional: message from someone with dementia, or a child's prank
+
+Let me try something with emotional weight and a bit of strangeness that stays
+
+--- Stats ---
+  prompt_tokens=24 generated_tokens=128
+  ttft_ms=1213.62 prefill_tok_s=19.7756 decode_tok_s=12.1085
+  median_itl_ms=64.4436 p90_itl_ms=161.42 p95_itl_ms=164.974 p99_itl_ms=184.022
+  ple_hits=445 ple_misses=2870
+  peak_ram_mb=21469 peak_vram_mb=788 cpu_ops=285760 gpu_ops=304
+--- MTP Speculative Decoding ---
+  draft_steps=61 total_drafts=121 accepted_drafts=66 accept_rate=54.5455%
+  draft_ms=1291.12 verify_ms=8915.3 accepted_tok_s=6.24346
+--- Prefill Breakdown (total over 24 prompt tokens) ---
+  prefill_ple_ms=202.33
+  prefill_hc_ms=1934.08
+  prefill_attn_ms=727.411
+  prefill_deltanet_ms=2938.29
+  prefill_moe_ms=3263.47
+  prefill_lm_head_ms=976.544
+  prefill_total_ms=1213.62
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=445 ple_misses=2870 prefill_ple_ms=202.33
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=273.303 moe_routed_gemm_ms=2587.93 moe_shared_ms=395.693
+  moe_unique_experts=33199 moe_total_assignments=49440 moe_barriers=26378
+  dn_proj_ms=2404.32 dn_conv_norm_ms=124.872 dn_recurrence_ms=400.494 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

@@ -875,6 +875,19 @@ inline void vec_dot_bf16_4rows_m_tokens_reg_avx2(
 // Eliminates the 2x weight read in vec_dot_q8_0_4rows_m_tokens_avx2 when mt in {3, 4}
 // (cuts DeltaNet attn_qkv_gate + ssm_out Q8_0 weight reads by 1,020 MiB per MTP K=2
 // verify step) while keeping 2*MT <= 8 YMM accumulators pinned with zero spills on Zen 2.
+// Campaign 058 Part 2b: Q8_0 dense projection prefetch mode
+// 0 = legacy (b+4 T0), 1 = off (no SW PF), 2 = nta256 (256B ahead NTA)
+inline int q8_prefetch_c058_mode() noexcept {
+    static const int mode = []() {
+        const char* v = std::getenv("WININFER_Q8_PREFETCH_C058");
+        if (v == nullptr) return 0;
+        if (std::strcmp(v, "off") == 0) return 1;
+        if (std::strcmp(v, "nta256") == 0) return 2;
+        return 0;
+    }();
+    return mode;
+}
+
 template <u64 MT>
 inline void vec_dot_q8_0_2rows_mt_avx2(
     const u8* w_base,
@@ -895,10 +908,14 @@ inline void vec_dot_q8_0_2rows_mt_avx2(
         tot1[m] = _mm256_setzero_ps();
     }
 
+    const int q8_pf = q8_prefetch_c058_mode();
     for (u64 b = 0; b < nb; ++b) {
-        if (b + 4 < nb) {
+        if (q8_pf == 0 && b + 4 < nb) {
             _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
             _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+        } else if (q8_pf == 2 && b + 8 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 8), _MM_HINT_NTA);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 8), _MM_HINT_NTA);
         }
         const u64 off = b * kQK8_0;
 
@@ -985,10 +1002,14 @@ inline void vec_dot_q8_0_2rows_mt_lowspill_avx2(
         tot1[m] = _mm256_setzero_ps();
     }
 
+    const int q8_pf = q8_prefetch_c058_mode();
     for (u64 b = 0; b < nb; ++b) {
-        if (b + 4 < nb) {
+        if (q8_pf == 0 && b + 4 < nb) {
             _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 4), _MM_HINT_T0);
             _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 4), _MM_HINT_T0);
+        } else if (q8_pf == 2 && b + 8 < nb) {
+            _mm_prefetch(reinterpret_cast<const char*>(r0 + b + 8), _MM_HINT_NTA);
+            _mm_prefetch(reinterpret_cast<const char*>(r1 + b + 8), _MM_HINT_NTA);
         }
         const u64 off = b * kQK8_0;
 

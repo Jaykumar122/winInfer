@@ -535,7 +535,14 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         if (!(st = resolve_ref(p + "ffn_gate_inp_shexp.weight", sog_tv)).is_ok()) return st;
 
         lr.moe.num_experts = qwen_cfg_.num_experts;
-        lr.moe.top_k = qwen_cfg_.num_experts_per_tok;
+        u32 eff_top_k = qwen_cfg_.num_experts_per_tok;
+    if (const char* tk_env = std::getenv("WININFER_MOE_TOPK_C058")) {
+        const int tk = std::atoi(tk_env);
+        if (tk >= 1 && static_cast<u32>(tk) <= qwen_cfg_.num_experts) {
+            eff_top_k = static_cast<u32>(tk);
+        }
+    }
+    lr.moe.top_k = eff_top_k;
         lr.moe.hidden_size = qwen_cfg_.hidden_size;
         lr.moe.moe_intermediate_size = qwen_cfg_.moe_intermediate_size;
         lr.moe.shared_intermediate_size = qwen_cfg_.shared_expert_intermediate_size;
@@ -963,7 +970,14 @@ Status Qwen4Engine::load_mtp(const std::filesystem::path& mtp_path) {
     if (!(st = resolve_mtp_ref(p + "ffn_gate_inp_shexp.weight", sog_tv)).is_ok()) return st;
 
     lr.moe.num_experts = qwen_cfg_.num_experts;
-    lr.moe.top_k = qwen_cfg_.num_experts_per_tok;
+    u32 eff_top_k = qwen_cfg_.num_experts_per_tok;
+    if (const char* tk_env = std::getenv("WININFER_MOE_TOPK_C058")) {
+        const int tk = std::atoi(tk_env);
+        if (tk >= 1 && static_cast<u32>(tk) <= qwen_cfg_.num_experts) {
+            eff_top_k = static_cast<u32>(tk);
+        }
+    }
+    lr.moe.top_k = eff_top_k;
     lr.moe.hidden_size = qwen_cfg_.hidden_size;
     lr.moe.moe_intermediate_size = qwen_cfg_.moe_intermediate_size;
     lr.moe.shared_intermediate_size = qwen_cfg_.shared_expert_intermediate_size;
