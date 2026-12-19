@@ -1,5 +1,6 @@
 //! Workspace scanning, .gitignore filtering, UTF-8 safe I/O, git status, and fuzzy finder.
 
+use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -220,6 +221,64 @@ pub fn fuzzy_filter<'a>(query: &str, candidates: &'a [String]) -> Vec<(&'a Strin
     scored
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub path: PathBuf,
+    pub rel_path: String,
+    pub line: usize, // 1-based
+    pub snippet: String,
+}
+
+/// Search all non-ignored UTF-8 files in `entries` (capped at `max_hits`).
+pub fn search_workspace(
+    entries: &[FileEntry],
+    query: &str,
+    use_regex: bool,
+    max_hits: usize,
+) -> Result<Vec<SearchHit>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let re = if use_regex {
+        Some(Regex::new(query).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let needle_lower = query.to_ascii_lowercase();
+    let mut hits = Vec::new();
+    for entry in entries {
+        if entry.is_dir {
+            continue;
+        }
+        let Ok(content) = open_utf8_file(&entry.path) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            let matched = match &re {
+                Some(r) => r.is_match(line),
+                None => line.to_ascii_lowercase().contains(&needle_lower),
+            };
+            if matched {
+                let snippet = if line.len() > 120 {
+                    format!("{}...", line.chars().take(120).collect::<String>())
+                } else {
+                    line.trim().to_string()
+                };
+                hits.push(SearchHit {
+                    path: entry.path.clone(),
+                    rel_path: entry.rel_path.clone(),
+                    line: idx + 1,
+                    snippet,
+                });
+                if hits.len() >= max_hits {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +335,26 @@ mod tests {
         ];
         let hits = fuzzy_filter("edcore", &cands);
         assert_eq!(hits[0].0, "crates/editor-core/src/lib.rs");
+    }
+
+    #[test]
+    fn project_search_literal_and_regex() {
+        let dir = temp_dir("search");
+        fs::write(dir.join("a.rs"), "fn alpha() {\n    let x = 42;\n}\n").unwrap();
+        fs::write(dir.join("b.txt"), "hello world\nALPHA_2\n").unwrap();
+        fs::write(dir.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        let entries = scan_workspace(&dir, &HashMap::new()).unwrap();
+
+        let lit = search_workspace(&entries, "alpha", false, 50).unwrap();
+        assert_eq!(lit.len(), 2);
+        assert_eq!(lit[0].line, 1);
+        assert_eq!(lit[1].line, 2);
+
+        let rx = search_workspace(&entries, r"\b\d+\b", true, 50).unwrap();
+        assert_eq!(rx.len(), 1);
+        assert_eq!(rx[0].rel_path, "a.rs");
+        assert_eq!(rx[0].line, 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

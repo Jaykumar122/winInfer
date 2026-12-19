@@ -1,19 +1,22 @@
 //! WinInfer IDE — Pure Rust VS Code-inspired code editor with local AI chat sidebar.
 //! UI layer is strictly isolated in `crates/app` (eframe/egui on wgpu LowPower adapter).
 
-use context::{pack_context, FileSnippet, PackInput, DEFAULT_TOKEN_BUDGET};
-use editor_core::TextBuffer;
+use context::{pack_context, FileSnippet, PackInput};
+use editor_core::{Pos, TextBuffer};
 use eframe::egui::{self, Color32, FontId, Key, RichText, ScrollArea, TextEdit};
 use llm::{ChatMessage, ChatRequest, HostBackend, LlmBackend, StreamEvent, UsageStats};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use syntax::{highlight_document, Language, TokenKind};
 use workspace::{
-    fuzzy_filter, git_status, open_utf8_file, save_utf8_file, scan_workspace, FileEntry,
-    GitFileStatus,
+    fuzzy_filter, git_status, open_utf8_file, save_utf8_file, scan_workspace, search_workspace,
+    FileEntry, GitFileStatus, SearchHit,
 };
 
 struct EditorTab {
@@ -71,6 +74,12 @@ enum BgChatMsg {
     Error(String),
 }
 
+enum BgCmdMsg {
+    Line(String),
+    Done(Option<i32>),
+    Error(String),
+}
+
 struct WinInferApp {
     root: PathBuf,
     entries: Vec<FileEntry>,
@@ -87,7 +96,24 @@ struct WinInferApp {
     show_quick_open: bool,
     quick_open_query: String,
 
+    show_project_search: bool,
+    project_search_query: String,
+    project_search_regex: bool,
+    project_search_hits: Vec<SearchHit>,
+    project_search_status: String,
+
+    show_goto_line: bool,
+    goto_line_input: String,
+
+    show_run_panel: bool,
+    run_cmd_input: String,
+    run_output: String,
+    run_exit_code: Option<i32>,
+    active_cmd_rx: Option<Receiver<BgCmdMsg>>,
+    active_cmd_child: Arc<Mutex<Option<Child>>>,
+
     show_chat: bool,
+    context_budget: usize,
     host_addr: String,
     bearer_token: String,
     chat_input: String,
@@ -119,7 +145,21 @@ impl WinInferApp {
             find_status: String::new(),
             show_quick_open: false,
             quick_open_query: String::new(),
+            show_project_search: false,
+            project_search_query: String::new(),
+            project_search_regex: false,
+            project_search_hits: Vec::new(),
+            project_search_status: String::new(),
+            show_goto_line: false,
+            goto_line_input: String::new(),
+            show_run_panel: false,
+            run_cmd_input: "cargo test --workspace".to_string(),
+            run_output: String::new(),
+            run_exit_code: None,
+            active_cmd_rx: None,
+            active_cmd_child: Arc::new(Mutex::new(None)),
             show_chat: true,
+            context_budget: 4_000,
             host_addr,
             bearer_token: token,
             chat_input: String::new(),
@@ -225,7 +265,7 @@ impl WinInferApp {
             history,
             current_file,
             question: question.clone(),
-            token_budget: DEFAULT_TOKEN_BUDGET,
+            token_budget: self.context_budget,
         });
 
         self.chat_history.push(ChatEntry {
@@ -322,8 +362,146 @@ impl WinInferApp {
         }
     }
 
+    fn run_project_search(&mut self) {
+        match search_workspace(
+            &self.entries,
+            &self.project_search_query,
+            self.project_search_regex,
+            200,
+        ) {
+            Ok(hits) => {
+                self.project_search_status = format!("{} hit(s)", hits.len());
+                self.project_search_hits = hits;
+            }
+            Err(e) => {
+                self.project_search_status = format!("Error: {e}");
+                self.project_search_hits.clear();
+            }
+        }
+    }
+
+    fn jump_to_line(&mut self, line_1based: usize) {
+        if let Some(idx) = self.active_tab {
+            let tab = &mut self.tabs[idx];
+            let target = line_1based
+                .saturating_sub(1)
+                .min(tab.buffer.line_count().saturating_sub(1));
+            let off = tab.buffer.pos_to_offset(Pos::new(target, 0));
+            tab.buffer.set_caret(off);
+            self.status_msg = format!("Jumped to {}:{}", tab.rel_path, target + 1);
+        }
+    }
+
+    fn start_command(&mut self, cmd_text: String) {
+        if self.active_cmd_rx.is_some() || cmd_text.trim().is_empty() {
+            return;
+        }
+        self.show_run_panel = true;
+        self.run_cmd_input = cmd_text.clone();
+        self.run_output.clear();
+        self.run_exit_code = None;
+        self.run_output.push_str(&format!("> {cmd_text}\n"));
+
+        let (tx, rx) = mpsc::channel();
+        self.active_cmd_rx = Some(rx);
+        let child_slot = Arc::clone(&self.active_cmd_child);
+        let cwd = self.root.clone();
+
+        thread::spawn(move || {
+            let mut cmd = if cfg!(windows) {
+                let mut c = Command::new("cmd");
+                c.args(["/C", &cmd_text]);
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", &cmd_text]);
+                c
+            };
+            cmd.current_dir(&cwd)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(BgCmdMsg::Error(format!("spawn failed: {e}")));
+                    return;
+                }
+            };
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            *child_slot.lock().unwrap() = Some(child);
+
+            let tx_out = tx.clone();
+            let h_out = stdout.map(|s| {
+                thread::spawn(move || {
+                    for line in BufReader::new(s).lines().map_while(Result::ok) {
+                        let _ = tx_out.send(BgCmdMsg::Line(format!("{line}\n")));
+                    }
+                })
+            });
+            let tx_err = tx.clone();
+            let h_err = stderr.map(|s| {
+                thread::spawn(move || {
+                    for line in BufReader::new(s).lines().map_while(Result::ok) {
+                        let _ = tx_err.send(BgCmdMsg::Line(format!("[err] {line}\n")));
+                    }
+                })
+            });
+            if let Some(h) = h_out {
+                let _ = h.join();
+            }
+            if let Some(h) = h_err {
+                let _ = h.join();
+            }
+            let code = child_slot
+                .lock()
+                .unwrap()
+                .take()
+                .and_then(|mut c| c.wait().ok())
+                .and_then(|s| s.code());
+            let _ = tx.send(BgCmdMsg::Done(code));
+        });
+    }
+
+    fn stop_command(&mut self) {
+        if let Some(ref mut child) = *self.active_cmd_child.lock().unwrap() {
+            let _ = child.kill();
+            self.status_msg = "Stopped running command".to_string();
+        }
+    }
+
+    fn poll_command(&mut self) {
+        let Some(ref rx) = self.active_cmd_rx else {
+            return;
+        };
+        let mut done = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                BgCmdMsg::Line(l) => self.run_output.push_str(&l),
+                BgCmdMsg::Done(code) => {
+                    self.run_exit_code = code;
+                    self.status_msg = format!(
+                        "Command finished (exit={})",
+                        code.map_or("killed".to_string(), |c| c.to_string())
+                    );
+                    done = true;
+                }
+                BgCmdMsg::Error(e) => {
+                    self.run_output.push_str(&format!("[error] {e}\n"));
+                    self.status_msg = e;
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.active_cmd_rx = None;
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        let (ctrl, shift) =
+            ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         if !ctrl {
             return;
         }
@@ -336,8 +514,16 @@ impl WinInferApp {
         if ctx.input(|i| i.key_pressed(Key::P)) {
             self.show_quick_open = !self.show_quick_open;
         }
-        if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::H)) {
+        if shift && ctx.input(|i| i.key_pressed(Key::F)) {
+            self.show_project_search = !self.show_project_search;
+        } else if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::H)) {
             self.show_find = !self.show_find;
+        }
+        if ctx.input(|i| i.key_pressed(Key::G)) {
+            self.show_goto_line = !self.show_goto_line;
+        }
+        if ctx.input(|i| i.key_pressed(Key::J)) {
+            self.show_run_panel = !self.show_run_panel;
         }
     }
 }
@@ -368,9 +554,11 @@ fn git_color(status: Option<GitFileStatus>) -> Color32 {
 impl eframe::App for WinInferApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
+        self.poll_command();
         self.handle_shortcuts(ctx);
 
-        if self.active_stream_rx.is_some() {
+        // Reactive repaint only while streaming chat or running a command (keeps idle CPU < 1%).
+        if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
 
@@ -390,6 +578,22 @@ impl eframe::App for WinInferApp {
                 }
                 if ui.button("Find (Ctrl+F)").clicked() {
                     self.show_find = !self.show_find;
+                }
+                if ui.button("Search Project (Ctrl+Shift+F)").clicked() {
+                    self.show_project_search = !self.show_project_search;
+                }
+                if ui.button("Go to Line (Ctrl+G)").clicked() {
+                    self.show_goto_line = !self.show_goto_line;
+                }
+                if ui
+                    .button(if self.show_run_panel {
+                        "Hide Run (Ctrl+J)"
+                    } else {
+                        "Run (Ctrl+J)"
+                    })
+                    .clicked()
+                {
+                    self.show_run_panel = !self.show_run_panel;
                 }
                 if ui
                     .button(if self.show_chat {
@@ -463,6 +667,16 @@ impl eframe::App for WinInferApp {
                         ))
                         .size(11.0)
                         .color(Color32::from_rgb(160, 200, 160)),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Context:").size(11.0));
+                        ui.add(egui::Slider::new(&mut self.context_budget, 1_000..=12_000));
+                    });
+                    let est_sec = (self.context_budget as f64) / 21.0;
+                    ui.label(
+                        RichText::new(format!("first request ~{est_sec:.0} s @ 21 tok/s"))
+                            .size(10.5)
+                            .color(Color32::from_rgb(180, 180, 150)),
                     );
                     ui.separator();
                     let mut insert_text = None;
@@ -545,6 +759,119 @@ impl eframe::App for WinInferApp {
                         self.show_quick_open = false;
                     }
                 });
+        }
+
+        // Project-Wide Search modal (Ctrl+Shift+F)
+        if self.show_project_search {
+            let mut open_hit: Option<(PathBuf, usize)> = None;
+            egui::Window::new("Search Project (Ctrl+Shift+F)")
+                .default_width(520.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let resp = ui.text_edit_singleline(&mut self.project_search_query);
+                        ui.checkbox(&mut self.project_search_regex, "Regex");
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Search").clicked() || enter {
+                            self.run_project_search();
+                        }
+                        if ui.button("Close").clicked() {
+                            self.show_project_search = false;
+                        }
+                    });
+                    if !self.project_search_status.is_empty() {
+                        ui.label(&self.project_search_status);
+                    }
+                    ui.separator();
+                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for hit in &self.project_search_hits {
+                            let label = format!("{}:{}  {}", hit.rel_path, hit.line, hit.snippet);
+                            if ui.selectable_label(false, label).clicked() {
+                                open_hit = Some((hit.path.clone(), hit.line));
+                            }
+                        }
+                    });
+                });
+            if let Some((p, line)) = open_hit {
+                self.open_file(p);
+                self.jump_to_line(line);
+                self.show_project_search = false;
+            }
+        }
+
+        // Go to Line modal (Ctrl+G)
+        if self.show_goto_line {
+            let mut jump: Option<usize> = None;
+            egui::Window::new("Go to Line (Ctrl+G)")
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let resp = ui.text_edit_singleline(&mut self.goto_line_input);
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Go").clicked() || enter {
+                            if let Ok(n) = self.goto_line_input.trim().parse::<usize>() {
+                                jump = Some(n);
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_goto_line = false;
+                        }
+                    });
+                });
+            if let Some(n) = jump {
+                self.jump_to_line(n);
+                self.show_goto_line = false;
+            }
+        }
+
+        // Bottom Run-Command Panel (Ctrl+J, no PTY)
+        if self.show_run_panel {
+            let mut pending_cmd: Option<String> = None;
+            let mut do_stop = false;
+            egui::TopBottomPanel::bottom("run_panel")
+                .resizable(true)
+                .default_height(190.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("Run");
+                        ui.text_edit_singleline(&mut self.run_cmd_input);
+                        if self.active_cmd_rx.is_none() {
+                            if ui.button("Execute").clicked() {
+                                pending_cmd = Some(self.run_cmd_input.clone());
+                            }
+                            if ui.small_button("cargo test").clicked() {
+                                pending_cmd = Some("cargo test --workspace".to_string());
+                            }
+                            if ui.small_button("cargo build").clicked() {
+                                pending_cmd = Some("cargo build --workspace".to_string());
+                            }
+                            if ui.small_button("git status").clicked() {
+                                pending_cmd = Some("git status -sb".to_string());
+                            }
+                        } else if ui.button("Stop").clicked() {
+                            do_stop = true;
+                        }
+                        if let Some(code) = self.run_exit_code {
+                            ui.label(format!("exit: {code}"));
+                        }
+                    });
+                    ui.separator();
+                    ScrollArea::vertical()
+                        .id_salt("run_output_scroll")
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.add(
+                                TextEdit::multiline(&mut self.run_output.as_str())
+                                    .font(FontId::monospace(12.0))
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                });
+            if let Some(cmd) = pending_cmd {
+                self.start_command(cmd);
+            }
+            if do_stop {
+                self.stop_command();
+            }
         }
 
         // Central editor pane
