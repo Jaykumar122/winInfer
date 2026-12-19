@@ -221,6 +221,7 @@ struct AppState {
     active_tab: Option<usize>,
 
     focus_mode: bool,
+    agent_focus_mode: bool,
     left_panel_open: bool,
     right_panel_open: bool,
     bottom_panel_open: bool,
@@ -316,6 +317,7 @@ impl AppState {
             active_tab: None,
 
             focus_mode: false,
+            agent_focus_mode: false,
             left_panel_open: true,
             right_panel_open: true,
             bottom_panel_open: true,
@@ -760,6 +762,7 @@ impl AppState {
             self.show_quick_open = false;
             self.show_goto_line = false;
             self.show_settings = false;
+            self.agent_focus_mode = false;
         }
         let (ctrl, shift) =
             ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
@@ -778,6 +781,8 @@ impl AppState {
             self.left_panel_open = !self.left_panel_open;
         } else if ctx.input(|i| i.key_pressed(Key::J)) {
             self.bottom_panel_open = !self.bottom_panel_open;
+        } else if shift && ctx.input(|i| i.key_pressed(Key::M)) {
+            self.agent_focus_mode = !self.agent_focus_mode;
         } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
             self.right_panel_open = !self.right_panel_open;
         } else if shift && ctx.input(|i| i.key_pressed(Key::F)) {
@@ -834,6 +839,7 @@ impl AppState {
             "Toggle terminal" => self.bottom_panel_open = !self.bottom_panel_open,
             "Toggle agent panel" => self.right_panel_open = !self.right_panel_open,
             "Toggle focus mode" => self.focus_mode = !self.focus_mode,
+            "Toggle agent focus mode" => self.agent_focus_mode = !self.agent_focus_mode,
             _ => {}
         }
         self.show_palette = false;
@@ -911,13 +917,15 @@ impl eframe::App for AppState {
         }
 
         let win_w = ctx.screen_rect().width();
-        let show_left = !self.focus_mode && self.left_panel_open;
-        let show_right =
-            !self.focus_mode && self.right_panel_open && win_w >= theme::AUTO_COLLAPSE_W;
+        let show_left = !self.focus_mode && !self.agent_focus_mode && self.left_panel_open;
+        let show_right = !self.focus_mode
+            && !self.agent_focus_mode
+            && self.right_panel_open
+            && win_w >= theme::AUTO_COLLAPSE_W;
 
         if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if show_right && self.right_tab == RightTab::Agent {
+        } else if (show_right && self.right_tab == RightTab::Agent) || self.agent_focus_mode {
             ctx.request_repaint_after(std::time::Duration::from_millis(1500));
         }
 
@@ -1699,6 +1707,22 @@ impl eframe::App for AppState {
                                     .color(theme::TEXT_PRIMARY),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(
+                                    ui,
+                                    Icon::Scan,
+                                    22.0,
+                                    12.0,
+                                    egui::Color32::TRANSPARENT,
+                                    theme::WIN_CTRL_HOVER,
+                                    Stroke::NONE,
+                                    theme::TEXT_MUTED,
+                                    5.0,
+                                )
+                                .on_hover_text("Agent Focus Mode (Ctrl+Shift+M)")
+                                .clicked()
+                                {
+                                    self.agent_focus_mode = true;
+                                }
                                 let dot_col = match self.agent_status {
                                     AgentStatus::Done => theme::SUCCESS,
                                     AgentStatus::Waiting | AgentStatus::Working => theme::WARNING,
@@ -2256,8 +2280,430 @@ impl eframe::App for AppState {
                 });
         }
 
-        // 4-6. Center Column (Editor Card + Bottom Terminal Panel)
-        egui::CentralPanel::default()
+        // 4-6. Center Column (VS Code-style Agent Focus Mode OR normal Editor + Terminal)
+        if self.agent_focus_mode {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().inner_margin(Margin::symmetric(24, 10)))
+                .show(ctx, |ui| {
+                    let max_w = ui.available_width().min(900.0);
+                    let side_pad = ((ui.available_width() - max_w) * 0.5).max(0.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(side_pad);
+                        ui.allocate_ui(egui::vec2(max_w, ui.available_height()), |ui| {
+                            theme::glass_frame()
+                                .inner_margin(Margin::same(16))
+                                .show(ui, |ui| {
+                                    ui.set_height(ui.available_height());
+                                    ui.set_width(ui.available_width());
+
+                                    // Focus Header
+                                    ui.horizontal(|ui| {
+                                        draw_icon(ui, Icon::Sparkles, 18.0, theme::WARNING);
+                                        ui.label(
+                                            RichText::new("WinInfer Agent Focus")
+                                                .font(theme::ui_font(16.0))
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Exit Focus (Esc)")
+                                                            .font(theme::ui_font(11.5))
+                                                            .color(theme::ACCENT_PILL_TEXT),
+                                                    )
+                                                    .fill(theme::ACCENT_PILL_BG)
+                                                    .stroke(Stroke::NONE),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.agent_focus_mode = false;
+                                            }
+                                            let dot_col = match self.agent_status {
+                                                AgentStatus::Done => theme::SUCCESS,
+                                                AgentStatus::Waiting | AgentStatus::Working => {
+                                                    theme::WARNING
+                                                }
+                                                AgentStatus::Paused | AgentStatus::Fixing => {
+                                                    theme::REMOVED
+                                                }
+                                            };
+                                            theme::pill_frame(theme::GLASS_FILL_STRONG).show(
+                                                ui,
+                                                |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let (dr, _) = ui.allocate_exact_size(
+                                                            egui::vec2(7.0, 7.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        ui.painter()
+                                                            .circle_filled(dr.center(), 3.2, dot_col);
+                                                        ui.label(
+                                                            RichText::new(
+                                                                self.agent_status.label(),
+                                                            )
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                        );
+                                                    });
+                                                },
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+
+                                    // Circular Hardware Gauges (CPU / RAM / GPU / SSD MB/s)
+                                    let snap = *self.sys_stats.lock().unwrap();
+                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 32.0;
+                                            draw_ring_gauge(
+                                                ui,
+                                                "CPU",
+                                                snap.cpu_pct,
+                                                theme::SYN_FUNCTION,
+                                            );
+                                            draw_ring_gauge(
+                                                ui,
+                                                "RAM",
+                                                snap.ram_pct,
+                                                theme::SUCCESS,
+                                            );
+                                            draw_ring_gauge(
+                                                ui,
+                                                "GPU",
+                                                snap.gpu_pct,
+                                                theme::SYN_KEYWORD,
+                                            );
+                                            let ssd_frac = (snap.ssd_mb_s / 3500.0).clamp(0.0, 1.0);
+                                            let ssd_lbl = if snap.ssd_mb_s >= 1000.0 {
+                                                format!("{:.1}G", snap.ssd_mb_s / 1024.0)
+                                            } else {
+                                                format!("{:.0}", snap.ssd_mb_s)
+                                            };
+                                            draw_ring_gauge_text(
+                                                ui,
+                                                "SSD MB/s",
+                                                ssd_frac,
+                                                &ssd_lbl,
+                                                theme::WARNING,
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+
+                                    // Conversation & Plan Body
+                                    let mut pending_perm_cmd: Option<String> = None;
+                                    ScrollArea::vertical()
+                                        .id_salt("agent_focus_scroll")
+                                        .max_height((ui.available_height() - 160.0).max(120.0))
+                                        .show(ui, |ui| {
+                                            theme::pill_frame(theme::GLASS_FILL).show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new(&self.agent_task)
+                                                        .font(theme::ui_font(13.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            });
+                                            ui.add_space(10.0);
+                                            for step in &self.plan_steps {
+                                                ui.horizontal(|ui| {
+                                                    let (ir, _) = ui.allocate_exact_size(
+                                                        egui::vec2(18.0, 18.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    match step.state {
+                                                        StepState::Done => {
+                                                            ui.painter().circle_filled(
+                                                                ir.center(),
+                                                                8.0,
+                                                                theme::SUCCESS,
+                                                            );
+                                                            paint_icon(
+                                                                ui.painter(),
+                                                                Rect::from_center_size(
+                                                                    ir.center(),
+                                                                    egui::vec2(11.0, 11.0),
+                                                                ),
+                                                                Icon::Check,
+                                                                theme::SUCCESS_DARK_TEXT,
+                                                            );
+                                                        }
+                                                        StepState::Running => {
+                                                            ui.painter().circle_filled(
+                                                                ir.center(),
+                                                                8.0,
+                                                                theme::WARNING,
+                                                            );
+                                                            paint_icon(
+                                                                ui.painter(),
+                                                                Rect::from_center_size(
+                                                                    ir.center(),
+                                                                    egui::vec2(11.0, 11.0),
+                                                                ),
+                                                                Icon::Loader,
+                                                                theme::ACCENT_PILL_TEXT,
+                                                            );
+                                                        }
+                                                        StepState::Pending => {
+                                                            ui.painter().circle_stroke(
+                                                                ir.center(),
+                                                                7.0,
+                                                                Stroke::new(1.0_f32, theme::TEXT_DIM),
+                                                            );
+                                                        }
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(&step.title)
+                                                            .font(theme::ui_font(12.5))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&step.tool_detail)
+                                                            .font(theme::code_font(11.0))
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
+                                                ui.add_space(4.0);
+                                            }
+                                            if let Some(perm) = self.permission.clone() {
+                                                ui.add_space(8.0);
+                                                let mut decision: Option<PermissionDecision> = None;
+                                                egui::Frame::new()
+                                                    .fill(theme::PERM_BG)
+                                                    .stroke(Stroke::new(
+                                                        0.8_f32,
+                                                        theme::PERM_BORDER,
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_PILL,
+                                                    ))
+                                                    .inner_margin(Margin::same(10))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            draw_icon(
+                                                                ui,
+                                                                Icon::ShieldLock,
+                                                                15.0,
+                                                                theme::WARNING,
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "Run command?  {}",
+                                                                    perm.command
+                                                                ))
+                                                                .font(theme::code_font(12.0))
+                                                                .color(theme::TEXT_PRIMARY),
+                                                            );
+                                                        });
+                                                        ui.add_space(6.0);
+                                                        ui.horizontal(|ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("Allow once")
+                                                                            .color(
+                                                                                theme::ACCENT_PILL_TEXT,
+                                                                            ),
+                                                                    )
+                                                                    .fill(theme::ACCENT_PILL_BG)
+                                                                    .stroke(Stroke::NONE),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                decision = Some(
+                                                                    PermissionDecision::AllowOnce,
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("Always")
+                                                                            .color(
+                                                                                theme::TEXT_PRIMARY,
+                                                                            ),
+                                                                    )
+                                                                    .fill(
+                                                                        theme::GLASS_FILL_STRONG,
+                                                                    ),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                decision = Some(
+                                                                    PermissionDecision::Always,
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("Deny")
+                                                                            .color(
+                                                                                theme::TEXT_PRIMARY,
+                                                                            ),
+                                                                    )
+                                                                    .fill(
+                                                                        theme::GLASS_FILL_STRONG,
+                                                                    ),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                decision =
+                                                                    Some(PermissionDecision::Deny);
+                                                            }
+                                                        });
+                                                    });
+                                                if let Some(d) = decision {
+                                                    let (run, st) = apply_permission_decision(
+                                                        d,
+                                                        &perm.command,
+                                                        &mut self.allowed_commands,
+                                                    );
+                                                    self.agent_status = st;
+                                                    self.permission = None;
+                                                    if run {
+                                                        pending_perm_cmd = Some(perm.command);
+                                                    }
+                                                }
+                                            }
+                                            for entry in &self.chat_history {
+                                                ui.add_space(6.0);
+                                                theme::pill_frame(theme::DARK_CODE_BOX).show(
+                                                    ui,
+                                                    |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.label(
+                                                            RichText::new(&entry.content)
+                                                                .font(theme::ui_font(12.5))
+                                                                .color(theme::TEXT_BODY),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    if let Some(cmd) = pending_perm_cmd {
+                                        self.start_command(cmd);
+                                    }
+
+                                    // Compact diff review strip inside focus mode
+                                    if !self.pending_hunks.is_empty() {
+                                        ui.add_space(6.0);
+                                        theme::pill_frame(theme::DARK_TAB_INACTIVE).show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {} changed",
+                                                        hunk_files,
+                                                        plural_files(hunk_files)
+                                                    ))
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("+{hunk_add}"))
+                                                        .color(theme::SUCCESS),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("-{hunk_rem}"))
+                                                        .color(theme::REMOVED),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("Accept all")
+                                                                        .color(
+                                                                            theme::SUCCESS_DARK_TEXT,
+                                                                        ),
+                                                                )
+                                                                .fill(theme::SUCCESS)
+                                                                .stroke(Stroke::NONE),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.pending_hunks.clear();
+                                                            self.agent_status = AgentStatus::Done;
+                                                        }
+                                                        if ui.button("Reject all").clicked() {
+                                                            self.pending_hunks.clear();
+                                                            self.agent_status =
+                                                                AgentStatus::Paused;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    }
+
+                                    // Bottom Spacious Composer
+                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                        egui::Frame::new()
+                                            .fill(theme::DARK_CODE_BOX)
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                theme::GLASS_BORDER_BRIGHT,
+                                            ))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
+                                            .inner_margin(Margin::same(10))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    TextEdit::multiline(&mut self.chat_input)
+                                                        .desired_rows(2)
+                                                        .frame(false)
+                                                        .desired_width(f32::INFINITY)
+                                                        .hint_text("Ask WinInfer Agent anything..."),
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    for chip in
+                                                        ["/fix", "/test", "/explain", "/commit"]
+                                                    {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(chip)
+                                                                        .font(theme::ui_font(11.0))
+                                                                        .color(theme::TEXT_PRIMARY),
+                                                                )
+                                                                .fill(theme::GLASS_FILL),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.chat_input.push_str(chip);
+                                                            self.chat_input.push(' ');
+                                                        }
+                                                    }
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if icon_button(
+                                                                ui,
+                                                                Icon::ArrowUp,
+                                                                28.0,
+                                                                15.0,
+                                                                theme::ACCENT_PILL_BG,
+                                                                theme::SUCCESS,
+                                                                Stroke::NONE,
+                                                                theme::ACCENT_PILL_TEXT,
+                                                                14.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                self.send_chat();
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                    });
+                                });
+                        });
+                    });
+                });
+        } else {
+            egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(4, 0)))
             .show(ctx, |ui| {
                 let total_h = ui.available_height();
@@ -2910,6 +3356,7 @@ impl eframe::App for AppState {
                         });
                 }
             });
+        }
 
         // Keyboard-only Command Palette (Ctrl+K)
         if self.show_palette {
@@ -2928,6 +3375,7 @@ impl eframe::App for AppState {
                 "Toggle terminal",
                 "Toggle agent panel",
                 "Toggle focus mode",
+                "Toggle agent focus mode",
             ];
             let q = self.palette_query.to_ascii_lowercase();
             let filtered: Vec<&str> = actions
