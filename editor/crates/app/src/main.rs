@@ -313,6 +313,9 @@ struct AppState {
     theme_preset: theme::ThemePreset,
     prefill_progress: Option<(u64, u64, f64, f64)>,
     git_diff_preview: String,
+    recent_projects: Vec<PathBuf>,
+    new_entry_kind: Option<bool>,
+    new_entry_name: String,
 }
 
 impl AppState {
@@ -432,6 +435,9 @@ impl AppState {
             theme_preset: theme::ThemePreset::PurpleGlass,
             prefill_progress: None,
             git_diff_preview: String::new(),
+            recent_projects: Self::load_recent_projects(),
+            new_entry_kind: None,
+            new_entry_name: String::new(),
         };
 
         if let Some(first) = app
@@ -455,13 +461,46 @@ impl AppState {
         ));
     }
 
+    fn recent_projects_file() -> PathBuf {
+        PathBuf::from(r"D:\WinInfer\editor\.recent-projects")
+    }
+
+    fn load_recent_projects() -> Vec<PathBuf> {
+        let Ok(text) = fs::read_to_string(Self::recent_projects_file()) else {
+            return Vec::new();
+        };
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .take(8)
+            .collect()
+    }
+
+    fn record_recent_project(&mut self, dir: &Path) {
+        self.recent_projects.retain(|p| p != dir);
+        self.recent_projects.insert(0, dir.to_path_buf());
+        self.recent_projects.truncate(8);
+        let body: String = self
+            .recent_projects
+            .iter()
+            .map(|p| p.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = fs::write(Self::recent_projects_file(), body);
+    }
+
     fn open_project_folder(&mut self, dir: PathBuf) {
+        self.record_recent_project(&dir);
         self.root = dir;
         self.tabs.clear();
         self.active_tab = None;
         self.collapsed_dirs.clear();
         self.context_items.clear();
         self.git_diff_preview.clear();
+        self.new_entry_kind = None;
+        self.new_entry_name.clear();
         self.refresh_workspace();
         if let Some(first) = self
             .entries
@@ -1157,6 +1196,81 @@ impl eframe::App for AppState {
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
+                    ui.add_space(6.0);
+                    // VS Code-style File menu right in the title bar
+                    ui.scope(|ui| {
+                        let v = ui.visuals_mut();
+                        v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        v.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+                        v.widgets.inactive.bg_stroke = Stroke::NONE;
+                        v.widgets.hovered.weak_bg_fill = theme::GLASS_FILL_HOVER;
+                        v.widgets.hovered.bg_fill = theme::GLASS_FILL_HOVER;
+                        v.widgets.open.weak_bg_fill = theme::GLASS_FILL_STRONG;
+                        v.widgets.open.bg_fill = theme::GLASS_FILL_STRONG;
+
+                        ui.menu_button(
+                            RichText::new("File")
+                                .font(theme::ui_font(12.0))
+                                .color(theme::TEXT_BODY),
+                            |ui| {
+                                if ui.button("Open Folder...          Ctrl+O").clicked() {
+                                    ui.close_menu();
+                                    if let Some(dir) = win32_snap::pick_folder("Open Folder") {
+                                        self.open_project_folder(dir);
+                                    }
+                                }
+                                if ui.button("Open Folder in New Window...").clicked() {
+                                    ui.close_menu();
+                                    if let Some(dir) =
+                                        win32_snap::pick_folder("Open Folder in New Window")
+                                    {
+                                        self.spawn_new_window(&dir);
+                                    }
+                                }
+                                if ui.button("New Window       Ctrl+Shift+N").clicked() {
+                                    ui.close_menu();
+                                    let root = self.root.clone();
+                                    self.spawn_new_window(&root);
+                                }
+                                ui.separator();
+                                ui.menu_button("Open Recent", |ui| {
+                                    if self.recent_projects.is_empty() {
+                                        ui.label(
+                                            RichText::new("No recent projects")
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    } else {
+                                        let recents = self.recent_projects.clone();
+                                        for p in recents {
+                                            let lbl = p
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| {
+                                                    p.to_string_lossy().to_string()
+                                                });
+                                            if ui
+                                                .button(lbl)
+                                                .on_hover_text(p.to_string_lossy())
+                                                .clicked()
+                                            {
+                                                ui.close_menu();
+                                                self.open_project_folder(p);
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button("Save                       Ctrl+S").clicked() {
+                                    ui.close_menu();
+                                    self.save_active();
+                                }
+                                if ui.button("Refresh Explorer").clicked() {
+                                    ui.close_menu();
+                                    self.refresh_workspace();
+                                }
+                            },
+                        );
+                    });
 
                     // Glass command bar pill — truly centered in the title bar
                     let pill_w = 240.0_f32.min((bar_rect.width() - 420.0).max(180.0));
@@ -1526,65 +1640,143 @@ impl eframe::App for AppState {
 
                         match self.left_tab {
                             LeftTab::Files => {
-                                // Current project header + Open Folder / New Window actions
-                                let proj_name = self
-                                    .root
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| self.root.to_string_lossy().to_string());
+                                // VS Code-style EXPLORER toolbar header
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.label(
-                                        RichText::new(truncate_chars(&proj_name, 14))
-                                            .font(theme::ui_font(11.0))
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
+                                        RichText::new("EXPLORER")
+                                            .font(theme::ui_font(10.0))
+                                            .color(theme::TEXT_MUTED),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("New Win")
-                                                        .font(theme::ui_font(9.5))
-                                                        .color(theme::TEXT_PRIMARY),
-                                                )
-                                                .fill(theme::GLASS_FILL_STRONG)
-                                                .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
-                                                .corner_radius(CornerRadius::same(5)),
-                                            )
-                                            .on_hover_text("Open a new IDE window")
-                                            .clicked()
-                                        {
-                                            let dir = win32_snap::pick_folder(
-                                                "Open Project in New Window",
-                                            )
-                                            .unwrap_or_else(|| self.root.clone());
-                                            self.spawn_new_window(&dir);
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Open")
-                                                        .font(theme::ui_font(9.5))
-                                                        .color(theme::ACCENT_PILL_TEXT),
-                                                )
-                                                .fill(theme::ACCENT_PILL_BG)
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(CornerRadius::same(5)),
-                                            )
-                                            .on_hover_text("Open a project folder in this window")
-                                            .clicked()
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if icon_button(
+                                            ui,
+                                            Icon::Folder,
+                                            20.0,
+                                            12.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("Open Folder... (Ctrl+O)")
+                                        .clicked()
                                         {
                                             if let Some(dir) =
-                                                win32_snap::pick_folder("Open Project Folder")
+                                                win32_snap::pick_folder("Open Folder")
                                             {
                                                 self.open_project_folder(dir);
                                             }
                                         }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Copy,
+                                            20.0,
+                                            11.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("New Window (Ctrl+Shift+N)")
+                                        .clicked()
+                                        {
+                                            let root = self.root.clone();
+                                            self.spawn_new_window(&root);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::ChevronRight,
+                                            20.0,
+                                            12.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("Collapse Folders in Explorer")
+                                        .clicked()
+                                        {
+                                            for e in &self.entries {
+                                                if e.is_dir {
+                                                    self.collapsed_dirs.insert(e.rel_path.clone());
+                                                }
+                                            }
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::FileText,
+                                            20.0,
+                                            12.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("New File...")
+                                        .clicked()
+                                        {
+                                            self.new_entry_kind = Some(false);
+                                            self.new_entry_name.clear();
+                                        }
                                     });
                                 });
-                                ui.add_space(4.0);
+
+                                // VS Code-style bold uppercase project root row
+                                let proj_name = self
+                                    .root
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_ascii_uppercase())
+                                    .unwrap_or_else(|| self.root.to_string_lossy().to_string());
+                                ui.label(
+                                    RichText::new(truncate_chars(&proj_name, 24))
+                                        .font(theme::ui_font(10.5))
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+
+                                // Inline New File / Folder input (Enter creates, Esc cancels)
+                                if let Some(is_dir) = self.new_entry_kind {
+                                    let resp = ui.add(
+                                        TextEdit::singleline(&mut self.new_entry_name)
+                                            .text_color(theme::TEXT_PRIMARY)
+                                            .hint_text(
+                                                RichText::new(if is_dir {
+                                                    "new folder name..."
+                                                } else {
+                                                    "new file name..."
+                                                })
+                                                .color(theme::TEXT_MUTED),
+                                            ),
+                                    );
+                                    resp.request_focus();
+                                    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                                        self.new_entry_kind = None;
+                                        self.new_entry_name.clear();
+                                    } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
+                                        let name = self.new_entry_name.trim().to_string();
+                                        if !name.is_empty() {
+                                            let target = self.root.join(&name);
+                                            if is_dir {
+                                                let _ = fs::create_dir_all(&target);
+                                            } else {
+                                                if let Some(parent) = target.parent() {
+                                                    let _ = fs::create_dir_all(parent);
+                                                }
+                                                let _ = fs::write(&target, "");
+                                                self.open_file(target);
+                                            }
+                                            self.refresh_workspace();
+                                        }
+                                        self.new_entry_kind = None;
+                                        self.new_entry_name.clear();
+                                    }
+                                }
+                                ui.add_space(2.0);
 
                                 let mut to_open = None;
                                 ScrollArea::vertical()
