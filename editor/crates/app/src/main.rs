@@ -4,6 +4,7 @@
 mod agent;
 mod icons;
 mod theme;
+mod win32_snap;
 
 use agent::{
     apply_permission_decision, hunk_totals, resolve_hunk, AgentBackend, AgentSession, AgentStatus,
@@ -244,8 +245,7 @@ struct AppState {
     show_goto_line: bool,
     goto_line_input: String,
     show_settings: bool,
-    show_snap_popup: bool,
-    snap_btn_rect: Rect,
+    snap_hook_installed: bool,
 
     project_search_query: String,
     project_search_regex: bool,
@@ -335,8 +335,7 @@ impl AppState {
             show_goto_line: false,
             goto_line_input: String::new(),
             show_settings: false,
-            show_snap_popup: false,
-            snap_btn_rect: Rect::NOTHING,
+            snap_hook_installed: false,
 
             project_search_query: String::new(),
             project_search_regex: false,
@@ -758,7 +757,6 @@ impl AppState {
             self.show_quick_open = false;
             self.show_goto_line = false;
             self.show_settings = false;
-            self.show_snap_popup = false;
         }
         let (ctrl, shift) =
             ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
@@ -848,6 +846,11 @@ impl eframe::App for AppState {
         self.poll_chat();
         self.poll_command();
         self.handle_shortcuts(ctx);
+
+        if !self.snap_hook_installed {
+            win32_snap::install("WinInfer Agent IDE");
+            self.snap_hook_installed = true;
+        }
 
         let win_w = ctx.screen_rect().width();
         let show_left = !self.focus_mode && self.left_panel_open;
@@ -998,16 +1001,12 @@ impl eframe::App for AppState {
                             6.0,
                         )
                         .on_hover_text(if is_max {
-                            "Restore / Snap layouts"
+                            "Restore"
                         } else {
-                            "Maximize / Snap layouts"
+                            "Maximize"
                         });
-                        self.snap_btn_rect = max_resp.rect;
-                        if max_resp.hovered() {
-                            self.show_snap_popup = true;
-                        }
+                        win32_snap::update_max_button_rect(max_resp.rect, ctx.pixels_per_point());
                         if max_resp.clicked() {
-                            self.show_snap_popup = false;
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
                         if icon_button(
@@ -2935,133 +2934,6 @@ impl eframe::App for AppState {
                         self.show_settings = false;
                     }
                 });
-        }
-
-        // Windows 11-style Snap Layouts popup when hovering Maximize / Restore
-        if self.show_snap_popup && self.snap_btn_rect != Rect::NOTHING {
-            let popup_w = 292.0;
-            let popup_pos = egui::pos2(
-                (self.snap_btn_rect.right() - popup_w + 30.0).max(8.0),
-                self.snap_btn_rect.bottom() + 4.0,
-            );
-            let mon = ctx
-                .input(|i| i.viewport().monitor_size)
-                .unwrap_or(egui::vec2(1920.0, 1080.0));
-            let usable_w = mon.x;
-            let usable_h = (mon.y - 44.0).max(480.0);
-
-            let mut snap_target: Option<(f32, f32, f32, f32)> = None;
-            let area_resp = egui::Area::new(egui::Id::new("snap_layouts_popup"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(popup_pos)
-                .show(ctx, |ui| {
-                    theme::glass_frame()
-                        .fill(theme::DARK_PANEL_SOLID)
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            let layouts: &[&[(f32, f32, f32, f32)]] = &[
-                                // Row 1: 50/50 | 67/33 | 33/33/33
-                                &[(0.0, 0.0, 0.5, 1.0), (0.5, 0.0, 0.5, 1.0)],
-                                &[(0.0, 0.0, 0.667, 1.0), (0.667, 0.0, 0.333, 1.0)],
-                                &[
-                                    (0.0, 0.0, 0.333, 1.0),
-                                    (0.333, 0.0, 0.334, 1.0),
-                                    (0.667, 0.0, 0.333, 1.0),
-                                ],
-                                // Row 2: 50L+2R | 4-grid | 25/50/25
-                                &[
-                                    (0.0, 0.0, 0.5, 1.0),
-                                    (0.5, 0.0, 0.5, 0.5),
-                                    (0.5, 0.5, 0.5, 0.5),
-                                ],
-                                &[
-                                    (0.0, 0.0, 0.5, 0.5),
-                                    (0.5, 0.0, 0.5, 0.5),
-                                    (0.0, 0.5, 0.5, 0.5),
-                                    (0.5, 0.5, 0.5, 0.5),
-                                ],
-                                &[
-                                    (0.0, 0.0, 0.25, 1.0),
-                                    (0.25, 0.0, 0.5, 1.0),
-                                    (0.75, 0.0, 0.25, 1.0),
-                                ],
-                            ];
-                            let cell_w = 82.0;
-                            let cell_h = 52.0;
-                            for row in layouts.chunks(3) {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                    for zones in row {
-                                        let (box_r, _) = ui.allocate_exact_size(
-                                            egui::vec2(cell_w, cell_h),
-                                            Sense::hover(),
-                                        );
-                                        for &(fx, fy, fw, fh) in *zones {
-                                            let zr = Rect::from_min_size(
-                                                egui::pos2(
-                                                    box_r.left() + fx * cell_w + 1.5,
-                                                    box_r.top() + fy * cell_h + 1.5,
-                                                ),
-                                                egui::vec2(fw * cell_w - 3.0, fh * cell_h - 3.0),
-                                            );
-                                            let zresp = ui.interact(
-                                                zr,
-                                                ui.id().with((
-                                                    (fx * 1000.0) as i32,
-                                                    (fy * 1000.0) as i32,
-                                                    (fw * 1000.0) as i32,
-                                                    (fh * 1000.0) as i32,
-                                                )),
-                                                Sense::click(),
-                                            );
-                                            let fill = if zresp.hovered() {
-                                                theme::SUCCESS
-                                            } else {
-                                                theme::GLASS_FILL_STRONG
-                                            };
-                                            ui.painter().rect_filled(
-                                                zr,
-                                                CornerRadius::same(4),
-                                                fill,
-                                            );
-                                            ui.painter().rect_stroke(
-                                                zr,
-                                                CornerRadius::same(4),
-                                                Stroke::new(0.5_f32, theme::GLASS_BORDER),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            if zresp.hovered() {
-                                                ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            if zresp.clicked() {
-                                                snap_target = Some((fx, fy, fw, fh));
-                                            }
-                                        }
-                                    }
-                                });
-                                ui.add_space(6.0);
-                            }
-                        });
-                });
-
-            if let Some((fx, fy, fw, fh)) = snap_target {
-                self.show_snap_popup = false;
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
-                    fx * usable_w,
-                    fy * usable_h,
-                )));
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(
-                    (fw * usable_w).max(640.0),
-                    (fh * usable_h).max(480.0),
-                )));
-            } else if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
-                let keep_open = self.snap_btn_rect.expand(8.0).contains(ptr)
-                    || area_resp.response.rect.expand(8.0).contains(ptr);
-                if !keep_open {
-                    self.show_snap_popup = false;
-                }
-            }
         }
     }
 }
