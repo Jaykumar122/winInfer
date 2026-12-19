@@ -1780,6 +1780,14 @@ impl eframe::App for AppState {
                                         );
                                         draw_ring_gauge(ui, "SSD", snap.ssd_pct, theme::WARNING);
                                     });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "SSD speed: {:.1} MB/s",
+                                            snap.ssd_mb_s
+                                        ))
+                                        .font(theme::code_font(10.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
                                 });
                                 ui.add_space(6.0);
 

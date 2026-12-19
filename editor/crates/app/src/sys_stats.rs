@@ -11,6 +11,7 @@ pub struct SysSnapshot {
     pub ram_pct: f32,
     pub gpu_pct: f32,
     pub ssd_pct: f32,
+    pub ssd_mb_s: f32,
 }
 
 #[cfg(windows)]
@@ -110,6 +111,27 @@ mod imp {
         None
     }
 
+    pub fn read_ssd_mb_s() -> f32 {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_PerfFormattedData_PerfDisk_LogicalDisk -Filter \"Name='D:'\").DiskBytesPersec",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                if let Ok(s) = std::str::from_utf8(&o.stdout) {
+                    if let Ok(bps) = s.trim().parse::<f64>() {
+                        return (bps / (1024.0 * 1024.0)) as f32;
+                    }
+                }
+            }
+        }
+        0.0
+    }
+
     pub fn read_gpu_pct() -> f32 {
         let out = Command::new("nvidia-smi")
             .args([
@@ -153,6 +175,7 @@ pub fn spawn_collector() -> Arc<Mutex<SysSnapshot>> {
                 prev = cur;
                 let ram_pct = imp::read_ram_pct();
                 let ssd_pct = imp::read_ssd_pct();
+                let ssd_mb_s = imp::read_ssd_mb_s();
                 let gpu_pct = imp::read_gpu_pct();
                 if let Ok(mut g) = bg.lock() {
                     *g = SysSnapshot {
@@ -160,6 +183,7 @@ pub fn spawn_collector() -> Arc<Mutex<SysSnapshot>> {
                         ram_pct,
                         gpu_pct,
                         ssd_pct,
+                        ssd_mb_s,
                     };
                 }
                 thread::sleep(Duration::from_millis(1500));
