@@ -1,0 +1,62 @@
+﻿wininfer_cli.exe : 2026-12-19 11:08:51 [INFO] [C053-F1] Prefaulted 18703 MiB in 6078.071100 ms
+At line:26 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 11:0... 6078.071100 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 11:08:52 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 11:08:52 [INFO] [CUDA] GpuDeltaNet C064 ready: 30 layers (1275 MiB)
+2026-12-19 11:08:52 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+Loaded Qwen4 model in 7315.99 ms
+Prompt: Write a Python function to implement binary search on a sorted list and explain its time complexity.
+2026-12-19 11:08:52 [INFO] [Runtime] Qwen4Engine loaded in 7315.971000 ms, WorkingSet=20509 MB
+Output: <think>The user wants a Python function + explanation. Keep it clear.
+
+The user wants a Python function is a simple request. I'll provide a clean implementation, explanation, complexity analysis, and complexity analysis. Let me write both iterative and recursive version maybe. Keep it focused but the request is simple is fine.
+
+Let me write-up is fine.
+
+Let me.
+
+Let me write a bit.</think># Binary search on a sorted list.
+
+Let me write a sorted list.
+
+Let me write-up.
+
+Let me write a function.
+
+Let me write a function.
+
+Let me write a function.
+
+Let
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=1472.14 prefill_tok_s=17.6614 decode_tok_s=15.0736
+  median_itl_ms=44.3452 p90_itl_ms=129.726 p95_itl_ms=134.214 p99_itl_ms=143.496
+  ple_hits=1106 ple_misses=2287
+  peak_ram_mb=21440 peak_vram_mb=788 cpu_ops=281830 gpu_ops=309
+--- MTP Speculative Decoding ---
+  draft_steps=62 total_drafts=123 accepted_drafts=66 accept_rate=53.6585%
+  draft_ms=843.682 verify_ms=7299.3 accepted_tok_s=7.77231
+--- Prefill Breakdown (total over 26 prompt tokens) ---
+  prefill_ple_ms=272.725
+  prefill_hc_ms=1822.82
+  prefill_attn_ms=791.48
+  prefill_deltanet_ms=1758.37
+  prefill_moe_ms=3601.38
+  prefill_lm_head_ms=417.413
+  prefill_total_ms=1472.14
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=1106 ple_misses=2287 prefill_ple_ms=272.725
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=290.737 moe_routed_gemm_ms=2862.57 moe_shared_ms=440.588
+  moe_unique_experts=34927 moe_total_assignments=50640 moe_barriers=25148
+  dn_proj_ms=245.177 dn_conv_norm_ms=10.9419 dn_recurrence_ms=21.8674 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

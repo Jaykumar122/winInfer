@@ -90,7 +90,7 @@ set(WININFER_CUDA_SOURCES
     src/scheduler/hybrid_scheduler.cpp
 )
 if(WININFER_ENABLE_CUDA)
-    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu)
+    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu src/cuda/cuda_deltanet.cu)
 endif()
 add_library(wininfer_cuda_sched STATIC ${WININFER_CUDA_SOURCES})
 target_link_libraries(wininfer_cuda_sched PUBLIC wininfer_core)

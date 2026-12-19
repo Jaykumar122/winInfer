@@ -248,6 +248,58 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     scheduler_->set_cuda_backend(cuda_.get());
     if (cuda_ && cuda_->is_available()) {
         upload_selected_gpu_tensors();
+#ifdef WININFER_ENABLE_CUDA
+        if (const char* dn_env = std::getenv("WININFER_GPU_DELTANET_C064");
+            dn_env != nullptr && dn_env[0] == '1') {
+            auto gdn = std::make_unique<cuda::GpuDeltaNet>();
+            u32 dn_count = 0u;
+            for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+                if (!qwen_cfg_.is_full_attention_layer(l)) ++dn_count;
+            }
+            if (gdn->init(dn_count,
+                          qwen_cfg_.hidden_size,
+                          qwen_cfg_.linear_num_key_heads,
+                          qwen_cfg_.linear_num_value_heads,
+                          qwen_cfg_.linear_key_head_dim,
+                          qwen_cfg_.linear_value_head_dim,
+                          qwen_cfg_.linear_conv_kernel_dim,
+                          qwen_cfg_.rms_norm_eps)) {
+                bool ok = true;
+                u32 dn_i = 0u;
+                for (u32 l = 0; l < qwen_cfg_.num_hidden_layers && ok; ++l) {
+                    if (qwen_cfg_.is_full_attention_layer(l)) continue;
+                    const auto& lr = layer_refs_[l];
+                    if (lr.attn_qkv_gate.type_id != 8u || lr.ssm_out.type_id != 8u) {
+                        ok = false;
+                        break;
+                    }
+                    ok = gdn->upload_layer(
+                        dn_i++,
+                        lr.attn_qkv_gate.data,
+                        lr.attn_qkv_gate.byte_size,
+                        lr.ssm_out.data,
+                        lr.ssm_out.byte_size,
+                        lr.ssm_conv1d,
+                        lr.ssm_a,
+                        lr.ssm_dt_bias,
+                        lr.ssm_norm);
+                }
+                if (ok) {
+                    gdn->mark_ready();
+                    diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
+                        "GpuDeltaNet C064 ready: " + std::to_string(dn_count) + " layers (" +
+                        std::to_string(gdn->allocated_bytes() / (1024ULL * 1024ULL)) + " MiB)");
+                    gpu_dn_ = std::move(gdn);
+                } else {
+                    diag::Logger::instance().log(diag::LogLevel::Warn, "CUDA",
+                        "GpuDeltaNet C064 upload failed; falling back to CPU DeltaNet");
+                }
+            } else {
+                diag::Logger::instance().log(diag::LogLevel::Warn, "CUDA",
+                    "GpuDeltaNet C064 init failed; falling back to CPU DeltaNet");
+            }
+        }
+#endif
     }
 
     // Allocate layer states
@@ -831,6 +883,7 @@ void Qwen4Engine::reset_state() {
     token_history_.clear();
     std::fill(ple_conv_buf_.begin(), ple_conv_buf_.end(), 0.0f);
     ple_conv_pos_ = 0;
+    gpu_dn_states_synced_ = false;
     cpu_ops_ = 0;
     gpu_ops_ = 0;
     active_profile_ = RuntimeProfile{};
@@ -2266,6 +2319,33 @@ Status Qwen4Engine::forward_tokens_batch(
             const u32 conv_dim = 2u * key_dim + val_dim;
 
             const auto t_dp0 = prof_prefill ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            bool dn_ran_on_gpu = false;
+#ifdef WININFER_ENABLE_CUDA
+            if (gpu_dn_ && gpu_dn_->is_ready() && save_mtp_checkpoints &&
+                batch_m >= 1u && batch_m <= cuda::GpuDeltaNet::kMaxBatchM) {
+                if (!gpu_dn_states_synced_) {
+                    for (u32 sl = 0; sl < qwen_cfg_.num_hidden_layers; ++sl) {
+                        if (qwen_cfg_.is_full_attention_layer(sl)) continue;
+                        const u32 sdn = layer_to_dn_idx_[sl];
+                        gpu_dn_->upload_state(sdn,
+                                              deltanet_states_[sl].recurrent_state.data(),
+                                              deltanet_states_[sl].conv_buffer.data(),
+                                              deltanet_states_[sl].conv_pos);
+                    }
+                    gpu_dn_states_synced_ = true;
+                }
+                if (!(st = gemm_tensor_ref(lr_ref.ssm_beta_alpha, layer_in_batch_.data(), beta_alpha_batch_.data(),
+                                           batch_m, qwen_cfg_.linear_num_value_heads * 2u, hs)).is_ok()) return st;
+                const u32 dn_idx = layer_to_dn_idx_[l];
+                if (!gpu_dn_->forward_batch(dn_idx, batch_m, layer_in_batch_.data(),
+                                            beta_alpha_batch_.data(), attn_out_batch_.data())) {
+                    return Status::error(StatusCode::InvalidArgument, "GpuDeltaNet forward_batch failed");
+                }
+                if (prof_prefill) active_profile_.prefill_deltanet_ms += elapsed_ms(t_dn0);
+                dn_ran_on_gpu = true;
+            }
+#endif
+            if (!dn_ran_on_gpu) {
             if (!(st = gemm_tensor_ref(lr_ref.attn_qkv_gate, layer_in_batch_.data(), qkv_gate_batch_.data(), batch_m, conv_dim + val_dim, hs)).is_ok()) return st;
             if (!(st = gemm_tensor_ref(lr_ref.ssm_beta_alpha, layer_in_batch_.data(), beta_alpha_batch_.data(), batch_m, qwen_cfg_.linear_num_value_heads * 2u, hs)).is_ok()) return st;
             if (prof_prefill) active_profile_.prefill_deltanet_proj_ms += elapsed_ms(t_dp0);
@@ -2344,6 +2424,7 @@ Status Qwen4Engine::forward_tokens_batch(
             if (!(st = gemm_tensor_ref(lr_ref.ssm_out, ssm_val_batch_.data(), attn_out_batch_.data(), batch_m, hs, val_dim)).is_ok()) return st;
             if (prof_prefill) active_profile_.prefill_deltanet_proj_ms += elapsed_ms(t_dp1);
             if (prof_prefill) active_profile_.prefill_deltanet_ms += elapsed_ms(t_dn0);
+            }
         }
 
         run_hc_combine_batch(attn_out_batch_);
@@ -2943,6 +3024,9 @@ Result<std::string> Qwen4Engine::generate(
             // Rollback rejected draft state if acc < m_drafts
             if (acc < m_drafts) {
                 restore_mtp_checkpoint(acc, pos + 1u + acc, hist_base + 1u + acc);
+            }
+            if (gpu_dn_ && gpu_dn_states_synced_) {
+                gpu_dn_->commit(acc);
             }
             const u32 mtp_keep = (std::min<u32>)(mtp_kv_state_.seq_len, mtp_kv_base + 1u + acc);
             mtp_kv_state_.seq_len = mtp_keep;

@@ -8,6 +8,7 @@
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/cuda/cuda_backend.hpp"
+#include "wininfer/cuda/cuda_deltanet.hpp"
 #include "wininfer/dflash2/dflash2_engine.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
@@ -354,6 +355,8 @@ private:
     std::unique_ptr<ple::PlePager> ple_pager_;
     std::unique_ptr<hypercache::HyperCacheManager> hypercache_;
     std::unique_ptr<cuda::CudaBackend> cuda_;
+    std::unique_ptr<cuda::GpuDeltaNet> gpu_dn_;
+    bool gpu_dn_states_synced_ = false;
     std::unique_ptr<scheduler::HybridScheduler> scheduler_;
 
     // Pre-resolved tensor views (zero per-token string/map lookups)
