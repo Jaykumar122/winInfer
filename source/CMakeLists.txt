@@ -284,3 +284,7 @@ add_test(NAME wininfer_test_prefix_cache COMMAND wininfer_test_prefix_cache)
 add_executable(wininfer_test_serve_protocol tests/test_serve_protocol.cpp)
 target_link_libraries(wininfer_test_serve_protocol PRIVATE wininfer_core)
 add_test(NAME wininfer_test_serve_protocol COMMAND wininfer_test_serve_protocol $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_serve_warm tests/test_serve_warm.cpp)
+target_link_libraries(wininfer_test_serve_warm PRIVATE wininfer_core)
+add_test(NAME wininfer_test_serve_warm COMMAND wininfer_test_serve_warm $<TARGET_FILE:wininfer_cli>)

@@ -702,12 +702,46 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    native_options.wgpu_options.wgpu_setup =
-        eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
-            instance_descriptor: eframe::wgpu::InstanceDescriptor::default(),
+    native_options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(
+        eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: eframe::wgpu::InstanceDescriptor {
+                backends: eframe::wgpu::Backends::all(),
+                ..Default::default()
+            },
             power_preference: eframe::wgpu::PowerPreference::LowPower,
+            native_adapter_selector: Some(std::sync::Arc::new(|adapters, _surface| {
+                for a in adapters {
+                    let info = a.get_info();
+                    eprintln!(
+                        "[wininfer-ide] candidate adapter: {} (vendor=0x{:04x}, type={:?}, backend={:?})",
+                        info.name, info.vendor, info.device_type, info.backend
+                    );
+                }
+                // Explicitly avoid NVIDIA (0x10de) so GTX 1650 VRAM stays reserved for WinInfer.
+                let pick = adapters
+                    .iter()
+                    .find(|a| {
+                        let info = a.get_info();
+                        info.vendor != 0x10de
+                            && info.device_type == eframe::wgpu::DeviceType::IntegratedGpu
+                    })
+                    .or_else(|| adapters.iter().find(|a| a.get_info().vendor != 0x10de))
+                    .or_else(|| adapters.first());
+                match pick {
+                    Some(adapter) => {
+                        let info = adapter.get_info();
+                        eprintln!(
+                            "[wininfer-ide] selected adapter: {} (vendor=0x{:04x}, type={:?}, backend={:?})",
+                            info.name, info.vendor, info.device_type, info.backend
+                        );
+                        Ok(adapter.clone())
+                    }
+                    None => Err("no compatible wgpu adapter found".to_string()),
+                }
+            })),
             ..Default::default()
-        });
+        },
+    );
 
     eframe::run_native(
         "WinInfer IDE",

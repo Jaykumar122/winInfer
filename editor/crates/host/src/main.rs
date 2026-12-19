@@ -208,6 +208,59 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
         return;
     }
 
+    if method == "POST" && path == "/v1/warm" {
+        let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+            write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"error": {"message": "invalid warm JSON"}}),
+            );
+            return;
+        };
+        let session = val
+            .get("session")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let prompt = val
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let req_id = format!("warm-{}", state.req_seq.fetch_add(1, Ordering::Relaxed) + 1);
+
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        if stream.write_all(hdr.as_bytes()).is_err() {
+            return;
+        }
+        let _ = stream.flush();
+
+        let mut engine = state.engine.lock().unwrap();
+        if engine
+            .send_json(&json!({"op": "warm", "id": req_id, "session": session, "prompt": prompt}))
+            .is_err()
+        {
+            let _ = write_sse(
+                &mut stream,
+                r#"{"error":{"message":"engine write failed"}}"#,
+            );
+            return;
+        }
+        loop {
+            let Ok(ev) = engine.read_json() else {
+                let _ = write_sse(&mut stream, r#"{"error":{"message":"engine read failed"}}"#);
+                break;
+            };
+            let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
+            let _ = write_sse(&mut stream, &json!({"wininfer": ev}).to_string());
+            if kind == "warm_done" || kind == "error" {
+                let _ = write_sse(&mut stream, "[DONE]");
+                break;
+            }
+        }
+        return;
+    }
+
     if method == "POST" && path == "/v1/chat/completions" {
         let Ok(req) = serde_json::from_slice::<ChatRequest>(&body) else {
             write_json_response(
@@ -250,7 +303,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             };
             let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
             match kind {
-                "started" => {
+                "started" | "prefill_progress" => {
                     let payload = json!({"wininfer": ev}).to_string();
                     if !write_sse(&mut stream, &payload) {
                         break;

@@ -169,4 +169,64 @@ mod tests {
             .content
             .contains("short question"));
     }
+
+    #[test]
+    fn byte_identical_for_identical_inputs() {
+        let input = PackInput {
+            system_prompt: "You are WinInfer.".into(),
+            repo_map: vec!["z.rs".into(), "a.rs".into()],
+            pinned_files: vec![
+                FileSnippet {
+                    rel_path: "b.rs".into(),
+                    content: "pub fn b() {}".into(),
+                },
+                FileSnippet {
+                    rel_path: "a.rs".into(),
+                    content: "pub fn a() {}".into(),
+                },
+            ],
+            history: vec![ChatMessage::user("hi"), ChatMessage::assistant("hello")],
+            current_file: Some(FileSnippet {
+                rel_path: "main.rs".into(),
+                content: "fn main() {}".into(),
+            }),
+            question: "refactor".into(),
+            token_budget: 4_000,
+        };
+        let p1 = pack_context(&input);
+        let p2 = pack_context(&input);
+        assert_eq!(p1.messages, p2.messages);
+        assert_eq!(p1.estimated_tokens, p2.estimated_tokens);
+        assert_eq!(p1.truncated, p2.truncated);
+    }
+
+    #[test]
+    fn editing_current_file_does_not_shift_prefix() {
+        let base = PackInput {
+            system_prompt: "sys".into(),
+            repo_map: vec!["src/lib.rs".into()],
+            pinned_files: vec![FileSnippet {
+                rel_path: "Cargo.toml".into(),
+                content: "[package]".into(),
+            }],
+            history: vec![ChatMessage::user("q1"), ChatMessage::assistant("a1")],
+            current_file: Some(FileSnippet {
+                rel_path: "src/lib.rs".into(),
+                content: "pub fn v1() {}".into(),
+            }),
+            question: "review".into(),
+            token_budget: 4_000,
+        };
+        let mut edited = base.clone();
+        edited.current_file = Some(FileSnippet {
+            rel_path: "src/lib.rs".into(),
+            content: "pub fn v2_longer_implementation() -> u32 { 42 }".into(),
+        });
+        let p1 = pack_context(&base);
+        let p2 = pack_context(&edited);
+        assert_eq!(
+            &p1.messages[..p1.messages.len() - 1],
+            &p2.messages[..p2.messages.len() - 1]
+        );
+    }
 }

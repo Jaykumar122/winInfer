@@ -7,6 +7,10 @@
 #include "wininfer/runtime/qwen4_engine.hpp"
 #include "wininfer/sampler/sampler.hpp"
 
+#ifdef WININFER_ENABLE_CUDA
+#include <cuda_runtime.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -436,12 +440,23 @@ struct ServeState {
         std::cout << json_line << '\n' << std::flush;
     }
 
+    static uint64_t query_vram_free_mib() {
+#ifdef WININFER_ENABLE_CUDA
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+            return static_cast<uint64_t>(free_b / (1024ULL * 1024ULL));
+        }
+#endif
+        return 0;
+    }
+
     void emit_ready() {
         std::ostringstream oss;
         oss << "{\"event\":\"ready\",\"protocol\":1,\"mock\":"
             << (mock ? "true" : "false")
             << ",\"model\":\"" << json_escape(model_name)
-            << "\",\"capabilities\":[\"generate\",\"cancel\",\"stats\",\"snapshot_save\",\"snapshot_load\",\"shutdown\"]}";
+            << "\",\"vram_free_mib\":" << query_vram_free_mib()
+            << ",\"capabilities\":[\"generate\",\"warm\",\"cancel\",\"stats\",\"snapshot_save\",\"snapshot_load\",\"shutdown\"]}";
         emit(oss.str());
     }
 
@@ -654,6 +669,68 @@ void handle_generate_real(ServeState& st, const JsonValue& req) {
     st.emit(done.str());
 }
 
+void handle_warm_mock(ServeState& st, const JsonValue& req) {
+    const std::string id = get_string(req, "id", "warm-0");
+    const std::string session = get_string(req, "session", "default");
+    const std::string prompt = get_string(req, "prompt", "");
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto prompt_words = split_words(prompt);
+    const size_t prompt_tokens = std::max<size_t>(1, prompt_words.size());
+    size_t reused_tokens = 0;
+    {
+        std::lock_guard<std::mutex> lk(st.state_mu);
+        auto& prev = st.session_tokens[session];
+        const size_t lim = std::min(prev.size(), prompt_words.size());
+        while (reused_tokens < lim && prev[reused_tokens] == prompt_words[reused_tokens]) {
+            ++reused_tokens;
+        }
+        prev = prompt_words;
+    }
+    const size_t prefill_tokens = prompt_tokens > reused_tokens ? (prompt_tokens - reused_tokens) : 0;
+
+    // Emit prefill_progress event(s)
+    const size_t step = 128;
+    for (size_t done = std::min(step, prefill_tokens); done < prefill_tokens; done += step) {
+        if (st.is_cancelled(id)) break;
+        const double ms = std::max(0.01, std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count());
+        const double tok_s = static_cast<double>(done) / (ms * 1e-3);
+        const double eta_s = tok_s > 0.0 ? static_cast<double>(prefill_tokens - done) / tok_s : 0.0;
+        std::ostringstream prog;
+        prog << std::fixed << std::setprecision(2)
+             << "{\"event\":\"prefill_progress\",\"id\":\"" << json_escape(id)
+             << "\",\"done\":" << done
+             << ",\"total\":" << prefill_tokens
+             << ",\"tok_s\":" << tok_s
+             << ",\"eta_s\":" << eta_s << "}";
+        st.emit(prog.str());
+    }
+    {
+        const double ms = std::max(0.01, std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count());
+        const double tok_s = static_cast<double>(prefill_tokens) / (ms * 1e-3);
+        std::ostringstream prog;
+        prog << std::fixed << std::setprecision(2)
+             << "{\"event\":\"prefill_progress\",\"id\":\"" << json_escape(id)
+             << "\",\"done\":" << prefill_tokens
+             << ",\"total\":" << prefill_tokens
+             << ",\"tok_s\":" << tok_s
+             << ",\"eta_s\":0.00}";
+        st.emit(prog.str());
+
+        std::ostringstream done;
+        done << std::fixed << std::setprecision(2)
+             << "{\"event\":\"warm_done\",\"id\":\"" << json_escape(id)
+             << "\",\"session\":\"" << json_escape(session)
+             << "\",\"prompt_tokens\":" << prompt_tokens
+             << ",\"reused_tokens\":" << reused_tokens
+             << ",\"prefill_tokens\":" << prefill_tokens
+             << ",\"elapsed_ms\":" << ms << "}";
+        st.emit(done.str());
+    }
+}
+
 void worker_loop(ServeState& st) {
     while (true) {
         JsonValue req;
@@ -673,6 +750,16 @@ void worker_loop(ServeState& st) {
                 handle_generate_mock(st, req);
             } else {
                 handle_generate_real(st, req);
+            }
+        } else if (op == "warm") {
+            if (st.mock) {
+                handle_warm_mock(st, req);
+            } else {
+                const std::string id = get_string(req, "id", "warm-0");
+                const std::string session = get_string(req, "session", "default");
+                st.emit("{\"event\":\"warm_done\",\"id\":\"" + json_escape(id)
+                    + "\",\"session\":\"" + json_escape(session)
+                    + "\",\"prompt_tokens\":0,\"reused_tokens\":0,\"prefill_tokens\":0,\"elapsed_ms\":0.00}");
             }
         }
     }
@@ -746,7 +833,7 @@ int cmd_serve(int argc, char** argv) {
 
         if (op == "hello") {
             st.emit_ready();
-        } else if (op == "generate") {
+        } else if (op == "generate" || op == "warm") {
             {
                 std::lock_guard<std::mutex> lk(st.state_mu);
                 st.work_queue.push_back(std::move(req));
