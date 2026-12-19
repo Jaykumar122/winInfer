@@ -160,6 +160,7 @@ endif()
 # CLI
 add_executable(wininfer_cli
     src/cli/main.cpp
+    src/cli/serve_cmd.cpp
 )
 target_link_libraries(wininfer_cli PRIVATE wininfer_runtime)
 
@@ -279,3 +280,7 @@ add_test(NAME wininfer_test_longctx_kv COMMAND wininfer_test_longctx_kv)
 add_executable(wininfer_test_prefix_cache tests/test_prefix_cache.cpp)
 target_link_libraries(wininfer_test_prefix_cache PRIVATE wininfer_core)
 add_test(NAME wininfer_test_prefix_cache COMMAND wininfer_test_prefix_cache)
+
+add_executable(wininfer_test_serve_protocol tests/test_serve_protocol.cpp)
+target_link_libraries(wininfer_test_serve_protocol PRIVATE wininfer_core)
+add_test(NAME wininfer_test_serve_protocol COMMAND wininfer_test_serve_protocol $<TARGET_FILE:wininfer_cli>)

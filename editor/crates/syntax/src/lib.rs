@@ -1,0 +1,451 @@
+//! Fast incremental line-based syntax highlighter for Rust, C/C++, Python, TOML, JSON, Markdown.
+
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Cpp,
+    Python,
+    Toml,
+    Json,
+    Markdown,
+    Plain,
+}
+
+impl Language {
+    pub fn from_path(path: &Path) -> Self {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("rs") => Self::Rust,
+            Some("c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" | "cu" | "cuh") => Self::Cpp,
+            Some("py" | "pyi") => Self::Python,
+            Some("toml") => Self::Toml,
+            Some("json" | "jsonl") => Self::Json,
+            Some("md" | "markdown") => Self::Markdown,
+            _ => Self::Plain,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Cpp => "C/C++",
+            Self::Python => "Python",
+            Self::Toml => "TOML",
+            Self::Json => "JSON",
+            Self::Markdown => "Markdown",
+            Self::Plain => "Plain Text",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Plain,
+    Keyword,
+    Type,
+    String,
+    Number,
+    Comment,
+    Punctuation,
+    Heading,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: TokenKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LineState {
+    pub in_block_comment: bool,
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_ident_cont(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_keyword(lang: Language, word: &str) -> bool {
+    match lang {
+        Language::Rust => matches!(
+            word,
+            "fn" | "let"
+                | "mut"
+                | "pub"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "trait"
+                | "use"
+                | "mod"
+                | "if"
+                | "else"
+                | "match"
+                | "for"
+                | "while"
+                | "loop"
+                | "return"
+                | "break"
+                | "continue"
+                | "async"
+                | "await"
+                | "where"
+                | "const"
+                | "static"
+                | "type"
+                | "true"
+                | "false"
+                | "unsafe"
+                | "ref"
+                | "move"
+                | "self"
+                | "Self"
+                | "super"
+                | "crate"
+                | "in"
+                | "as"
+        ),
+        Language::Cpp => matches!(
+            word,
+            "int"
+                | "float"
+                | "double"
+                | "char"
+                | "bool"
+                | "void"
+                | "auto"
+                | "const"
+                | "constexpr"
+                | "static"
+                | "struct"
+                | "class"
+                | "enum"
+                | "namespace"
+                | "template"
+                | "typename"
+                | "using"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "switch"
+                | "case"
+                | "return"
+                | "break"
+                | "continue"
+                | "true"
+                | "false"
+                | "nullptr"
+                | "public"
+                | "private"
+                | "protected"
+                | "virtual"
+                | "override"
+                | "noexcept"
+        ),
+        Language::Python => matches!(
+            word,
+            "def"
+                | "class"
+                | "import"
+                | "from"
+                | "as"
+                | "if"
+                | "elif"
+                | "else"
+                | "for"
+                | "while"
+                | "return"
+                | "yield"
+                | "with"
+                | "try"
+                | "except"
+                | "finally"
+                | "raise"
+                | "pass"
+                | "break"
+                | "continue"
+                | "and"
+                | "or"
+                | "not"
+                | "in"
+                | "is"
+                | "True"
+                | "False"
+                | "None"
+                | "lambda"
+                | "async"
+                | "await"
+        ),
+        Language::Toml | Language::Json => matches!(word, "true" | "false" | "null"),
+        Language::Markdown | Language::Plain => false,
+    }
+}
+
+fn is_type_name(lang: Language, word: &str) -> bool {
+    match lang {
+        Language::Rust => {
+            matches!(
+                word,
+                "u8" | "u16"
+                    | "u32"
+                    | "u64"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "isize"
+                    | "f32"
+                    | "f64"
+                    | "bool"
+                    | "char"
+                    | "str"
+                    | "String"
+                    | "Vec"
+                    | "Option"
+                    | "Result"
+                    | "Box"
+                    | "Arc"
+            )
+        }
+        Language::Cpp => word.ends_with("_t") || matches!(word, "string" | "vector" | "size_t"),
+        _ => false,
+    }
+}
+
+pub fn highlight_line(
+    lang: Language,
+    line: &str,
+    mut state: LineState,
+) -> (Vec<HighlightSpan>, LineState) {
+    let mut spans = Vec::new();
+    if lang == Language::Plain || line.is_empty() {
+        return (spans, state);
+    }
+
+    if lang == Language::Markdown && line.trim_start().starts_with('#') {
+        spans.push(HighlightSpan {
+            start: 0,
+            end: line.len(),
+            kind: TokenKind::Heading,
+        });
+        return (spans, state);
+    }
+
+    let bytes = line.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if state.in_block_comment {
+            if let Some(rel) = line[i..].find("*/") {
+                let end = i + rel + 2;
+                spans.push(HighlightSpan {
+                    start: i,
+                    end,
+                    kind: TokenKind::Comment,
+                });
+                state.in_block_comment = false;
+                i = end;
+            } else {
+                spans.push(HighlightSpan {
+                    start: i,
+                    end: line.len(),
+                    kind: TokenKind::Comment,
+                });
+                break;
+            }
+            continue;
+        }
+
+        let b = bytes[i];
+        // Line comments
+        if matches!(lang, Language::Rust | Language::Cpp)
+            && b == b'/'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'/'
+        {
+            spans.push(HighlightSpan {
+                start: i,
+                end: line.len(),
+                kind: TokenKind::Comment,
+            });
+            break;
+        }
+        if matches!(lang, Language::Rust | Language::Cpp)
+            && b == b'/'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'*'
+        {
+            if let Some(rel) = line[i + 2..].find("*/") {
+                let end = i + 2 + rel + 2;
+                spans.push(HighlightSpan {
+                    start: i,
+                    end,
+                    kind: TokenKind::Comment,
+                });
+                i = end;
+                continue;
+            } else {
+                spans.push(HighlightSpan {
+                    start: i,
+                    end: line.len(),
+                    kind: TokenKind::Comment,
+                });
+                state.in_block_comment = true;
+                break;
+            }
+        }
+        if matches!(lang, Language::Python | Language::Toml) && b == b'#' {
+            spans.push(HighlightSpan {
+                start: i,
+                end: line.len(),
+                kind: TokenKind::Comment,
+            });
+            break;
+        }
+
+        // Strings
+        if b == b'"' || (lang == Language::Python && b == b'\'') {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(HighlightSpan {
+                start,
+                end: i,
+                kind: TokenKind::String,
+            });
+            continue;
+        }
+
+        // Numbers
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            spans.push(HighlightSpan {
+                start,
+                end: i,
+                kind: TokenKind::Number,
+            });
+            continue;
+        }
+
+        // Identifiers / keywords
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        if is_ident_start(ch) {
+            let start = i;
+            i += ch.len_utf8();
+            while i < line.len() {
+                let nc = line[i..].chars().next().unwrap_or(' ');
+                if is_ident_cont(nc) {
+                    i += nc.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &line[start..i];
+            if is_keyword(lang, word) {
+                spans.push(HighlightSpan {
+                    start,
+                    end: i,
+                    kind: TokenKind::Keyword,
+                });
+            } else if is_type_name(lang, word) {
+                spans.push(HighlightSpan {
+                    start,
+                    end: i,
+                    kind: TokenKind::Type,
+                });
+            }
+            continue;
+        }
+
+        i += ch.len_utf8();
+    }
+
+    (spans, state)
+}
+
+pub fn highlight_document(lang: Language, text: &str) -> Vec<Vec<HighlightSpan>> {
+    let mut state = LineState::default();
+    text.split('\n')
+        .map(|line| {
+            let (spans, next) = highlight_line(lang, line, state);
+            state = next;
+            spans
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_detection() {
+        assert_eq!(Language::from_path(Path::new("main.rs")), Language::Rust);
+        assert_eq!(Language::from_path(Path::new("ops.cpp")), Language::Cpp);
+        assert_eq!(Language::from_path(Path::new("app.py")), Language::Python);
+        assert_eq!(Language::from_path(Path::new("Cargo.toml")), Language::Toml);
+        assert_eq!(Language::from_path(Path::new("cfg.json")), Language::Json);
+        assert_eq!(
+            Language::from_path(Path::new("README.md")),
+            Language::Markdown
+        );
+        assert_eq!(Language::from_path(Path::new("notes.xyz")), Language::Plain);
+    }
+
+    #[test]
+    fn rust_multiline_comment_state() {
+        let lines = highlight_document(Language::Rust, "/* start\nend */ fn main() {}");
+        assert_eq!(lines[0][0].kind, TokenKind::Comment);
+        assert_eq!(lines[1][0].kind, TokenKind::Comment);
+        assert_eq!(lines[1][1].kind, TokenKind::Keyword);
+    }
+
+    #[test]
+    fn python_and_json_highlight() {
+        let (spans, _) = highlight_line(
+            Language::Python,
+            "def f(): return \"hi\" # c",
+            LineState::default(),
+        );
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(spans.iter().any(|s| s.kind == TokenKind::String));
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Comment));
+
+        let (jspans, _) = highlight_line(
+            Language::Json,
+            "{\"ok\": true, \"n\": 42}",
+            LineState::default(),
+        );
+        assert!(jspans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(jspans.iter().any(|s| s.kind == TokenKind::Number));
+    }
+}

@@ -1,6 +1,7 @@
 // WinInfer CLI Entrypoint
 // Owner: Agent A (Architecture and Integration)
 
+#include "serve_cmd.hpp"
 #include "wininfer/core/status.hpp"
 #include "wininfer/diagnostics/hardware_info.hpp"
 #include "wininfer/diagnostics/logger.hpp"
@@ -792,6 +793,9 @@ int main(int argc, char** argv) {
     }
     if (cmd == "run") {
         return cmd_run(argc, argv);
+    }
+    if (cmd == "serve") {
+        return wininfer::cli::cmd_serve(argc, argv);
     }
 
     diag::Logger::instance().log(diag::LogLevel::Error, "CLI",

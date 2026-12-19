@@ -1,0 +1,11 @@
+[package]
+name = "context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+llm = { path = "../llm" }
+
+[lints]
+workspace = true
