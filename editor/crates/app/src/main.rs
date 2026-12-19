@@ -316,6 +316,8 @@ struct AppState {
     recent_projects: Vec<PathBuf>,
     new_entry_kind: Option<bool>,
     new_entry_name: String,
+    code_font_size: f32,
+    word_wrap: bool,
 }
 
 impl AppState {
@@ -438,6 +440,8 @@ impl AppState {
             recent_projects: Self::load_recent_projects(),
             new_entry_kind: None,
             new_entry_name: String::new(),
+            code_font_size: 12.0,
+            word_wrap: false,
         };
 
         if let Some(first) = app
@@ -879,12 +883,54 @@ impl AppState {
             self.show_settings = false;
             self.agent_focus_mode = false;
         }
+        if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::Z)) {
+            self.word_wrap = !self.word_wrap;
+            for t in &mut self.tabs {
+                t.cached_galley = None;
+            }
+            self.status_msg = format!(
+                "Word wrap: {}",
+                if self.word_wrap { "ON" } else { "OFF" }
+            );
+        }
         let (ctrl, shift) =
             ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         if !ctrl {
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::K)) {
+        if ctx.input(|i| i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus)) {
+            self.code_font_size = (self.code_font_size + 1.0).min(24.0);
+            for t in &mut self.tabs {
+                t.cached_galley = None;
+            }
+            self.status_msg = format!("Font size: {:.0}px", self.code_font_size);
+        } else if ctx.input(|i| i.key_pressed(Key::Minus)) {
+            self.code_font_size = (self.code_font_size - 1.0).max(9.0);
+            for t in &mut self.tabs {
+                t.cached_galley = None;
+            }
+            self.status_msg = format!("Font size: {:.0}px", self.code_font_size);
+        } else if ctx.input(|i| i.key_pressed(Key::Num0)) {
+            self.code_font_size = 12.0;
+            for t in &mut self.tabs {
+                t.cached_galley = None;
+            }
+            self.status_msg = "Font size: 12px (reset)".to_string();
+        } else if ctx.input(|i| i.key_pressed(Key::W)) {
+            if let Some(ci) = self.active_tab {
+                self.tabs.remove(ci);
+                self.active_tab = if self.tabs.is_empty() {
+                    None
+                } else {
+                    Some(ci.min(self.tabs.len() - 1))
+                };
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::Tab)) {
+            if !self.tabs.is_empty() {
+                let cur = self.active_tab.unwrap_or(0);
+                self.active_tab = Some((cur + 1) % self.tabs.len());
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::K)) {
             self.show_palette = !self.show_palette;
             self.palette_query.clear();
             self.palette_selected = 0;
@@ -976,6 +1022,30 @@ impl AppState {
             "Toggle agent panel" => self.right_panel_open = !self.right_panel_open,
             "Toggle focus mode" => self.focus_mode = !self.focus_mode,
             "Toggle agent focus mode" => self.agent_focus_mode = !self.agent_focus_mode,
+            "Toggle word wrap" => {
+                self.word_wrap = !self.word_wrap;
+                for t in &mut self.tabs {
+                    t.cached_galley = None;
+                }
+            }
+            "Zoom in" => {
+                self.code_font_size = (self.code_font_size + 1.0).min(24.0);
+                for t in &mut self.tabs {
+                    t.cached_galley = None;
+                }
+            }
+            "Zoom out" => {
+                self.code_font_size = (self.code_font_size - 1.0).max(9.0);
+                for t in &mut self.tabs {
+                    t.cached_galley = None;
+                }
+            }
+            "Reset zoom" => {
+                self.code_font_size = 12.0;
+                for t in &mut self.tabs {
+                    t.cached_galley = None;
+                }
+            }
             _ => {}
         }
         self.show_palette = false;
@@ -3018,11 +3088,13 @@ impl eframe::App for AppState {
                                 .max_height(code_h)
                                 .show(ui, |ui| {
                                     if let Some(idx) = self.active_tab {
+                                        let code_sz = self.code_font_size;
+                                        let wrap_on = self.word_wrap;
                                         let tab = &mut self.tabs[idx];
                                         let lang = tab.lang;
                                         let cached = &mut tab.cached_galley;
                                         let mut layouter =
-                                            |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                                            |ui: &egui::Ui, string: &str, wrap_width: f32| {
                                                 let h = fast_hash_str(string);
                                                 if let Some((ch, ref galley)) = *cached {
                                                     if ch == h {
@@ -3030,8 +3102,12 @@ impl eframe::App for AppState {
                                                     }
                                                 }
                                                 let mut job = egui::text::LayoutJob::default();
-                                                job.wrap.max_width = f32::INFINITY;
-                                                let font = theme::code_font(12.0);
+                                                job.wrap.max_width = if wrap_on {
+                                                    wrap_width
+                                                } else {
+                                                    f32::INFINITY
+                                                };
+                                                let font = theme::code_font(code_sz);
                                                 let default_fmt = egui::TextFormat::simple(
                                                     font.clone(),
                                                     theme::TEXT_BODY,
@@ -3115,14 +3191,14 @@ impl eframe::App for AppState {
                                                 ui.add_space(6.0);
                                                 ui.label(
                                                     RichText::new(&tab.cached_gutter.1)
-                                                        .font(theme::code_font(12.0))
+                                                        .font(theme::code_font(code_sz))
                                                         .color(theme::LINE_GUTTER_TEXT),
                                                 );
                                                 ui.add_space(4.0);
                                             }
                                             let resp = ui.add(
                                                 TextEdit::multiline(&mut tab.text_shadow)
-                                                    .font(theme::code_font(12.0))
+                                                    .font(theme::code_font(code_sz))
                                                     .code_editor()
                                                     .frame(false)
                                                     .desired_width(f32::INFINITY)
@@ -3580,6 +3656,10 @@ impl eframe::App for AppState {
                 "Toggle agent panel",
                 "Toggle focus mode",
                 "Toggle agent focus mode",
+                "Toggle word wrap",
+                "Zoom in",
+                "Zoom out",
+                "Reset zoom",
             ];
             let q = self.palette_query.to_ascii_lowercase();
             let filtered: Vec<&str> = actions
