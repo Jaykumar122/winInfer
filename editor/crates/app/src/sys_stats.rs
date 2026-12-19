@@ -1,7 +1,6 @@
 //! Ultra-lightweight background system metrics collector (CPU, RAM, GPU, SSD MB/s).
-//! Uses native Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`), PDH (`pdh.dll`) for SSD MB/s,
-//! and dynamically loaded `nvml.dll` for GPU utilization — **zero subprocess spawns**,
-//! **~0.05 ms CPU**, and **0 MB overhead** (vs. spawning `powershell` + `nvidia-smi` every 1.5s).
+//! Uses only Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`) + PDH (`pdh.dll`) for SSD MB/s
+//! and GPU 3D utilization. **Zero subprocess spawns** and **no 25 MB `nvml.dll` load**.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,22 +68,12 @@ mod imp {
         double_value: f64,
     }
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct NvmlUtilization {
-        gpu: u32,
-        memory: u32,
-    }
-
     const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
 
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
         fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
-        fn LoadLibraryA(name: *const std::ffi::c_char) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, proc_name: *const std::ffi::c_char) -> *mut c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
     #[link(name = "pdh")]
@@ -139,156 +128,100 @@ mod imp {
         None
     }
 
-    /// Zero-subprocess PDH counter for `\LogicalDisk(D:)\Disk Bytes/sec`.
-    pub struct PdhDiskMonitor {
+    /// Single zero-subprocess PDH query for SSD MB/s + GPU 3D utilization (saves ~25 MB vs `nvml.dll`).
+    pub struct PdhMonitor {
         query: *mut c_void,
-        counter: *mut c_void,
-        primed: bool,
+        disk_counter: *mut c_void,
+        gpu_counter: *mut c_void,
     }
 
-    impl PdhDiskMonitor {
+    impl PdhMonitor {
         pub fn new() -> Option<Self> {
             let mut query: *mut c_void = ptr::null_mut();
-            let mut counter: *mut c_void = ptr::null_mut();
-            let path: Vec<u16> = "\\LogicalDisk(D:)\\Disk Bytes/sec\0".encode_utf16().collect();
+            let mut disk_counter: *mut c_void = ptr::null_mut();
+            let mut gpu_counter: *mut c_void = ptr::null_mut();
+            let disk_path: Vec<u16> = "\\LogicalDisk(D:)\\Disk Bytes/sec\0"
+                .encode_utf16()
+                .collect();
+            let gpu_path: Vec<u16> = "\\GPU Engine(*engtype_3D)\\Utilization Percentage\0"
+                .encode_utf16()
+                .collect();
             unsafe {
                 if PdhOpenQueryW(ptr::null(), 0, &mut query) != 0 || query.is_null() {
                     return None;
                 }
-                if PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) != 0
-                    || counter.is_null()
-                {
+                let _ = PdhAddEnglishCounterW(query, disk_path.as_ptr(), 0, &mut disk_counter);
+                let _ = PdhAddEnglishCounterW(query, gpu_path.as_ptr(), 0, &mut gpu_counter);
+                if disk_counter.is_null() && gpu_counter.is_null() {
                     PdhCloseQuery(query);
                     return None;
                 }
-                // Initial sample primes rate counters.
                 let _ = PdhCollectQueryData(query);
             }
             Some(Self {
                 query,
-                counter,
-                primed: true,
+                disk_counter,
+                gpu_counter,
             })
         }
 
-        pub fn read_mb_s(&mut self) -> f32 {
-            if !self.primed {
-                return 0.0;
-            }
-            let mut val = PdhFmtCounterValue {
-                c_status: 0,
-                double_value: 0.0,
-            };
+        pub fn sample(&mut self) -> (f32, f32) {
             unsafe {
                 if PdhCollectQueryData(self.query) != 0 {
-                    return 0.0;
+                    return (0.0, 0.0);
                 }
-                if PdhGetFormattedCounterValue(
-                    self.counter,
-                    PDH_FMT_DOUBLE,
-                    ptr::null_mut(),
-                    &mut val,
-                ) != 0
-                {
-                    return 0.0;
-                }
-            }
-            if val.double_value.is_finite() && val.double_value >= 0.0 {
-                (val.double_value / (1024.0 * 1024.0)) as f32
-            } else {
-                0.0
+                let ssd_mb_s = if !self.disk_counter.is_null() {
+                    let mut val = PdhFmtCounterValue {
+                        c_status: 0,
+                        double_value: 0.0,
+                    };
+                    if PdhGetFormattedCounterValue(
+                        self.disk_counter,
+                        PDH_FMT_DOUBLE,
+                        ptr::null_mut(),
+                        &mut val,
+                    ) == 0
+                        && val.double_value.is_finite()
+                        && val.double_value >= 0.0
+                    {
+                        (val.double_value / (1024.0 * 1024.0)) as f32
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                let gpu_pct = if !self.gpu_counter.is_null() {
+                    let mut val = PdhFmtCounterValue {
+                        c_status: 0,
+                        double_value: 0.0,
+                    };
+                    if PdhGetFormattedCounterValue(
+                        self.gpu_counter,
+                        PDH_FMT_DOUBLE,
+                        ptr::null_mut(),
+                        &mut val,
+                    ) == 0
+                        && val.double_value.is_finite()
+                        && val.double_value >= 0.0
+                    {
+                        (val.double_value as f32).clamp(0.0, 100.0)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                (ssd_mb_s, gpu_pct)
             }
         }
     }
 
-    impl Drop for PdhDiskMonitor {
+    impl Drop for PdhMonitor {
         fn drop(&mut self) {
             if !self.query.is_null() {
                 unsafe {
                     PdhCloseQuery(self.query);
-                }
-            }
-        }
-    }
-
-    type NvmlInitFn = unsafe extern "C" fn() -> i32;
-    type NvmlShutdownFn = unsafe extern "C" fn() -> i32;
-    type NvmlGetHandleFn = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
-    type NvmlGetUtilFn = unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> i32;
-
-    /// Zero-subprocess NVML GPU utilization reader (loads `nvml.dll` once).
-    pub struct NvmlGpuMonitor {
-        module: *mut c_void,
-        device: *mut c_void,
-        get_util: NvmlGetUtilFn,
-        shutdown: Option<NvmlShutdownFn>,
-    }
-
-    impl NvmlGpuMonitor {
-        pub fn new() -> Option<Self> {
-            unsafe {
-                let module = LoadLibraryA(c"nvml.dll".as_ptr());
-                if module.is_null() {
-                    return None;
-                }
-                let init_sym = GetProcAddress(module, c"nvmlInit_v2".as_ptr());
-                let handle_sym = GetProcAddress(module, c"nvmlDeviceGetHandleByIndex_v2".as_ptr());
-                let util_sym = GetProcAddress(module, c"nvmlDeviceGetUtilizationRates".as_ptr());
-                let shutdown_sym = GetProcAddress(module, c"nvmlShutdown".as_ptr());
-                if init_sym.is_null() || handle_sym.is_null() || util_sym.is_null() {
-                    FreeLibrary(module);
-                    return None;
-                }
-                let init: NvmlInitFn = std::mem::transmute(init_sym);
-                let get_handle: NvmlGetHandleFn = std::mem::transmute(handle_sym);
-                let get_util: NvmlGetUtilFn = std::mem::transmute(util_sym);
-                let shutdown: Option<NvmlShutdownFn> = if shutdown_sym.is_null() {
-                    None
-                } else {
-                    Some(std::mem::transmute::<*mut c_void, NvmlShutdownFn>(
-                        shutdown_sym,
-                    ))
-                };
-                if init() != 0 {
-                    FreeLibrary(module);
-                    return None;
-                }
-                let mut device: *mut c_void = ptr::null_mut();
-                if get_handle(0, &mut device) != 0 || device.is_null() {
-                    if let Some(sd) = shutdown {
-                        sd();
-                    }
-                    FreeLibrary(module);
-                    return None;
-                }
-                Some(Self {
-                    module,
-                    device,
-                    get_util,
-                    shutdown,
-                })
-            }
-        }
-
-        pub fn read_gpu_pct(&self) -> f32 {
-            let mut util = NvmlUtilization::default();
-            unsafe {
-                if (self.get_util)(self.device, &mut util) == 0 {
-                    return (util.gpu as f32).clamp(0.0, 100.0);
-                }
-            }
-            0.0
-        }
-    }
-
-    impl Drop for NvmlGpuMonitor {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(sd) = self.shutdown {
-                    sd();
-                }
-                if !self.module.is_null() {
-                    FreeLibrary(self.module);
                 }
             }
         }
@@ -305,8 +238,7 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
         #[cfg(windows)]
         {
             let mut prev = imp::read_cpu_times();
-            let mut disk_mon = imp::PdhDiskMonitor::new();
-            let gpu_mon = imp::NvmlGpuMonitor::new();
+            let mut pdh = imp::PdhMonitor::new();
 
             loop {
                 if !bg_active.load(Ordering::Relaxed) {
@@ -324,14 +256,10 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
                 };
                 prev = cur;
                 let ram_pct = imp::read_ram_pct();
-                let ssd_mb_s = disk_mon
+                let (ssd_mb_s, gpu_pct) = pdh
                     .as_mut()
-                    .map(imp::PdhDiskMonitor::read_mb_s)
-                    .unwrap_or(0.0);
-                let gpu_pct = gpu_mon
-                    .as_ref()
-                    .map(imp::NvmlGpuMonitor::read_gpu_pct)
-                    .unwrap_or(0.0);
+                    .map(imp::PdhMonitor::sample)
+                    .unwrap_or((0.0, 0.0));
                 if let Ok(mut g) = bg.lock() {
                     g.cpu_pct = cpu_pct;
                     g.ram_pct = ram_pct;

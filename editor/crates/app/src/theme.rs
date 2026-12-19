@@ -291,7 +291,7 @@ pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: Rect) 
     painter.rect_filled(rect, 0.0, BG_BASE);
     let mut guard = BACKDROP_TEX.lock().unwrap();
     if guard.is_none() {
-        let img = build_backdrop_image(256, 160);
+        let img = build_backdrop_image(128, 80);
         *guard = Some(ctx.load_texture("wininfer_backdrop", img, egui::TextureOptions::LINEAR));
     }
     if let Some(ref tex) = *guard {

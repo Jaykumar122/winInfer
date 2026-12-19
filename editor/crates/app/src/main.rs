@@ -3411,10 +3411,20 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     native_options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    let backends = match std::env::var("WININFER_GPU_BACKEND")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "vulkan" => eframe::wgpu::Backends::VULKAN,
+        "dx12" => eframe::wgpu::Backends::DX12,
+        "all" => eframe::wgpu::Backends::all(),
+        _ => eframe::wgpu::Backends::GL,
+    };
     native_options.wgpu_options.wgpu_setup =
         eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
             instance_descriptor: eframe::wgpu::InstanceDescriptor {
-                backends: eframe::wgpu::Backends::all(),
+                backends,
                 ..Default::default()
             },
             power_preference: eframe::wgpu::PowerPreference::LowPower,

@@ -657,59 +657,69 @@ fn render_left_column(app: &mut AppState, ui: &mut Ui, total_h: f32) {
                 }
 
                 ui.add_space(4.0);
-                // Interactive BYOK / multi-model switcher chip
-                let model_lbl = truncate_chars(&app.selected_model, 22);
-                ui.menu_button(
-                    RichText::new(format!(" {model_lbl}"))
-                        .font(theme::ui_font(11.0))
-                        .color(theme::TEXT_BODY),
-                    |ui| {
-                        for preset in [
-                            "qwen4-35b-a3b-q4km",
-                            "qwen4-35b-a3b-q2k",
-                            "deepseek-coder-v2-lite",
-                            "custom-local",
-                        ] {
-                            let selected = app.selected_model == preset;
-                            if ui.selectable_label(selected, preset).clicked() {
-                                app.selected_model = preset.to_string();
+                // Interactive BYOK / multi-model switcher & @-file context chips (dark glass style)
+                ui.scope(|ui| {
+                    let v = ui.visuals_mut();
+                    v.widgets.inactive.weak_bg_fill = theme::GLASS_FILL;
+                    v.widgets.inactive.bg_fill = theme::GLASS_FILL;
+                    v.widgets.hovered.weak_bg_fill = theme::GLASS_FILL_STRONG;
+                    v.widgets.hovered.bg_fill = theme::GLASS_FILL_STRONG;
+                    v.widgets.open.weak_bg_fill = theme::GLASS_FILL_ACTIVE;
+                    v.widgets.open.bg_fill = theme::GLASS_FILL_ACTIVE;
+
+                    let model_lbl = truncate_chars(&app.selected_model, 22);
+                    ui.menu_button(
+                        RichText::new(format!("{model_lbl} ▾"))
+                            .font(theme::ui_font(11.0))
+                            .color(theme::TEXT_PRIMARY),
+                        |ui| {
+                            for preset in [
+                                "qwen4-35b-a3b-q4km",
+                                "qwen4-35b-a3b-q2k",
+                                "deepseek-coder-v2-lite",
+                                "custom-local",
+                            ] {
+                                let selected = app.selected_model == preset;
+                                if ui.selectable_label(selected, preset).clicked() {
+                                    app.selected_model = preset.to_string();
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
+
+                    // Quick @-file context attach menu
+                    ui.menu_button(
+                        RichText::new("@ file")
+                            .font(theme::ui_font(11.0))
+                            .color(theme::TEXT_BODY),
+                        |ui| {
+                            let mut attached: Option<String> = None;
+                            if !app.tabs.is_empty() {
+                                for tab in &app.tabs {
+                                    if ui.button(&tab.rel_path).clicked() {
+                                        attached = Some(tab.rel_path.clone());
+                                    }
+                                }
+                            } else {
+                                for entry in app.entries.iter().filter(|e| !e.is_dir).take(10) {
+                                    if ui.button(&entry.rel_path).clicked() {
+                                        attached = Some(entry.rel_path.clone());
+                                    }
+                                }
+                            }
+                            if let Some(rel) = attached {
+                                if !app.chat_input.is_empty() && !app.chat_input.ends_with(' ') {
+                                    app.chat_input.push(' ');
+                                }
+                                app.chat_input.push('@');
+                                app.chat_input.push_str(&rel);
+                                app.chat_input.push(' ');
                                 ui.close_menu();
                             }
-                        }
-                    },
-                );
-
-                // Quick @-file context attach menu
-                ui.menu_button(
-                    RichText::new("@ file")
-                        .font(theme::ui_font(11.0))
-                        .color(theme::TEXT_MUTED_62),
-                    |ui| {
-                        let mut attached: Option<String> = None;
-                        if !app.tabs.is_empty() {
-                            for tab in &app.tabs {
-                                if ui.button(&tab.rel_path).clicked() {
-                                    attached = Some(tab.rel_path.clone());
-                                }
-                            }
-                        } else {
-                            for entry in app.entries.iter().filter(|e| !e.is_dir).take(10) {
-                                if ui.button(&entry.rel_path).clicked() {
-                                    attached = Some(entry.rel_path.clone());
-                                }
-                            }
-                        }
-                        if let Some(rel) = attached {
-                            if !app.chat_input.is_empty() && !app.chat_input.ends_with(' ') {
-                                app.chat_input.push(' ');
-                            }
-                            app.chat_input.push('@');
-                            app.chat_input.push_str(&rel);
-                            app.chat_input.push(' ');
-                            ui.close_menu();
-                        }
-                    },
-                );
+                        },
+                    );
+                });
 
                 // Right-aligned 26px round white send button
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
