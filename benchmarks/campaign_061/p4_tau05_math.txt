@@ -1,0 +1,47 @@
+﻿wininfer_cli.exe : 2026-12-19 10:35:21 [INFO] [C053-F1] Prefaulted 18703 MiB in 6066.743400 ms
+At line:36 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 10:3... 6066.743400 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 10:35:21 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 10:35:21 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 10:35:21 [INFO] [Runtime] Qwen4Engine loaded in 6990.687100 ms, WorkingSet=20504 MB
+Loaded Qwen4 model in 6990.71 ms
+Prompt: Prove that the square root of 2 is irrational step by step.
+Output: <think>We need to prove √2 is irrational, step by step. Provide a rigorous proof, likely by contradiction using the fundamental theorem of arithmetic or the "even/odd" argument, plus a lemma that the fraction is in lowest terms.
+
+Let me write a careful, step-by-step proof.
+
+Setup: Definition of rational: a number r is rational if r = p/q with p, q integers, q ≠ 0. Irrational otherwise.
+
+Lemma: Every rational number can be written as p/q with p, q integers, q ≠ 0, and gcd(p,q) = 1 (fraction in lowest
+
+--- Stats ---
+  prompt_tokens=23 generated_tokens=128
+  ttft_ms=1283.11 prefill_tok_s=17.9253 decode_tok_s=13.6601
+  median_itl_ms=55.6068 p90_itl_ms=105.48 p95_itl_ms=158.124 p99_itl_ms=170.163
+  ple_hits=310 ple_misses=2711
+  peak_ram_mb=21523 peak_vram_mb=788 cpu_ops=261168 gpu_ops=276
+--- MTP Speculative Decoding ---
+  draft_steps=55 total_drafts=110 accepted_drafts=73 accept_rate=66.3636%
+  draft_ms=799.514 verify_ms=8240.36 accepted_tok_s=7.79051
+--- Prefill Breakdown (total over 23 prompt tokens) ---
+  prefill_ple_ms=251.075
+  prefill_hc_ms=1447.58
+  prefill_attn_ms=720.458
+  prefill_deltanet_ms=2721.97
+  prefill_moe_ms=3906.75
+  prefill_lm_head_ms=378.13
+  prefill_total_ms=1283.11
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=310 ple_misses=2711 prefill_ple_ms=251.075
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=255.759 moe_routed_gemm_ms=3273.63 moe_shared_ms=371.395
+  moe_unique_experts=38393 moe_total_assignments=60160 moe_barriers=13058
+  dn_proj_ms=2215.09 dn_conv_norm_ms=118.226 dn_recurrence_ms=379.813 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

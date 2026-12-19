@@ -826,6 +826,17 @@ inline int routed_prefetch_v3_c058_mode() noexcept {
     return mode;
 }
 
+// Campaign 061 Part 4: Opt-in dynamic threshold expert skip (tau * max_weight). Default 0 (disabled).
+inline f32 moe_tau_skip_c061() noexcept {
+    static const f32 tau = []() {
+        const char* v = std::getenv("WININFER_MOE_TAU_C061");
+        if (v == nullptr) return 0.0f;
+        const f32 val = static_cast<f32>(std::atof(v));
+        return (val > 0.0f && val < 1.0f) ? val : 0.0f;
+    }();
+    return tau;
+}
+
 inline bool is_swiglu_amax_c048_enabled() noexcept {
     static const bool enabled = []() {
         const char* v = std::getenv("WININFER_ENABLE_SWIGLU_AMAX_C048");
@@ -2003,6 +2014,26 @@ static Status run_moe_layer_batch_reference(
                 }
             }
         }
+        const f32 tau_skip = moe_tau_skip_c061();
+        if (tau_skip > 0.0f && sel_w[0] > 0.0f) {
+            const f32 thresh = tau_skip * sel_w[0];
+            f32 keep_sum = sel_w[0];
+            bool any_skipped = false;
+            for (u32 k = 1u; k < top_k; ++k) {
+                if (sel_w[k] < thresh) {
+                    sel_w[k] = 0.0f;
+                    any_skipped = true;
+                } else {
+                    keep_sum += sel_w[k];
+                }
+            }
+            if (any_skipped && keep_sum > 0.0f) {
+                const f32 inv_k = 1.0f / keep_sum;
+                for (u32 k = 0; k < top_k; ++k) {
+                    sel_w[k] *= inv_k;
+                }
+            }
+        }
 
         for (u32 k = 0; k < top_k; ++k) {
             ws.batch_assignments.push_back({sel_idx[k], m, sel_w[k]});
@@ -2347,6 +2378,26 @@ Status run_moe_layer_batch(
                 }
             }
         }
+        const f32 tau_skip = moe_tau_skip_c061();
+        if (tau_skip > 0.0f && sel_w[0] > 0.0f) {
+            const f32 thresh = tau_skip * sel_w[0];
+            f32 keep_sum = sel_w[0];
+            bool any_skipped = false;
+            for (u32 k = 1u; k < top_k; ++k) {
+                if (sel_w[k] < thresh) {
+                    sel_w[k] = 0.0f;
+                    any_skipped = true;
+                } else {
+                    keep_sum += sel_w[k];
+                }
+            }
+            if (any_skipped && keep_sum > 0.0f) {
+                const f32 inv_k = 1.0f / keep_sum;
+                for (u32 k = 0; k < top_k; ++k) {
+                    sel_w[k] *= inv_k;
+                }
+            }
+        }
     };
 
     if (batch_m >= 8u && num_threads > 1u) {
@@ -2529,6 +2580,9 @@ Status run_moe_layer_batch(
                 const u8* exp_up_base = weights.up_exps_data + static_cast<u64>(exp_id) * up_stride;
 
                 if (cnt == 1u) {
+                    if (ws.batch_assignments[off].weight == 0.0f) {
+                        continue;
+                    }
                     const u32 tok_m = ws.batch_assignments[off].token_idx;
                     const LocalBlockQ8K* q8_in = ws.batch_q8k_inputs.data() + static_cast<u64>(tok_m) * in_blocks;
                     for (u64 r = r_beg; r < r_end; r += 4u) {
@@ -2698,6 +2752,10 @@ Status run_moe_layer_batch(
                     const f32 w = ws.batch_assignments[off].weight;
                     const LocalBlockQ8K* act_ptr = ws.batch_q8k_acts.data() + static_cast<u64>(off) * act_blocks;
                     f32* dst = ws.batch_assign_out.data() + static_cast<u64>(off) * hidden;
+                    if (w == 0.0f) {
+                        std::memset(dst + r_beg, 0, static_cast<size_t>(tile_rows) * sizeof(f32));
+                        continue;
+                    }
                     for (u64 r = r_beg; r < r_end; r += 4u) {
                         if (pf_v3 == 0 && r + 4u < r_end) {
                             const u8* ahead = exp_down_base + (r + 4u) * down_row_bytes;
