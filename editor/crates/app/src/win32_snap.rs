@@ -28,6 +28,15 @@ mod imp {
     const WM_NCLBUTTONDOWN: u32 = 0x00A1;
     const WM_NCLBUTTONUP: u32 = 0x00A2;
     const HTMAXBUTTON: Lresult = 9;
+    const HTLEFT: Lresult = 10;
+    const HTRIGHT: Lresult = 11;
+    const HTTOP: Lresult = 12;
+    const HTTOPLEFT: Lresult = 13;
+    const HTTOPRIGHT: Lresult = 14;
+    const HTBOTTOM: Lresult = 15;
+    const HTBOTTOMLEFT: Lresult = 16;
+    const HTBOTTOMRIGHT: Lresult = 17;
+    const RESIZE_BORDER_PX: i32 = 7;
     const SW_MAXIMIZE: i32 = 3;
     const SW_RESTORE: i32 = 9;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -39,9 +48,19 @@ mod imp {
     static MAX_RIGHT: AtomicI32 = AtomicI32::new(0);
     static MAX_BOTTOM: AtomicI32 = AtomicI32::new(0);
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RectW {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
+        fn GetClientRect(hwnd: Hwnd, rect: *mut RectW) -> i32;
         fn IsZoomed(hwnd: Hwnd) -> i32;
         fn ShowWindow(hwnd: Hwnd, cmd_show: i32) -> i32;
         fn GetActiveWindow() -> Hwnd;
@@ -85,6 +104,44 @@ mod imp {
         r > l && b > t && pt.x >= l && pt.x <= r && pt.y >= t && pt.y <= b
     }
 
+    fn resize_hit_test(hwnd: Hwnd, l_param: Lparam) -> Option<Lresult> {
+        unsafe {
+            if IsZoomed(hwnd) != 0 {
+                return None;
+            }
+            let sx = (l_param & 0xFFFF) as i16 as i32;
+            let sy = ((l_param >> 16) & 0xFFFF) as i16 as i32;
+            let mut pt = Point { x: sx, y: sy };
+            if ScreenToClient(hwnd, &mut pt) == 0 {
+                return None;
+            }
+            let mut rc = RectW {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(hwnd, &mut rc) == 0 {
+                return None;
+            }
+            let on_left = pt.x < RESIZE_BORDER_PX;
+            let on_right = pt.x >= rc.right - RESIZE_BORDER_PX;
+            let on_top = pt.y < RESIZE_BORDER_PX;
+            let on_bottom = pt.y >= rc.bottom - RESIZE_BORDER_PX;
+            match (on_left, on_right, on_top, on_bottom) {
+                (true, _, true, _) => Some(HTTOPLEFT),
+                (_, true, true, _) => Some(HTTOPRIGHT),
+                (true, _, _, true) => Some(HTBOTTOMLEFT),
+                (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                (true, _, _, _) => Some(HTLEFT),
+                (_, true, _, _) => Some(HTRIGHT),
+                (_, _, true, _) => Some(HTTOP),
+                (_, _, _, true) => Some(HTBOTTOM),
+                _ => None,
+            }
+        }
+    }
+
     unsafe extern "system" fn subclass_proc(
         hwnd: Hwnd,
         u_msg: u32,
@@ -95,6 +152,9 @@ mod imp {
     ) -> Lresult {
         match u_msg {
             WM_NCHITTEST => {
+                if let Some(edge) = resize_hit_test(hwnd, l_param) {
+                    return edge;
+                }
                 if point_in_max_btn(hwnd, l_param) {
                     return HTMAXBUTTON;
                 }

@@ -2,7 +2,8 @@
 //! Uses only `theme::` design tokens and `icons::` vector icons.
 
 use crate::agent::{
-    apply_permission_decision, hunk_totals, AgentStatus, PermissionDecision, StepState,
+    apply_permission_decision, hunk_totals, resolve_hunk, AgentStatus, PermissionDecision,
+    StepState,
 };
 use crate::icons::{draw_icon, icon_button, paint_icon, Icon};
 use crate::{draw_compact_ring_gauge, plural_files, theme, truncate_chars, AgentMode, AppState, FocusRightTab};
@@ -656,25 +657,59 @@ fn render_left_column(app: &mut AppState, ui: &mut Ui, total_h: f32) {
                 }
 
                 ui.add_space(4.0);
-                // Model chip (cpu icon + model name + chevron)
+                // Interactive BYOK / multi-model switcher chip
                 let model_lbl = truncate_chars(&app.selected_model, 22);
-                egui::Frame::new()
-                    .fill(theme::GLASS_FILL)
-                    .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(7, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            draw_icon(ui, Icon::Cpu, 12.0, theme::TEXT_MUTED_62);
-                            ui.label(
-                                RichText::new(model_lbl)
-                                    .font(theme::ui_font(11.0))
-                                    .color(theme::TEXT_BODY),
-                            );
-                            draw_icon(ui, Icon::ChevronDown, 10.0, theme::TEXT_MUTED_62);
-                        });
-                    });
+                ui.menu_button(
+                    RichText::new(format!(" {model_lbl}"))
+                        .font(theme::ui_font(11.0))
+                        .color(theme::TEXT_BODY),
+                    |ui| {
+                        for preset in [
+                            "qwen4-35b-a3b-q4km",
+                            "qwen4-35b-a3b-q2k",
+                            "deepseek-coder-v2-lite",
+                            "custom-local",
+                        ] {
+                            let selected = app.selected_model == preset;
+                            if ui.selectable_label(selected, preset).clicked() {
+                                app.selected_model = preset.to_string();
+                                ui.close_menu();
+                            }
+                        }
+                    },
+                );
+
+                // Quick @-file context attach menu
+                ui.menu_button(
+                    RichText::new("@ file")
+                        .font(theme::ui_font(11.0))
+                        .color(theme::TEXT_MUTED_62),
+                    |ui| {
+                        let mut attached: Option<String> = None;
+                        if !app.tabs.is_empty() {
+                            for tab in &app.tabs {
+                                if ui.button(&tab.rel_path).clicked() {
+                                    attached = Some(tab.rel_path.clone());
+                                }
+                            }
+                        } else {
+                            for entry in app.entries.iter().filter(|e| !e.is_dir).take(10) {
+                                if ui.button(&entry.rel_path).clicked() {
+                                    attached = Some(entry.rel_path.clone());
+                                }
+                            }
+                        }
+                        if let Some(rel) = attached {
+                            if !app.chat_input.is_empty() && !app.chat_input.ends_with(' ') {
+                                app.chat_input.push(' ');
+                            }
+                            app.chat_input.push('@');
+                            app.chat_input.push_str(&rel);
+                            app.chat_input.push(' ');
+                            ui.close_menu();
+                        }
+                    },
+                );
 
                 // Right-aligned 26px round white send button
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -860,7 +895,7 @@ fn render_right_panel(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h: f3
         });
 }
 
-fn render_live_diff_tab(app: &AppState, ui: &mut Ui, panel_w: f32) {
+fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
     if app.pending_hunks.is_empty() {
         ui.add_space(16.0);
         ui.horizontal(|ui| {
@@ -874,14 +909,49 @@ fn render_live_diff_tab(app: &AppState, ui: &mut Ui, panel_w: f32) {
         return;
     }
 
+    let mut resolve_id: Option<usize> = None;
     for hunk in &app.pending_hunks {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             ui.label(
-                RichText::new(&hunk.file_rel)
+                RichText::new(truncate_chars(&hunk.file_rel, 20))
                     .font(theme::code_font(11.0))
                     .color(theme::TEXT_MUTED_62),
             );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Accept")
+                                .font(theme::ui_font(10.0))
+                                .color(theme::SUCCESS_DARK_TEXT),
+                        )
+                        .fill(theme::SUCCESS)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(4)),
+                    )
+                    .clicked()
+                {
+                    resolve_id = Some(hunk.id);
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Reject")
+                                .font(theme::ui_font(10.0))
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(theme::GLASS_FILL_STRONG)
+                        .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                        .corner_radius(CornerRadius::same(4)),
+                    )
+                    .clicked()
+                {
+                    resolve_id = Some(hunk.id);
+                }
+            });
         });
         ui.add_space(4.0);
         let row_w = panel_w - 2.0;
@@ -910,6 +980,12 @@ fn render_live_diff_tab(app: &AppState, ui: &mut Ui, panel_w: f32) {
             );
         }
         ui.add_space(8.0);
+    }
+    if let Some(id) = resolve_id {
+        let _ = resolve_hunk(&mut app.pending_hunks, id);
+        if app.pending_hunks.is_empty() {
+            app.agent_status = AgentStatus::Done;
+        }
     }
 }
 

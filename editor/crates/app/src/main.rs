@@ -79,7 +79,8 @@ struct EditorTab {
     buffer: TextBuffer,
     text_shadow: String,
     shadow_dirty: bool,
-    cached_galley: Option<(u64, u32, Arc<egui::Galley>)>,
+    cached_galley: Option<(u64, Arc<egui::Galley>)>,
+    cached_gutter: (usize, String),
 }
 
 fn fast_hash_str(s: &str) -> u64 {
@@ -109,6 +110,7 @@ impl EditorTab {
             text_shadow,
             shadow_dirty: false,
             cached_galley: None,
+            cached_gutter: (0, String::new()),
         }
     }
 
@@ -2710,15 +2712,15 @@ impl eframe::App for AppState {
                                         let lang = tab.lang;
                                         let cached = &mut tab.cached_galley;
                                         let mut layouter =
-                                            |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                                            |ui: &egui::Ui, string: &str, _wrap_width: f32| {
                                                 let h = fast_hash_str(string);
-                                                let w_key = wrap_width.to_bits();
-                                                if let Some((ch, cw, ref galley)) = *cached {
-                                                    if ch == h && cw == w_key {
+                                                if let Some((ch, ref galley)) = *cached {
+                                                    if ch == h {
                                                         return galley.clone();
                                                     }
                                                 }
                                                 let mut job = egui::text::LayoutJob::default();
+                                                job.wrap.max_width = f32::INFINITY;
                                                 let font = theme::code_font(12.0);
                                                 let default_fmt = egui::TextFormat::simple(
                                                     font.clone(),
@@ -2780,7 +2782,7 @@ impl eframe::App for AppState {
                                                     }
                                                 }
                                                 let galley = ui.fonts(|f| f.layout_job(job));
-                                                *cached = Some((h, w_key, galley.clone()));
+                                                *cached = Some((h, galley.clone()));
                                                 galley
                                             };
 
@@ -2788,13 +2790,21 @@ impl eframe::App for AppState {
                                         let line_count = tab.buffer.line_count();
                                         ui.horizontal_top(|ui| {
                                             if line_count <= 4000 {
-                                                let gutter: String = (1..=line_count)
-                                                    .map(|n| format!("{n:>4}"))
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
+                                                if tab.cached_gutter.0 != line_count {
+                                                    use std::fmt::Write;
+                                                    let mut g =
+                                                        String::with_capacity(line_count * 5);
+                                                    for n in 1..=line_count {
+                                                        if n > 1 {
+                                                            g.push('\n');
+                                                        }
+                                                        let _ = write!(g, "{n:>4}");
+                                                    }
+                                                    tab.cached_gutter = (line_count, g);
+                                                }
                                                 ui.add_space(6.0);
                                                 ui.label(
-                                                    RichText::new(gutter)
+                                                    RichText::new(&tab.cached_gutter.1)
                                                         .font(theme::code_font(12.0))
                                                         .color(theme::LINE_GUTTER_TEXT),
                                                 );
@@ -3400,6 +3410,7 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    native_options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     native_options.wgpu_options.wgpu_setup =
         eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
             instance_descriptor: eframe::wgpu::InstanceDescriptor {
