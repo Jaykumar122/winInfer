@@ -844,8 +844,14 @@ impl AppState {
     }
 }
 
-fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color32) {
-    let pct_c = pct.clamp(0.0, 100.0);
+fn draw_ring_gauge_text(
+    ui: &mut egui::Ui,
+    label: &str,
+    frac: f32,
+    center_text: &str,
+    color: egui::Color32,
+) {
+    let frac_c = frac.clamp(0.0, 1.0);
     let size = 48.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size + 16.0), Sense::hover());
     let center = egui::pos2(rect.center().x, rect.top() + size * 0.5);
@@ -853,19 +859,16 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
     let stroke_w = 4.5_f32;
     let p = ui.painter();
 
-    // Background ring track
     p.circle_stroke(
         center,
         radius,
         Stroke::new(stroke_w, theme::GLASS_FILL_STRONG),
     );
 
-    // Smooth colored progress arc starting at 12 o'clock
-    let frac = pct_c / 100.0;
-    if frac > 0.005 {
-        let segs = ((frac * 36.0).ceil() as usize).max(2);
+    if frac_c > 0.005 {
+        let segs = ((frac_c * 36.0).ceil() as usize).max(2);
         let start_a = -std::f32::consts::FRAC_PI_2;
-        let sweep = frac * std::f32::consts::TAU;
+        let sweep = frac_c * std::f32::consts::TAU;
         let pts: Vec<egui::Pos2> = (0..=segs)
             .map(|i| {
                 let a = start_a + sweep * (i as f32 / segs as f32);
@@ -875,15 +878,13 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
         p.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
     }
 
-    // Centered percentage
     p.text(
         center,
         egui::Align2::CENTER_CENTER,
-        format!("{:.0}%", pct_c),
-        theme::ui_font(10.5),
+        center_text,
+        theme::ui_font(10.0),
         theme::TEXT_PRIMARY,
     );
-    // Label beneath ring
     p.text(
         egui::pos2(rect.center().x, rect.top() + size + 6.0),
         egui::Align2::CENTER_CENTER,
@@ -891,6 +892,11 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
         theme::ui_font(9.5),
         theme::TEXT_MUTED,
     );
+}
+
+fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color32) {
+    let pct_c = pct.clamp(0.0, 100.0);
+    draw_ring_gauge_text(ui, label, pct_c / 100.0, &format!("{pct_c:.0}%"), color);
 }
 
 impl eframe::App for AppState {
@@ -1778,16 +1784,20 @@ impl eframe::App for AppState {
                                             snap.gpu_pct,
                                             theme::SYN_KEYWORD,
                                         );
-                                        draw_ring_gauge(ui, "SSD", snap.ssd_pct, theme::WARNING);
+                                        let ssd_frac = (snap.ssd_mb_s / 3500.0).clamp(0.0, 1.0);
+                                        let ssd_lbl = if snap.ssd_mb_s >= 1000.0 {
+                                            format!("{:.1}G", snap.ssd_mb_s / 1024.0)
+                                        } else {
+                                            format!("{:.0}", snap.ssd_mb_s)
+                                        };
+                                        draw_ring_gauge_text(
+                                            ui,
+                                            "SSD MB/s",
+                                            ssd_frac,
+                                            &ssd_lbl,
+                                            theme::WARNING,
+                                        );
                                     });
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "SSD speed: {:.1} MB/s",
-                                            snap.ssd_mb_s
-                                        ))
-                                        .font(theme::code_font(10.0))
-                                        .color(theme::TEXT_MUTED),
-                                    );
                                 });
                                 ui.add_space(6.0);
 

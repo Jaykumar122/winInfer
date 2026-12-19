@@ -10,6 +10,7 @@ pub struct SysSnapshot {
     pub cpu_pct: f32,
     pub ram_pct: f32,
     pub gpu_pct: f32,
+    #[allow(dead_code)]
     pub ssd_pct: f32,
     pub ssd_mb_s: f32,
 }
