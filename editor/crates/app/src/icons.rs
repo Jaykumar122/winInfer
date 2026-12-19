@@ -69,10 +69,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(-0.55, 0.0), p(0.55, 0.0)], st);
         }
         Icon::Copy => {
-            let r1 = Rect::from_min_max(p(-0.62, -0.35), p(0.28, 0.65));
-            let r2 = Rect::from_min_max(p(-0.28, -0.65), p(0.62, 0.35));
-            painter.rect_stroke(r1, 1.5, thin, egui::StrokeKind::Middle);
-            painter.rect_stroke(r2, 1.5, st, egui::StrokeKind::Middle);
+            // Crisp Windows-style overlapping restore icon (front square + clean back top-right L)
+            let front = Rect::from_min_max(p(-0.56, -0.26), p(0.28, 0.58));
+            painter.rect_stroke(front, 1.0, st, egui::StrokeKind::Middle);
+            painter.line_segment([p(-0.24, -0.26), p(-0.24, -0.56)], thin);
+            painter.line_segment([p(-0.24, -0.56), p(0.58, -0.56)], thin);
+            painter.line_segment([p(0.58, -0.56), p(0.58, 0.26)], thin);
+            painter.line_segment([p(0.58, 0.26), p(0.28, 0.26)], thin);
         }
         Icon::Close => {
             painter.line_segment([p(-0.48, -0.48), p(0.48, 0.48)], st);
