@@ -2,7 +2,7 @@ use std::time::Instant;
 use wininfer_rs::gguf::GgufModelSet;
 use wininfer_rs::kv_cache::{KvMode, PagedKvCache};
 use wininfer_rs::pool::parallel_physical;
-use wininfer_rs::quant_avx2::{dot_bf16_f32_avx2, dot_q8_0_f32_avx2, scan_q4k_row_avx2};
+use wininfer_rs::quant_avx2::{dot_bf16_f32_avx2, dot_q8_0_f32_avx2, scan_q2k_row_avx2, scan_q4k_row_avx2};
 
 fn main() {
     let shards = [
@@ -129,6 +129,32 @@ fn main() {
             "Q4_K ffn_gate_exps (6T warm AVX2):     {:.2} GB/s ({:.2} ms/tensor)",
             (data.len() * iters) as f64 / dt_warm / 1e9,
             dt_warm * 1000.0 / iters as f64
+        );
+
+        // Equivalent Q2_K expert tensor size (84B vs 144B per 256 elems = 0.5833x smaller!)
+        let q2_row_bytes = 84 * 8;
+        let q2_bytes = rows * q2_row_bytes;
+        let q2_buf = vec![0x55u8; q2_bytes];
+        let t_q2 = Instant::now();
+        for _ in 0..iters {
+            parallel_physical(6, |tid, nt| {
+                let r0 = (rows * tid) / nt;
+                let r1 = (rows * (tid + 1)) / nt;
+                let mut sink = 0.0f32;
+                for r in r0..r1 {
+                    sink += unsafe { scan_q2k_row_avx2(&q2_buf[r * q2_row_bytes..(r + 1) * q2_row_bytes]) };
+                }
+                std::hint::black_box(sink);
+            });
+        }
+        let dt_q2 = t_q2.elapsed().as_secs_f64();
+        println!(
+            "Q2_K equiv tensor  (6T warm AVX2):     {:.2} GB/s ({:.2} ms/tensor, {:.1} MiB vs {:.1} MiB Q4_K = {:.2}x faster!)",
+            (q2_bytes * iters) as f64 / dt_q2 / 1e9,
+            dt_q2 * 1000.0 / iters as f64,
+            q2_bytes as f64 / (1024.0 * 1024.0),
+            data.len() as f64 / (1024.0 * 1024.0),
+            (dt_warm / iters as f64) / (dt_q2 / iters as f64)
         );
     }
 
