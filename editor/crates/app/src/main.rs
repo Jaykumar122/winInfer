@@ -1571,7 +1571,11 @@ impl eframe::App for AppState {
                             LeftTab::Search => {
                                 ui.add(
                                     TextEdit::singleline(&mut self.project_search_query)
-                                        .hint_text("Search files..."),
+                                        .text_color(theme::TEXT_PRIMARY)
+                                        .hint_text(
+                                            RichText::new("Search files...")
+                                                .color(theme::TEXT_MUTED),
+                                        ),
                                 );
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut self.project_search_case, "Aa");
@@ -1718,7 +1722,11 @@ impl eframe::App for AppState {
                                 ui.add(
                                     TextEdit::multiline(&mut self.commit_message)
                                         .desired_rows(2)
-                                        .hint_text("Commit message"),
+                                        .text_color(theme::TEXT_PRIMARY)
+                                        .hint_text(
+                                            RichText::new("Commit message")
+                                                .color(theme::TEXT_MUTED),
+                                        ),
                                 );
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Generate").clicked() {
@@ -2182,17 +2190,34 @@ impl eframe::App for AppState {
 
                                         for entry in &self.chat_history {
                                             ui.add_space(4.0);
-                                            theme::pill_frame(theme::DARK_CODE_BOX).show(
-                                                ui,
-                                                |ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    ui.label(
-                                                        RichText::new(&entry.content)
-                                                            .font(theme::ui_font(11.0))
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                },
-                                            );
+                                            let is_user = entry.role == "user";
+                                            let card_fill = if is_user {
+                                                theme::GLASS_FILL_STRONG
+                                            } else {
+                                                theme::DARK_CODE_BOX
+                                            };
+                                            theme::pill_frame(card_fill).show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new(if is_user {
+                                                        "You"
+                                                    } else {
+                                                        "WinInfer"
+                                                    })
+                                                    .font(theme::ui_font(9.5))
+                                                    .strong()
+                                                    .color(if is_user {
+                                                        theme::WARNING
+                                                    } else {
+                                                        theme::SUCCESS
+                                                    }),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&entry.content)
+                                                        .font(theme::ui_font(11.5))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            });
                                         }
                                     });
                                 if let Some(cmd) = pending_perm_cmd {
@@ -2211,8 +2236,14 @@ impl eframe::App for AppState {
                                                 TextEdit::multiline(&mut self.chat_input)
                                                     .desired_rows(2)
                                                     .frame(false)
+                                                    .font(theme::ui_font(12.0))
+                                                    .text_color(theme::TEXT_PRIMARY)
                                                     .desired_width(f32::INFINITY)
-                                                    .hint_text("Give the agent a task"),
+                                                    .hint_text(
+                                                        RichText::new("Give the agent a task")
+                                                            .font(theme::ui_font(12.0))
+                                                            .color(theme::TEXT_MUTED),
+                                                    ),
                                             );
                                             ui.add_space(4.0);
                                             ui.horizontal(|ui| {
@@ -2818,8 +2849,16 @@ impl eframe::App for AppState {
                                                     TextEdit::multiline(&mut self.chat_input)
                                                         .desired_rows(2)
                                                         .frame(false)
+                                                        .font(theme::ui_font(13.0))
+                                                        .text_color(theme::TEXT_PRIMARY)
                                                         .desired_width(f32::INFINITY)
-                                                        .hint_text("Ask WinInfer Agent anything..."),
+                                                        .hint_text(
+                                                            RichText::new(
+                                                                "Ask WinInfer Agent anything...",
+                                                            )
+                                                            .font(theme::ui_font(13.0))
+                                                            .color(theme::TEXT_MUTED),
+                                                        ),
                                                 );
                                                 ui.horizontal(|ui| {
                                                     for chip in
