@@ -594,6 +594,28 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
             eff_top_k = static_cast<u32>(tk);
         }
     }
+    // Campaign 065 Part 4b: Non-uniform per-layer top_k profile, e.g. "0-3:8,4-35:5,36-39:8"
+    if (const char* prof_env = std::getenv("WININFER_MOE_TOPK_PROFILE_C065")) {
+        const std::string spec(prof_env);
+        size_t pos = 0;
+        while (pos < spec.size()) {
+            const size_t comma = spec.find(',', pos);
+            const std::string tok = spec.substr(pos, (comma == std::string::npos) ? std::string::npos : (comma - pos));
+            const size_t colon = tok.find(':');
+            if (colon != std::string::npos) {
+                const std::string range_s = tok.substr(0, colon);
+                const int val = std::atoi(tok.substr(colon + 1).c_str());
+                const size_t dash = range_s.find('-');
+                const u32 lo = static_cast<u32>(std::atoi(range_s.c_str()));
+                const u32 hi = (dash != std::string::npos) ? static_cast<u32>(std::atoi(range_s.substr(dash + 1).c_str())) : lo;
+                if (l >= lo && l <= hi && val >= 1 && static_cast<u32>(val) <= qwen_cfg_.num_experts) {
+                    eff_top_k = static_cast<u32>(val);
+                }
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+    }
     lr.moe.top_k = eff_top_k;
         lr.moe.hidden_size = qwen_cfg_.hidden_size;
         lr.moe.moe_intermediate_size = qwen_cfg_.moe_intermediate_size;

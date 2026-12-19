@@ -1,0 +1,48 @@
+﻿wininfer_cli.exe : 2026-12-19 11:18:49 [INFO] [C053-F1] Prefaulted 18703 MiB in 6206.152000 ms
+At line:28 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 11:1... 6206.152000 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 11:18:50 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 11:18:50 [INFO] [CUDA] GpuDeltaNet C064 ready: 30 layers (1275 MiB)
+2026-12-19 11:18:51 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 11:18:51 [INFO] [Runtime] Qwen4Engine loaded in 7636.294100 ms, WorkingSet=20509 MB
+Loaded Qwen4 model in 7636.32 ms
+Prompt: Write a Python function to implement binary search on a sorted list and explain its time complexity.
+Output: <think>The user wants a Python function for binary search plus an explanation of time complexity. Straightforward technical request. Let me write clean code, explain, and cover complexity analysis. I should include iterative and maybe recursive versions, edge cases, and complexity discussion (O(log n) time, O(1) space iterative, O(log n) recursion stack). Also mention built-in `bisect` module.
+
+Let me write good code with docstrings, type hints, and a brief explanation. Format with headers and code blocks. Keep it focused but thorough.
+
+I'll include:
+1. Iterative implementation
+2. Complexity explanation
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=1358.98 prefill_tok_s=19.1319 decode_tok_s=12.9364
+  median_itl_ms=54.9795 p90_itl_ms=140.318 p95_itl_ms=163.265 p99_itl_ms=188.783
+  ple_hits=188 ple_misses=2862
+  peak_ram_mb=21522 peak_vram_mb=788 cpu_ops=254268 gpu_ops=274
+--- MTP Speculative Decoding ---
+  draft_steps=55 total_drafts=109 accepted_drafts=72 accept_rate=66.055%
+  draft_ms=818.929 verify_ms=8756.34 accepted_tok_s=7.27672
+--- Prefill Breakdown (total over 26 prompt tokens) ---
+  prefill_ple_ms=202.716
+  prefill_hc_ms=2113.69
+  prefill_attn_ms=810.155
+  prefill_deltanet_ms=1754.5
+  prefill_moe_ms=4741.24
+  prefill_lm_head_ms=371.696
+  prefill_total_ms=1358.98
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=188 ple_misses=2862 prefill_ple_ms=202.716
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=209.325 moe_routed_gemm_ms=3950.71 moe_shared_ms=574.453
+  moe_unique_experts=40743 moe_total_assignments=60800 moe_barriers=11062
+  dn_proj_ms=281.6 dn_conv_norm_ms=11.4962 dn_recurrence_ms=23.536 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

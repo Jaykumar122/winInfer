@@ -30,9 +30,24 @@ cudaError_t launch_vec_dot_q8_0(const BlockQ8_0* weight,
 
 namespace {
 
-constexpr int kWarpSize = 32;
 constexpr int kBlockThreads = 256;
 constexpr f32 kEpsDefault = 1e-6f;
+
+inline bool dn_graphs_c065_enabled() noexcept {
+    static const bool on = []() {
+        const char* v = std::getenv("WININFER_DN_GRAPHS_C065");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
+inline bool dn_kick_c065_enabled() noexcept {
+    static const bool on = []() {
+        const char* v = std::getenv("WININFER_DN_KICK_C065");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
 
 __device__ __forceinline__ f32 d_silu(f32 x) { return x / (1.0f + expf(-x)); }
 __device__ __forceinline__ f32 d_sigmoid(f32 x) { return 1.0f / (1.0f + expf(-x)); }
@@ -327,6 +342,12 @@ void GpuDeltaNet::shutdown() {
         for (u32 s = 0; s < kPoolSlots; ++s) {
             if (l.d_S_pool[s]) cudaFree(l.d_S_pool[s]);
             if (l.d_conv_pool[s]) cudaFree(l.d_conv_pool[s]);
+            for (u32 m = 0; m < kMaxBatchM; ++m) {
+                if (l.graphs[m][s]) {
+                    cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(l.graphs[m][s]));
+                    l.graphs[m][s] = nullptr;
+                }
+            }
         }
     }
     layers_.clear();
@@ -449,61 +470,101 @@ bool GpuDeltaNet::forward_batch(u32 dn_idx,
     std::memcpy(h_x_pinned_, host_x_norm, static_cast<size_t>(x_bytes));
     std::memcpy(h_ba_pinned_, host_beta_alpha, static_cast<size_t>(ba_bytes));
 
-    cudaMemcpyAsync(d_x_, h_x_pinned_, x_bytes, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(d_ba_, h_ba_pinned_, ba_bytes, cudaMemcpyHostToDevice, st);
-
-    const u32 qkv_stride = conv_dim_ + val_dim_;
-
-    // K1 + K2: qkv_gate [12288, 2048] Q8_0 (reuses pre-quantized dp4a kernel when WININFER_GPU_KERNELS_C060=preq!)
-    cudaError_t err = cudaSuccess;
-    if (batch_m == 1u) {
-        err = kernels::launch_vec_dot_q8_0(
-            static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
-    } else {
-        err = kernels::launch_gemm_batch_q8_0(
-            static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
-    }
-    if (err != cudaSuccess) return false;
-
-    // Pool version pointers for zero-copy speculative rollback
     const u32 cur = l.cur_slot;
-    f32* c_v[4] = {nullptr, nullptr, nullptr, nullptr};
-    f32* s_v[4] = {nullptr, nullptr, nullptr, nullptr};
-    for (u32 t = 0; t < batch_m; ++t) {
-        const u32 dst = (cur + 1u + t) & (kPoolSlots - 1u);
-        c_v[t] = l.d_conv_pool[dst];
-        s_v[t] = l.d_S_pool[dst];
-    }
+    const u32 qkv_stride = conv_dim_ + val_dim_;
+    cudaError_t err = cudaSuccess;
 
-    // K3: Causal conv1d + SiLU
-    dn_conv_silu_pool_kernel<<<(conv_dim_ + kBlockThreads - 1u) / kBlockThreads, kBlockThreads, 0, st>>>(
-        d_qkv_gate_out_, qkv_stride, l.d_conv_w, l.d_conv_pool[cur],
-        c_v[0], c_v[1], c_v[2], c_v[3], d_conv_out_, conv_dim_, batch_m);
+    auto enqueue_body = [&]() -> bool {
+        cudaMemcpyAsync(d_x_, h_x_pinned_, x_bytes, cudaMemcpyHostToDevice, st);
+        cudaMemcpyAsync(d_ba_, h_ba_pinned_, ba_bytes, cudaMemcpyHostToDevice, st);
 
-    // K4: Q/K L2 normalization
-    dn_qk_l2norm_kernel<<<dim3(hk_, batch_m), dk_, 0, st>>>(
-        d_conv_out_, conv_dim_, key_dim_, hk_, dk_, eps_);
+        // K1 + K2: qkv_gate [12288, 2048] Q8_0 (reuses pre-quantized dp4a kernel when WININFER_GPU_KERNELS_C060=preq!)
+        if (batch_m == 1u) {
+            err = kernels::launch_vec_dot_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
+        } else {
+            err = kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
+        }
+        if (err != cudaSuccess) return false;
 
-    // K5: Gated DeltaNet recurrence (exact cyclic hk = h % Hk)
-    dn_recurrence_pool_kernel<128, 128><<<hv_, dv_, 0, st>>>(
-        d_conv_out_, d_ba_, l.d_a_coeff, l.d_dt_bias, l.d_S_pool[cur],
-        s_v[0], s_v[1], s_v[2], s_v[3], d_o_, conv_dim_, key_dim_, val_dim_, hk_, hv_, batch_m);
+        f32* c_v[4] = {nullptr, nullptr, nullptr, nullptr};
+        f32* s_v[4] = {nullptr, nullptr, nullptr, nullptr};
+        for (u32 t = 0; t < batch_m; ++t) {
+            const u32 dst = (cur + 1u + t) & (kPoolSlots - 1u);
+            c_v[t] = l.d_conv_pool[dst];
+            s_v[t] = l.d_S_pool[dst];
+        }
 
-    // K6: Gated RMSNorm * weight * sigmoid(z)
-    dn_gated_rmsnorm_sigmoid_kernel<<<dim3(hv_, batch_m), dv_, 0, st>>>(
-        d_o_, d_qkv_gate_out_, qkv_stride, conv_dim_, l.d_norm_w, d_ssm_in_, val_dim_, hv_, dv_, eps_);
+        // K3: Causal conv1d + SiLU
+        dn_conv_silu_pool_kernel<<<(conv_dim_ + kBlockThreads - 1u) / kBlockThreads, kBlockThreads, 0, st>>>(
+            d_qkv_gate_out_, qkv_stride, l.d_conv_w, l.d_conv_pool[cur],
+            c_v[0], c_v[1], c_v[2], c_v[3], d_conv_out_, conv_dim_, batch_m);
 
-    // K7: ssm_out [2048, 4096] Q8_0
-    if (batch_m == 1u) {
-        err = kernels::launch_vec_dot_q8_0(
-            static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, hs_, val_dim_, st);
+        // K4: Q/K L2 normalization
+        dn_qk_l2norm_kernel<<<dim3(hk_, batch_m), dk_, 0, st>>>(
+            d_conv_out_, conv_dim_, key_dim_, hk_, dk_, eps_);
+
+        // K5: Gated DeltaNet recurrence (exact cyclic hk = h % Hk)
+        dn_recurrence_pool_kernel<128, 128><<<hv_, dv_, 0, st>>>(
+            d_conv_out_, d_ba_, l.d_a_coeff, l.d_dt_bias, l.d_S_pool[cur],
+            s_v[0], s_v[1], s_v[2], s_v[3], d_o_, conv_dim_, key_dim_, val_dim_, hk_, hv_, batch_m);
+
+        // K6: Gated RMSNorm * weight * sigmoid(z)
+        dn_gated_rmsnorm_sigmoid_kernel<<<dim3(hv_, batch_m), dv_, 0, st>>>(
+            d_o_, d_qkv_gate_out_, qkv_stride, conv_dim_, l.d_norm_w, d_ssm_in_, val_dim_, hv_, dv_, eps_);
+
+        // K7: ssm_out [2048, 4096] Q8_0
+        if (batch_m == 1u) {
+            err = kernels::launch_vec_dot_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, hs_, val_dim_, st);
+        } else {
+            err = kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, batch_m, hs_, val_dim_, st);
+        }
+        if (err != cudaSuccess) return false;
+
+        cudaMemcpyAsync(h_y_pinned_, d_y_, x_bytes, cudaMemcpyDeviceToHost, st);
+        return true;
+    };
+
+    if (dn_graphs_c065_enabled()) {
+        void*& g_slot = l.graphs[batch_m - 1u][cur];
+        if (g_slot == nullptr) {
+            // Ensure preq lazy buffers exist BEFORE stream capture
+            if (batch_m == 1u) {
+                kernels::launch_vec_dot_q8_0(static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
+            } else {
+                kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
+            }
+            cudaStreamSynchronize(st);
+
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                const bool cap_ok = enqueue_body();
+                if (cudaStreamEndCapture(st, &graph) == cudaSuccess && cap_ok && graph != nullptr) {
+                    cudaGraphExec_t exec = nullptr;
+                    if (cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) == cudaSuccess && exec != nullptr) {
+                        g_slot = exec;
+                    }
+                    cudaGraphDestroy(graph);
+                }
+            }
+        }
+        if (g_slot != nullptr) {
+            if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_slot), st) != cudaSuccess) {
+                return false;
+            }
+        } else {
+            if (!enqueue_body()) return false;
+        }
     } else {
-        err = kernels::launch_gemm_batch_q8_0(
-            static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, batch_m, hs_, val_dim_, st);
+        if (!enqueue_body()) return false;
     }
-    if (err != cudaSuccess) return false;
 
-    cudaMemcpyAsync(h_y_pinned_, d_y_, x_bytes, cudaMemcpyDeviceToHost, st);
+    if (dn_kick_c065_enabled()) {
+        (void)cudaStreamQuery(st);
+    }
     cudaEventRecord(ev, st);
 
     // Low-latency spin-poll with fallback

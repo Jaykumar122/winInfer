@@ -78,6 +78,7 @@ private:
         f32* d_norm_w = nullptr;
         f32* d_S_pool[kPoolSlots]{};     // Each: Hv * DK * DV floats (2.00 MiB)
         f32* d_conv_pool[kPoolSlots]{};  // Each: 3 * conv_dim floats (96 KiB)
+        void* graphs[kMaxBatchM][kPoolSlots]{}; // cudaGraphExec_t per (M-1, cur_slot)
         u32 cur_slot = 0u;
     };
 
