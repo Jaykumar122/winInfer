@@ -275,3 +275,7 @@ endif()
 add_executable(wininfer_test_longctx_kv tests/test_longctx_kv.cpp)
 target_link_libraries(wininfer_test_longctx_kv PRIVATE wininfer_qwen4)
 add_test(NAME wininfer_test_longctx_kv COMMAND wininfer_test_longctx_kv)
+
+add_executable(wininfer_test_prefix_cache tests/test_prefix_cache.cpp)
+target_link_libraries(wininfer_test_prefix_cache PRIVATE wininfer_core)
+add_test(NAME wininfer_test_prefix_cache COMMAND wininfer_test_prefix_cache)
