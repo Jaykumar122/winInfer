@@ -455,6 +455,43 @@ impl AppState {
         ));
     }
 
+    fn open_project_folder(&mut self, dir: PathBuf) {
+        self.root = dir;
+        self.tabs.clear();
+        self.active_tab = None;
+        self.collapsed_dirs.clear();
+        self.context_items.clear();
+        self.git_diff_preview.clear();
+        self.refresh_workspace();
+        if let Some(first) = self
+            .entries
+            .iter()
+            .find(|e| !e.is_dir)
+            .map(|e| e.path.clone())
+        {
+            self.open_file(first);
+        }
+        self.status_msg = format!("Opened project: {}", self.root.display());
+    }
+
+    fn spawn_new_window(&mut self, dir: &Path) {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                match Command::new(exe).arg(dir).spawn() {
+                    Ok(_) => {
+                        self.status_msg = format!("Launched new window: {}", dir.display());
+                    }
+                    Err(e) => {
+                        self.status_msg = format!("New window failed: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                self.status_msg = format!("Cannot locate binary: {e}");
+            }
+        }
+    }
+
     fn open_file(&mut self, path: PathBuf) {
         if let Some(idx) = self.tabs.iter().position(|t| t.path == path) {
             self.active_tab = Some(idx);
@@ -868,6 +905,20 @@ impl AppState {
                 }
             }
             "Refresh workspace" => self.refresh_workspace(),
+            "Open folder..." => {
+                if let Some(dir) = win32_snap::pick_folder("Open Project Folder") {
+                    self.open_project_folder(dir);
+                }
+            }
+            "Open folder in new window..." => {
+                if let Some(dir) = win32_snap::pick_folder("Open Project in New Window") {
+                    self.spawn_new_window(&dir);
+                }
+            }
+            "New window" => {
+                let root = self.root.clone();
+                self.spawn_new_window(&root);
+            }
             "Save active file" => self.save_active(),
             "Find & replace" => self.show_find = !self.show_find,
             "Search project" => {
@@ -1468,6 +1519,66 @@ impl eframe::App for AppState {
 
                         match self.left_tab {
                             LeftTab::Files => {
+                                // Current project header + Open Folder / New Window actions
+                                let proj_name = self
+                                    .root
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| self.root.to_string_lossy().to_string());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        RichText::new(truncate_chars(&proj_name, 14))
+                                            .font(theme::ui_font(11.0))
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("New Win")
+                                                        .font(theme::ui_font(9.5))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .fill(theme::GLASS_FILL_STRONG)
+                                                .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                                                .corner_radius(CornerRadius::same(5)),
+                                            )
+                                            .on_hover_text("Open a new IDE window")
+                                            .clicked()
+                                        {
+                                            let dir = win32_snap::pick_folder(
+                                                "Open Project in New Window",
+                                            )
+                                            .unwrap_or_else(|| self.root.clone());
+                                            self.spawn_new_window(&dir);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Open")
+                                                        .font(theme::ui_font(9.5))
+                                                        .color(theme::ACCENT_PILL_TEXT),
+                                                )
+                                                .fill(theme::ACCENT_PILL_BG)
+                                                .stroke(Stroke::NONE)
+                                                .corner_radius(CornerRadius::same(5)),
+                                            )
+                                            .on_hover_text("Open a project folder in this window")
+                                            .clicked()
+                                        {
+                                            if let Some(dir) =
+                                                win32_snap::pick_folder("Open Project Folder")
+                                            {
+                                                self.open_project_folder(dir);
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+
                                 let mut to_open = None;
                                 ScrollArea::vertical()
                                     .id_salt("files_tree")
@@ -3259,6 +3370,9 @@ impl eframe::App for AppState {
                 "Toggle plan mode",
                 "Restore checkpoint",
                 "Refresh workspace",
+                "Open folder...",
+                "Open folder in new window...",
+                "New window",
                 "Save active file",
                 "Find & replace",
                 "Search project",

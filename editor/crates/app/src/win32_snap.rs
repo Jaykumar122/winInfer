@@ -214,6 +214,68 @@ mod imp {
             Ordering::Relaxed,
         );
     }
+
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: Hwnd,
+        pidl_root: *const c_void,
+        psz_display_name: *mut u16,
+        lpsz_title: *const u16,
+        ul_flags: u32,
+        lpfn: *const c_void,
+        l_param: isize,
+        i_image: i32,
+    }
+
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
+    const MAX_PATH_W: usize = 260;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(bi: *mut BrowseInfoW) -> *mut c_void;
+        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+
+    pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
+        let mut wide_title: Vec<u16> = title.encode_utf16().collect();
+        wide_title.push(0);
+        let mut display = [0u16; MAX_PATH_W];
+        unsafe {
+            let mut bi = BrowseInfoW {
+                hwnd_owner: GetActiveWindow(),
+                pidl_root: std::ptr::null(),
+                psz_display_name: display.as_mut_ptr(),
+                lpsz_title: wide_title.as_ptr(),
+                ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+                lpfn: std::ptr::null(),
+                l_param: 0,
+                i_image: 0,
+            };
+            let pidl = SHBrowseForFolderW(&mut bi);
+            if pidl.is_null() {
+                return None;
+            }
+            let mut path_buf = [0u16; MAX_PATH_W];
+            let ok = SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0;
+            CoTaskMemFree(pidl);
+            if !ok {
+                return None;
+            }
+            let len = path_buf.iter().position(|&c| c == 0).unwrap_or(MAX_PATH_W);
+            let s = String::from_utf16_lossy(&path_buf[..len]);
+            if s.is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(s))
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -226,8 +288,18 @@ pub fn update_max_button_rect(rect: Rect, pixels_per_point: f32) {
     imp::update_max_button_rect(rect, pixels_per_point);
 }
 
+#[cfg(windows)]
+pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
+    imp::pick_folder(title)
+}
+
 #[cfg(not(windows))]
 pub fn install(_window_title: &str) {}
 
 #[cfg(not(windows))]
 pub fn update_max_button_rect(_rect: Rect, _pixels_per_point: f32) {}
+
+#[cfg(not(windows))]
+pub fn pick_folder(_title: &str) -> Option<std::path::PathBuf> {
+    None
+}
