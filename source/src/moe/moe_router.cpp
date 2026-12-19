@@ -3339,7 +3339,7 @@ Status run_moe_layer_batch(
         (sh_inter % 32u == 0u) && (sh_inter % 2u == 0u) &&
         (weights.shared_out_gate_data == nullptr || weights.shared_out_gate_type == cpu::kGGMLTypeF32);
 
-    if (shared_gpu_launched) {
+    if (shared_gpu_launched && use_moe_split) {
         Status fst = ws.cuda_backend->shared_expert_batch_finish(ws.shared_gpu_out.data(), batch_m, static_cast<u32>(hidden));
         if (!fst.is_ok()) {
             return fst;
