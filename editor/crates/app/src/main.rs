@@ -28,10 +28,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use syntax::{highlight_document, Language};
+use syntax::{extract_symbols, highlight_document, Language};
 use workspace::{
-    fuzzy_filter, git_status, open_utf8_file, save_utf8_file, scan_workspace, search_workspace,
-    FileEntry, GitFileStatus, SearchHit,
+    fuzzy_filter, git_diff_file, git_stage, git_status, git_unstage, open_utf8_file,
+    save_utf8_file, scan_workspace, search_workspace, FileEntry, GitFileStatus, SearchHit,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,7 @@ enum LeftTab {
     Search,
     Git,
     Agents,
+    Outline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +295,9 @@ struct AppState {
 
     status_msg: String,
     sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
+    theme_preset: theme::ThemePreset,
+    prefill_progress: Option<(u64, u64, f64, f64)>,
+    git_diff_preview: String,
 }
 
 impl AppState {
@@ -404,6 +408,9 @@ impl AppState {
 
             status_msg: "Ready".to_string(),
             sys_stats: sys_stats::spawn_collector(),
+            theme_preset: theme::ThemePreset::PurpleGlass,
+            prefill_progress: None,
+            git_diff_preview: String::new(),
         };
 
         if let Some(first) = app
@@ -721,7 +728,17 @@ impl AppState {
                     self.last_reused = reused_tokens;
                     self.last_prefill = prefill_tokens;
                 }
+                BgChatMsg::Event(StreamEvent::PrefillProgress {
+                    done,
+                    total,
+                    tok_s,
+                    eta_s,
+                    ..
+                }) => {
+                    self.prefill_progress = Some((done, total, tok_s, eta_s));
+                }
                 BgChatMsg::Event(StreamEvent::Token(t)) => {
+                    self.prefill_progress = None;
                     if let Some(last) = self.chat_history.last_mut() {
                         last.content.push_str(&t);
                     }
@@ -752,6 +769,7 @@ impl AppState {
         if done {
             self.active_stream_rx = None;
             self.active_req_id = None;
+            self.prefill_progress = None;
             self.status_msg = "Ready".to_string();
         }
     }
@@ -905,6 +923,31 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
     draw_ring_gauge_text(ui, label, pct_c / 100.0, &format!("{pct_c:.0}%"), color);
 }
 
+fn draw_sparkline(
+    ui: &mut egui::Ui,
+    samples: &std::collections::VecDeque<f32>,
+    color: egui::Color32,
+) {
+    let w = 48.0;
+    let h = 14.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(3), theme::GLASS_FILL);
+    if samples.len() < 2 {
+        return;
+    }
+    let pts: Vec<egui::Pos2> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = rect.left() + 2.0 + (i as f32 / (samples.len() - 1) as f32) * (w - 4.0);
+            let y = rect.bottom() - 2.0 - v.clamp(0.0, 1.0) * (h - 4.0);
+            egui::pos2(x, y)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(1.3_f32, color)));
+}
+
 impl eframe::App for AppState {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
@@ -931,10 +974,11 @@ impl eframe::App for AppState {
 
         // Cached smooth gradient backdrop filling full window (no banding, no white edge sliver)
         let full_rect = ctx.screen_rect();
-        theme::paint_backdrop(
+        theme::paint_backdrop_preset(
             ctx,
             &ctx.layer_painter(egui::LayerId::background()),
             full_rect,
+            self.theme_preset,
         );
 
         // 1. Custom Frameless Title Bar (34px)
@@ -1288,6 +1332,7 @@ impl eframe::App for AppState {
                                 (Icon::Search, LeftTab::Search, "Search"),
                                 (Icon::GitBranch, LeftTab::Git, "Git"),
                                 (Icon::Robot, LeftTab::Agents, "Agents"),
+                                (Icon::FileCode, LeftTab::Outline, "Outline"),
                             ] {
                                 let act = self.left_tab == tab;
                                 let bg = if act {
@@ -1303,8 +1348,8 @@ impl eframe::App for AppState {
                                 if icon_button(
                                     ui,
                                     icon,
-                                    38.0,
-                                    16.0,
+                                    32.0,
+                                    15.0,
                                     bg,
                                     theme::GLASS_FILL_HOVER,
                                     Stroke::NONE,
@@ -1599,23 +1644,77 @@ impl eframe::App for AppState {
                                         .font(theme::ui_font(11.0))
                                         .color(theme::WARNING),
                                 );
-                                ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                let mut stage_p = None;
+                                let mut unstage_p = None;
+                                let mut diff_p = None;
+                                ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                                     for (p, st) in self.git_map.iter().take(12) {
                                         let short = p.rsplit('/').next().unwrap_or(p);
                                         ui.horizontal(|ui| {
-                                            draw_icon(ui, Icon::GitCommit, 12.0, theme::TEXT_DIM);
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{} {}",
                                                     theme::git_letter(Some(*st)),
-                                                    short
+                                                    truncate_chars(short, 13)
                                                 ))
-                                                .font(theme::ui_font(11.0))
+                                                .font(theme::ui_font(10.5))
                                                 .color(theme::git_color(Some(*st))),
                                             );
+                                            if ui.small_button("+").on_hover_text("Stage").clicked()
+                                            {
+                                                stage_p = Some(p.clone());
+                                            }
+                                            if ui
+                                                .small_button("-")
+                                                .on_hover_text("Unstage")
+                                                .clicked()
+                                            {
+                                                unstage_p = Some(p.clone());
+                                            }
+                                            if ui
+                                                .small_button("Δ")
+                                                .on_hover_text("View diff")
+                                                .clicked()
+                                            {
+                                                diff_p = Some(p.clone());
+                                            }
                                         });
                                     }
                                 });
+                                if let Some(p) = stage_p {
+                                    let _ = git_stage(&self.root, &p);
+                                    self.refresh_workspace();
+                                }
+                                if let Some(p) = unstage_p {
+                                    let _ = git_unstage(&self.root, &p);
+                                    self.refresh_workspace();
+                                }
+                                if let Some(p) = diff_p {
+                                    self.git_diff_preview = git_diff_file(&self.root, &p);
+                                }
+                                if !self.git_diff_preview.is_empty() {
+                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
+                                        ScrollArea::vertical()
+                                            .id_salt("git_diff_scroll")
+                                            .max_height(80.0)
+                                            .show(ui, |ui| {
+                                                for line in self.git_diff_preview.lines().take(60) {
+                                                    let col = if line.starts_with('+') {
+                                                        theme::SUCCESS
+                                                    } else if line.starts_with('-') {
+                                                        theme::REMOVED
+                                                    } else {
+                                                        theme::TEXT_MUTED
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(line)
+                                                            .font(theme::code_font(9.5))
+                                                            .color(col),
+                                                    );
+                                                }
+                                            });
+                                    });
+                                }
                                 ui.add(
                                     TextEdit::multiline(&mut self.commit_message)
                                         .desired_rows(2)
@@ -1677,6 +1776,52 @@ impl eframe::App for AppState {
                                         worktree: format!("wt/task-{n}"),
                                         status: AgentStatus::Working,
                                     });
+                                }
+                            }
+                            LeftTab::Outline => {
+                                ui.label(
+                                    RichText::new("Outline")
+                                        .font(theme::ui_font(11.5))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                let mut jump = None;
+                                if let Some(idx) = self.active_tab {
+                                    let syms = extract_symbols(
+                                        self.tabs[idx].lang,
+                                        self.tabs[idx].buffer.text(),
+                                    );
+                                    if syms.is_empty() {
+                                        ui.label(
+                                            RichText::new("No symbols found")
+                                                .font(theme::ui_font(10.5))
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                    } else {
+                                        ScrollArea::vertical().id_salt("outline_scroll").show(
+                                            ui,
+                                            |ui| {
+                                                for s in syms {
+                                                    if ui
+                                                        .selectable_label(
+                                                            false,
+                                                            RichText::new(format!(
+                                                                "{} {} :{}",
+                                                                s.kind, s.name, s.line
+                                                            ))
+                                                            .font(theme::code_font(10.5))
+                                                            .color(theme::TEXT_BODY),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        jump = Some(s.line);
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
+                                if let Some(ln) = jump {
+                                    self.jump_to_line(ln);
                                 }
                             }
                         }
@@ -1790,7 +1935,7 @@ impl eframe::App for AppState {
                         match self.right_tab {
                             RightTab::Agent => {
                                 // Live circular hardware gauges (CPU / RAM / GPU / SSD)
-                                let snap = *self.sys_stats.lock().unwrap();
+                                let snap = self.sys_stats.lock().unwrap().clone();
                                 theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -1822,7 +1967,27 @@ impl eframe::App for AppState {
                                             theme::WARNING,
                                         );
                                     });
+                                    ui.add_space(3.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        draw_sparkline(ui, &snap.cpu_hist, theme::SYN_FUNCTION);
+                                        draw_sparkline(ui, &snap.ram_hist, theme::SUCCESS);
+                                        draw_sparkline(ui, &snap.gpu_hist, theme::SYN_KEYWORD);
+                                        draw_sparkline(ui, &snap.ssd_hist, theme::WARNING);
+                                    });
                                 });
+                                if let Some((done, total, tok_s, eta_s)) = self.prefill_progress {
+                                    ui.add_space(4.0);
+                                    let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                                    ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Prefill {done}/{total} · {tok_s:.1} tok/s · ETA {eta_s:.0} s"
+                                        ))
+                                        .font(theme::code_font(10.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                }
                                 ui.add_space(6.0);
 
                                 let mut pending_perm_cmd: Option<String> = None;
@@ -2354,7 +2519,7 @@ impl eframe::App for AppState {
                                     ui.add_space(10.0);
 
                                     // Circular Hardware Gauges (CPU / RAM / GPU / SSD MB/s)
-                                    let snap = *self.sys_stats.lock().unwrap();
+                                    let snap = self.sys_stats.lock().unwrap().clone();
                                     theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
@@ -3474,6 +3639,20 @@ impl eframe::App for AppState {
                     ui.label(format!("Host: {}", self.host_addr));
                     ui.label(format!("Model: {}", self.selected_model));
                     ui.label(format!("Context Budget: {} tokens", self.context_budget));
+                    ui.separator();
+                    ui.label("Theme");
+                    ui.horizontal(|ui| {
+                        for preset in [
+                            theme::ThemePreset::PurpleGlass,
+                            theme::ThemePreset::DarkPlus,
+                            theme::ThemePreset::CleanLight,
+                        ] {
+                            let sel = self.theme_preset == preset;
+                            if ui.selectable_label(sel, preset.label()).clicked() {
+                                self.theme_preset = preset;
+                            }
+                        }
+                    });
                     if ui.button("Close").clicked() {
                         self.show_settings = false;
                     }

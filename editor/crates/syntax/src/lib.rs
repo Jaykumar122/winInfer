@@ -65,7 +65,8 @@ pub struct HighlightSpan {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LineState {
-    pub in_block_comment: bool,
+    pub block_comment_depth: u32,
+    pub in_triple_quote: bool,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -248,7 +249,42 @@ pub fn highlight_line(
     let mut i = 0;
 
     while i < bytes.len() {
-        if state.in_block_comment {
+        if state.in_triple_quote {
+            if let Some(rel) = line[i..].find("\"\"\"") {
+                let end = i + rel + 3;
+                spans.push(HighlightSpan {
+                    start: i,
+                    end,
+                    kind: TokenKind::String,
+                });
+                state.in_triple_quote = false;
+                i = end;
+            } else {
+                spans.push(HighlightSpan {
+                    start: i,
+                    end: line.len(),
+                    kind: TokenKind::String,
+                });
+                break;
+            }
+            continue;
+        }
+
+        if state.block_comment_depth > 0 {
+            if matches!(lang, Language::Rust)
+                && i + 1 < bytes.len()
+                && bytes[i] == b'/'
+                && bytes[i + 1] == b'*'
+            {
+                state.block_comment_depth += 1;
+                spans.push(HighlightSpan {
+                    start: i,
+                    end: i + 2,
+                    kind: TokenKind::Comment,
+                });
+                i += 2;
+                continue;
+            }
             if let Some(rel) = line[i..].find("*/") {
                 let end = i + rel + 2;
                 spans.push(HighlightSpan {
@@ -256,7 +292,7 @@ pub fn highlight_line(
                     end,
                     kind: TokenKind::Comment,
                 });
-                state.in_block_comment = false;
+                state.block_comment_depth = state.block_comment_depth.saturating_sub(1);
                 i = end;
             } else {
                 spans.push(HighlightSpan {
@@ -288,12 +324,38 @@ pub fn highlight_line(
             && i + 1 < bytes.len()
             && bytes[i + 1] == b'*'
         {
-            if let Some(rel) = line[i + 2..].find("*/") {
-                let end = i + 2 + rel + 2;
+            let start = i;
+            i += 2;
+            state.block_comment_depth += 1;
+            while i < bytes.len() && state.block_comment_depth > 0 {
+                if lang == Language::Rust
+                    && i + 1 < bytes.len()
+                    && bytes[i] == b'/'
+                    && bytes[i + 1] == b'*'
+                {
+                    state.block_comment_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    state.block_comment_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            spans.push(HighlightSpan {
+                start,
+                end: i,
+                kind: TokenKind::Comment,
+            });
+            continue;
+        }
+        if lang == Language::Python && line[i..].starts_with("\"\"\"") {
+            if let Some(rel) = line[i + 3..].find("\"\"\"") {
+                let end = i + 3 + rel + 3;
                 spans.push(HighlightSpan {
                     start: i,
                     end,
-                    kind: TokenKind::Comment,
+                    kind: TokenKind::String,
                 });
                 i = end;
                 continue;
@@ -301,9 +363,9 @@ pub fn highlight_line(
                 spans.push(HighlightSpan {
                     start: i,
                     end: line.len(),
-                    kind: TokenKind::Comment,
+                    kind: TokenKind::String,
                 });
-                state.in_block_comment = true;
+                state.in_triple_quote = true;
                 break;
             }
         }
@@ -403,6 +465,86 @@ pub fn highlight_document(lang: Language, text: &str) -> Vec<Vec<HighlightSpan>>
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolItem {
+    pub kind: &'static str,
+    pub name: String,
+    pub line: usize, // 1-based
+}
+
+/// Fast outline symbol extractor (`fn`, `struct`, `enum`, `impl`, `trait`, `class`, `def`).
+pub fn extract_symbols(lang: Language, text: &str) -> Vec<SymbolItem> {
+    let mut out = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let t = raw.trim_start();
+        let line = idx + 1;
+        let hit = match lang {
+            Language::Rust => {
+                let stripped = t
+                    .strip_prefix("pub(crate) ")
+                    .or_else(|| t.strip_prefix("pub "))
+                    .unwrap_or(t);
+                if let Some(rest) = stripped
+                    .strip_prefix("async fn ")
+                    .or_else(|| stripped.strip_prefix("fn "))
+                {
+                    rest.split(['(', '<', ' ']).next().map(|n| ("fn", n))
+                } else if let Some(rest) = stripped.strip_prefix("struct ") {
+                    rest.split(['{', '(', '<', ';', ' '])
+                        .next()
+                        .map(|n| ("struct", n))
+                } else if let Some(rest) = stripped.strip_prefix("enum ") {
+                    rest.split(['{', '<', ' ']).next().map(|n| ("enum", n))
+                } else if let Some(rest) = stripped.strip_prefix("trait ") {
+                    rest.split(['{', '<', ':', ' '])
+                        .next()
+                        .map(|n| ("trait", n))
+                } else if let Some(rest) = stripped.strip_prefix("impl ") {
+                    rest.split(['{', ' ']).next().map(|n| ("impl", n))
+                } else {
+                    None
+                }
+            }
+            Language::Python => {
+                if let Some(rest) = t
+                    .strip_prefix("async def ")
+                    .or_else(|| t.strip_prefix("def "))
+                {
+                    rest.split(['(', ' ']).next().map(|n| ("def", n))
+                } else if let Some(rest) = t.strip_prefix("class ") {
+                    rest.split(['(', ':', ' ']).next().map(|n| ("class", n))
+                } else {
+                    None
+                }
+            }
+            Language::Cpp => {
+                if let Some(rest) = t.strip_prefix("class ") {
+                    rest.split(['{', ':', ';', ' '])
+                        .next()
+                        .map(|n| ("class", n))
+                } else if let Some(rest) = t.strip_prefix("struct ") {
+                    rest.split(['{', ':', ';', ' '])
+                        .next()
+                        .map(|n| ("struct", n))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((kind, name)) = hit {
+            if !name.is_empty() {
+                out.push(SymbolItem {
+                    kind,
+                    name: name.to_string(),
+                    line,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,5 +589,35 @@ mod tests {
         );
         assert!(jspans.iter().any(|s| s.kind == TokenKind::Keyword));
         assert!(jspans.iter().any(|s| s.kind == TokenKind::Number));
+    }
+
+    #[test]
+    fn nested_block_comments_and_python_triple_quotes() {
+        let rust = highlight_document(Language::Rust, "/* outer /* inner */ still\nend */ fn ok()");
+        assert_eq!(rust[0][0].kind, TokenKind::Comment);
+        assert_eq!(rust[1][0].kind, TokenKind::Comment);
+
+        let py = highlight_document(
+            Language::Python,
+            "x = \"\"\"hello\nworld\"\"\"\ndef f(): pass",
+        );
+        assert!(py[0].iter().any(|s| s.kind == TokenKind::String));
+        assert!(py[1].iter().any(|s| s.kind == TokenKind::String));
+        assert!(py[2].iter().any(|s| s.kind == TokenKind::Keyword));
+    }
+
+    #[test]
+    fn extract_rust_and_python_symbols() {
+        let rs = "pub struct Engine {}\npub fn load() {}\nimpl Engine {}\n";
+        let syms = extract_symbols(Language::Rust, rs);
+        assert_eq!(syms.len(), 3);
+        assert_eq!(syms[0].name, "Engine");
+        assert_eq!(syms[1].name, "load");
+
+        let py = "class Model:\n    def run(self): pass\n";
+        let pys = extract_symbols(Language::Python, py);
+        assert_eq!(pys.len(), 2);
+        assert_eq!(pys[0].kind, "class");
+        assert_eq!(pys[1].name, "run");
     }
 }

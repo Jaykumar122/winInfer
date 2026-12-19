@@ -244,6 +244,41 @@ fn build_backdrop_image(w: usize, h: usize) -> ColorImage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreset {
+    PurpleGlass,
+    DarkPlus,
+    CleanLight,
+}
+
+impl ThemePreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PurpleGlass => "Purple Glass",
+            Self::DarkPlus => "VS Code Dark+",
+            Self::CleanLight => "Clean Light",
+        }
+    }
+}
+
+/// Paints the cached smooth radial-gradient backdrop filling the entire window (zero banding, zero edge sliver).
+pub fn paint_backdrop_preset(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: ThemePreset,
+) {
+    match preset {
+        ThemePreset::PurpleGlass => paint_backdrop(ctx, painter, rect),
+        ThemePreset::DarkPlus => {
+            painter.rect_filled(rect, 0.0, Color32::from_rgb(0x1E, 0x1E, 0x1E));
+        }
+        ThemePreset::CleanLight => {
+            painter.rect_filled(rect, 0.0, Color32::from_rgb(0x4F, 0x46, 0xE5));
+        }
+    }
+}
+
 /// Paints the cached smooth radial-gradient backdrop filling the entire window (zero banding, zero edge sliver).
 pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, 0.0, BG_BASE);

@@ -1,11 +1,14 @@
 //! Lightweight background system metrics collector (CPU, RAM, GPU, SSD %).
 //! Zero external crate dependencies; polls every 1.5s on a detached thread so the UI never stalls.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, Default)]
+pub const HISTORY_LEN: usize = 36;
+
+#[derive(Debug, Clone, Default)]
 pub struct SysSnapshot {
     pub cpu_pct: f32,
     pub ram_pct: f32,
@@ -13,6 +16,17 @@ pub struct SysSnapshot {
     #[allow(dead_code)]
     pub ssd_pct: f32,
     pub ssd_mb_s: f32,
+    pub cpu_hist: VecDeque<f32>,
+    pub ram_hist: VecDeque<f32>,
+    pub gpu_hist: VecDeque<f32>,
+    pub ssd_hist: VecDeque<f32>,
+}
+
+fn push_sample(q: &mut VecDeque<f32>, v: f32) {
+    if q.len() >= HISTORY_LEN {
+        q.pop_front();
+    }
+    q.push_back(v);
 }
 
 #[cfg(windows)]
@@ -179,13 +193,15 @@ pub fn spawn_collector() -> Arc<Mutex<SysSnapshot>> {
                 let ssd_mb_s = imp::read_ssd_mb_s();
                 let gpu_pct = imp::read_gpu_pct();
                 if let Ok(mut g) = bg.lock() {
-                    *g = SysSnapshot {
-                        cpu_pct,
-                        ram_pct,
-                        gpu_pct,
-                        ssd_pct,
-                        ssd_mb_s,
-                    };
+                    g.cpu_pct = cpu_pct;
+                    g.ram_pct = ram_pct;
+                    g.gpu_pct = gpu_pct;
+                    g.ssd_pct = ssd_pct;
+                    g.ssd_mb_s = ssd_mb_s;
+                    push_sample(&mut g.cpu_hist, cpu_pct / 100.0);
+                    push_sample(&mut g.ram_hist, ram_pct / 100.0);
+                    push_sample(&mut g.gpu_hist, gpu_pct / 100.0);
+                    push_sample(&mut g.ssd_hist, (ssd_mb_s / 3500.0).clamp(0.0, 1.0));
                 }
                 thread::sleep(Duration::from_millis(1500));
             }

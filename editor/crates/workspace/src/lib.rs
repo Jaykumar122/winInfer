@@ -175,6 +175,53 @@ pub fn git_status(root: &Path) -> HashMap<String, GitFileStatus> {
     }
 }
 
+pub fn git_stage(root: &Path, rel_path: &str) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["add", "--", rel_path])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_unstage(root: &Path, rel_path: &str) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["restore", "--staged", "--", rel_path])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_diff_file(root: &Path, rel_path: &str) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["diff", "--", rel_path])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout).to_string();
+            if s.trim().is_empty() {
+                "No unstaged diff (file may be staged or untracked).".to_string()
+            } else {
+                s
+            }
+        }
+        _ => "Unable to compute git diff.".to_string(),
+    }
+}
+
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
     if query.is_empty() {
         return Some(0);

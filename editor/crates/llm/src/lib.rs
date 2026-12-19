@@ -62,6 +62,13 @@ pub enum StreamEvent {
         reused_tokens: u64,
         prefill_tokens: u64,
     },
+    PrefillProgress {
+        id: String,
+        done: u64,
+        total: u64,
+        tok_s: f64,
+        eta_s: f64,
+    },
     Token(String),
     Done {
         finish_reason: String,
@@ -126,6 +133,19 @@ pub fn parse_sse_data_line(line: &str) -> Option<StreamEvent> {
                     .get("prefill_tokens")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0),
+            });
+        }
+        if let Some("prefill_progress") = ev.get("event").and_then(|v| v.as_str()) {
+            return Some(StreamEvent::PrefillProgress {
+                id: ev
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                done: ev.get("done").and_then(|v| v.as_u64()).unwrap_or(0),
+                total: ev.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
+                tok_s: ev.get("tok_s").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                eta_s: ev.get("eta_s").and_then(|v| v.as_f64()).unwrap_or(0.0),
             });
         }
         if let Some("done") = ev.get("event").and_then(|v| v.as_str()) {
