@@ -271,3 +271,7 @@ if(WININFER_ENABLE_CUDA)
     target_link_libraries(wininfer_test_shared_gpu PRIVATE wininfer_cuda_sched wininfer_qwen4)
     add_test(NAME wininfer_test_shared_gpu COMMAND wininfer_test_shared_gpu)
 endif()
+
+add_executable(wininfer_test_longctx_kv tests/test_longctx_kv.cpp)
+target_link_libraries(wininfer_test_longctx_kv PRIVATE wininfer_qwen4)
+add_test(NAME wininfer_test_longctx_kv COMMAND wininfer_test_longctx_kv)
