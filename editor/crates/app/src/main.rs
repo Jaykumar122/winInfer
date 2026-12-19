@@ -580,18 +580,18 @@ impl WinInferApp {
 }
 
 fn apply_vscode_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::light();
-    let white = Color32::WHITE;
-    let border = Color32::from_rgb(229, 231, 235); // #E5E7EB
-    let pill = Color32::from_rgb(243, 244, 246); // #F3F4F6
-    let hover = Color32::from_rgb(235, 238, 242);
-    let ink = Color32::from_rgb(31, 41, 55); // #1F2937
-    let accent = Color32::from_rgb(29, 111, 214); // #1D6FD6
-    let sel = Color32::from_rgb(234, 242, 255); // #EAF2FF
+    let mut visuals = egui::Visuals::dark();
+    let white = Color32::from_rgb(108, 88, 204); // frosted violet panel
+    let border = Color32::from_rgb(142, 128, 224); // soft lavender border
+    let pill = Color32::from_rgb(90, 74, 178);
+    let hover = Color32::from_rgb(130, 112, 220);
+    let ink = Color32::from_rgb(245, 243, 255);
+    let accent = Color32::from_rgb(190, 247, 210); // mint #BEF7D2
+    let sel = Color32::from_rgb(138, 120, 228);
 
-    visuals.panel_fill = white;
-    visuals.window_fill = white;
-    visuals.extreme_bg_color = white;
+    visuals.panel_fill = Color32::from_rgb(76, 61, 184);
+    visuals.window_fill = Color32::from_rgb(56, 43, 128);
+    visuals.extreme_bg_color = Color32::from_rgb(42, 31, 94);
     visuals.faint_bg_color = pill;
     visuals.override_text_color = Some(ink);
 
@@ -698,37 +698,37 @@ fn git_letter(status: Option<GitFileStatus>) -> &'static str {
 
 fn token_color(kind: TokenKind) -> Color32 {
     match kind {
-        TokenKind::Keyword => Color32::from_rgb(29, 78, 216), // blue
-        TokenKind::Type => Color32::from_rgb(180, 83, 9),     // warm amber
-        TokenKind::String => Color32::from_rgb(21, 128, 61),  // green
-        TokenKind::Number => Color32::from_rgb(15, 118, 110), // teal
-        TokenKind::Comment => Color32::from_rgb(107, 114, 128), // gray
-        TokenKind::Heading => Color32::from_rgb(17, 24, 39),
-        TokenKind::Plain | TokenKind::Punctuation => Color32::from_rgb(31, 41, 55),
+        TokenKind::Keyword => Color32::from_rgb(246, 200, 95), // gold
+        TokenKind::Type => Color32::from_rgb(255, 224, 150),   // soft gold
+        TokenKind::String => Color32::from_rgb(163, 230, 190), // soft mint
+        TokenKind::Number => Color32::from_rgb(196, 181, 253), // lavender
+        TokenKind::Comment => Color32::from_rgb(156, 146, 204), // muted violet
+        TokenKind::Heading => Color32::WHITE,
+        TokenKind::Plain | TokenKind::Punctuation => Color32::from_rgb(242, 240, 255),
     }
 }
 
 fn git_color(status: Option<GitFileStatus>) -> Color32 {
     match status {
-        Some(GitFileStatus::Modified) => Color32::from_rgb(180, 83, 9),
-        Some(GitFileStatus::Added) => Color32::from_rgb(21, 128, 61),
-        Some(GitFileStatus::Untracked) => Color32::from_rgb(2, 132, 199),
-        Some(GitFileStatus::Deleted) => Color32::from_rgb(185, 28, 28),
-        Some(GitFileStatus::Renamed) => Color32::from_rgb(109, 40, 217),
-        None => Color32::from_rgb(55, 65, 81),
+        Some(GitFileStatus::Modified) => Color32::from_rgb(246, 200, 95),
+        Some(GitFileStatus::Added) => Color32::from_rgb(163, 230, 190),
+        Some(GitFileStatus::Untracked) => Color32::from_rgb(163, 230, 190),
+        Some(GitFileStatus::Deleted) => Color32::from_rgb(255, 143, 163),
+        Some(GitFileStatus::Renamed) => Color32::from_rgb(216, 180, 254),
+        None => Color32::from_rgb(240, 238, 255),
     }
 }
 
 fn stat_pill(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new()
-        .fill(Color32::from_rgb(243, 244, 246))
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 36))
         .corner_radius(12)
         .inner_margin(egui::Margin::symmetric(9, 3))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(text)
                     .size(11.0)
-                    .color(Color32::from_rgb(75, 85, 99)),
+                    .color(Color32::from_rgb(245, 243, 255)),
             );
         });
 }
@@ -744,18 +744,18 @@ impl eframe::App for WinInferApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
 
-        let border = Color32::from_rgb(229, 231, 235);
-        let pill_bg = Color32::from_rgb(243, 244, 246);
-        let accent = Color32::from_rgb(29, 111, 214);
-        let sel_bg = Color32::from_rgb(234, 242, 255);
-        let muted = Color32::from_rgb(107, 114, 128);
-        let ink = Color32::from_rgb(17, 24, 39);
+        let border = Color32::from_rgba_unmultiplied(255, 255, 255, 44);
+        let pill_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 36);
+        let accent = Color32::from_rgb(190, 247, 210); // mint #BEF7D2
+        let sel_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 48);
+        let muted = Color32::from_rgb(208, 202, 240);
+        let ink = Color32::from_rgb(250, 248, 255);
 
         // Top clean white header bar
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(76, 61, 184))
                     .stroke(egui::Stroke::new(1.0_f32, border))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
@@ -768,7 +768,7 @@ impl eframe::App for WinInferApp {
                     // Centered rounded search pill
                     let avail = (ui.available_width() - 210.0).max(160.0);
                     let pill_btn = egui::Button::new(
-                        RichText::new("🔍  Search files, symbols      Ctrl P")
+                        RichText::new("✦  Ask the agent or search      Ctrl P")
                             .size(12.0)
                             .color(muted),
                     )
@@ -782,12 +782,12 @@ impl eframe::App for WinInferApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let run_btn = egui::Button::new(
-                            RichText::new("▶ Run")
+                            RichText::new("▷ Run")
                                 .size(12.5)
                                 .strong()
-                                .color(Color32::WHITE),
+                                .color(Color32::from_rgb(20, 42, 32)),
                         )
-                        .fill(ink)
+                        .fill(accent)
                         .stroke(egui::Stroke::NONE)
                         .corner_radius(7)
                         .min_size(egui::vec2(72.0, 28.0));
@@ -801,9 +801,9 @@ impl eframe::App for WinInferApp {
                         if ui
                             .add(
                                 egui::Button::new(RichText::new("↻").size(14.0).color(ink))
-                                    .fill(Color32::WHITE)
+                                    .fill(pill_bg)
                                     .stroke(egui::Stroke::new(1.0_f32, border))
-                                    .corner_radius(7)
+                                    .corner_radius(9)
                                     .min_size(egui::vec2(34.0, 28.0)),
                             )
                             .on_hover_text("Refresh Workspace")
@@ -814,9 +814,9 @@ impl eframe::App for WinInferApp {
                         if ui
                             .add(
                                 egui::Button::new(RichText::new("💾").size(12.5).color(ink))
-                                    .fill(Color32::WHITE)
+                                    .fill(pill_bg)
                                     .stroke(egui::Stroke::new(1.0_f32, border))
-                                    .corner_radius(7)
+                                    .corner_radius(9)
                                     .min_size(egui::vec2(34.0, 28.0)),
                             )
                             .on_hover_text("Save Active File (Ctrl+S)")
@@ -832,7 +832,7 @@ impl eframe::App for WinInferApp {
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(76, 61, 184))
                     .stroke(egui::Stroke::new(1.0_f32, border))
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
@@ -843,7 +843,7 @@ impl eframe::App for WinInferApp {
                     ui.label(
                         RichText::new(format!("⊙ {} changed", self.git_map.len()))
                             .size(11.5)
-                            .color(Color32::from_rgb(180, 83, 9)),
+                            .color(Color32::from_rgb(246, 200, 95)),
                     );
                     if self.status_msg != "Ready" {
                         ui.add_space(12.0);
@@ -876,7 +876,7 @@ impl eframe::App for WinInferApp {
             .exact_width(48.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(98, 78, 194))
                     .stroke(egui::Stroke::new(1.0_f32, border))
                     .inner_margin(egui::Margin::symmetric(6, 10)),
             )
@@ -885,11 +885,11 @@ impl eframe::App for WinInferApp {
                     let rail_btn = |ui: &mut egui::Ui, icon: &str, active: bool, tip: &str| {
                         ui.add(
                             egui::Button::new(RichText::new(icon).size(14.0).color(if active {
-                                accent
+                                Color32::from_rgb(28, 20, 62)
                             } else {
-                                Color32::from_rgb(55, 65, 81)
+                                ink
                             }))
-                            .fill(if active { sel_bg } else { Color32::WHITE })
+                            .fill(if active { accent } else { pill_bg })
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
                                 if active {
@@ -940,7 +940,7 @@ impl eframe::App for WinInferApp {
             .default_width(240.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(108, 88, 204))
                     .stroke(egui::Stroke::new(1.0_f32, border))
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
@@ -1016,20 +1016,20 @@ impl eframe::App for WinInferApp {
                 .default_width(340.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(Color32::WHITE)
+                        .fill(Color32::from_rgb(108, 88, 204))
                         .stroke(egui::Stroke::new(1.0_f32, border))
                         .inner_margin(egui::Margin::symmetric(12, 10)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("✦").size(13.5).color(accent));
-                        ui.label(RichText::new("Assistant").strong().size(13.5).color(ink));
+                        ui.label(RichText::new("Agent").strong().size(13.5).color(ink));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let busy = self.active_stream_rx.is_some();
                             let (dot_col, label) = if busy {
-                                (Color32::from_rgb(217, 119, 6), "● Working")
+                                (Color32::from_rgb(246, 200, 95), "● Working")
                             } else {
-                                (Color32::from_rgb(22, 163, 74), "● Ready")
+                                (accent, "● Ready")
                             };
                             egui::Frame::new()
                                 .fill(pill_bg)
@@ -1082,7 +1082,9 @@ impl eframe::App for WinInferApp {
                                         egui::Layout::right_to_left(egui::Align::Min),
                                         |ui| {
                                             egui::Frame::new()
-                                                .fill(ink)
+                                                .fill(Color32::from_rgba_unmultiplied(
+                                                    255, 255, 255, 42,
+                                                ))
                                                 .corner_radius(14)
                                                 .inner_margin(egui::Margin::symmetric(12, 8))
                                                 .show(ui, |ui| {
@@ -1096,7 +1098,7 @@ impl eframe::App for WinInferApp {
                                     );
                                 } else {
                                     egui::Frame::new()
-                                        .fill(Color32::WHITE)
+                                        .fill(Color32::from_rgb(42, 31, 94))
                                         .stroke(egui::Stroke::new(1.0_f32, border))
                                         .corner_radius(10)
                                         .inner_margin(egui::Margin::same(10))
@@ -1134,9 +1136,7 @@ impl eframe::App for WinInferApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("✦ Explain")
-                                                    .size(11.0)
-                                                    .color(Color32::from_rgb(75, 85, 99)),
+                                                RichText::new("✦ Explain").size(11.0).color(ink),
                                             )
                                             .fill(pill_bg)
                                             .stroke(egui::Stroke::NONE)
@@ -1149,9 +1149,7 @@ impl eframe::App for WinInferApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("🐞 Find bugs")
-                                                    .size(11.0)
-                                                    .color(Color32::from_rgb(75, 85, 99)),
+                                                RichText::new("🐞 Find bugs").size(11.0).color(ink),
                                             )
                                             .fill(pill_bg)
                                             .stroke(egui::Stroke::NONE)
@@ -1180,8 +1178,8 @@ impl eframe::App for WinInferApp {
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                         egui::Frame::new()
-                            .fill(Color32::WHITE)
-                            .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(209, 213, 219)))
+                            .fill(Color32::from_rgb(42, 31, 94))
+                            .stroke(egui::Stroke::new(1.0_f32, border))
                             .corner_radius(12)
                             .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
@@ -1191,13 +1189,15 @@ impl eframe::App for WinInferApp {
                                             .desired_rows(1)
                                             .frame(false)
                                             .desired_width((ui.available_width() - 42.0).max(80.0))
-                                            .hint_text("Ask about this file"),
+                                            .hint_text("Give the agent a task"),
                                     );
                                     if self.active_stream_rx.is_none() {
                                         let send_btn = egui::Button::new(
-                                            RichText::new("↑").strong().color(Color32::WHITE),
+                                            RichText::new("↑")
+                                                .strong()
+                                                .color(Color32::from_rgb(42, 31, 94)),
                                         )
-                                        .fill(accent)
+                                        .fill(Color32::WHITE)
                                         .stroke(egui::Stroke::NONE)
                                         .corner_radius(8)
                                         .min_size(egui::vec2(32.0, 30.0));
@@ -1375,14 +1375,14 @@ impl eframe::App for WinInferApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(42, 31, 94))
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ctx, |ui| {
                 // Clean tab strip with blue top border on active tab
                 let mut close_idx = None;
                 egui::Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(Color32::from_rgb(34, 25, 78))
                     .stroke(egui::Stroke::new(1.0_f32, border))
                     .inner_margin(egui::Margin::symmetric(0, 0))
                     .show(ui, |ui| {
@@ -1394,7 +1394,11 @@ impl eframe::App for WinInferApp {
                                 let short =
                                     tab.rel_path.rsplit('/').next().unwrap_or(&tab.rel_path);
                                 let resp = egui::Frame::new()
-                                    .fill(if active { Color32::WHITE } else { pill_bg })
+                                    .fill(if active {
+                                        Color32::from_rgb(42, 31, 94)
+                                    } else {
+                                        Color32::from_rgb(34, 25, 78)
+                                    })
                                     .inner_margin(egui::Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
@@ -1461,7 +1465,7 @@ impl eframe::App for WinInferApp {
                 if let Some(idx) = self.active_tab {
                     let crumb = self.tabs[idx].rel_path.replace('/', " / ");
                     egui::Frame::new()
-                        .fill(Color32::WHITE)
+                        .fill(Color32::from_rgb(42, 31, 94))
                         .stroke(egui::Stroke::new(1.0_f32, border))
                         .inner_margin(egui::Margin::symmetric(14, 5))
                         .show(ui, |ui| {
@@ -1530,7 +1534,7 @@ impl eframe::App for WinInferApp {
                                     job.append(
                                         "\n",
                                         0.0,
-                                        egui::TextFormat::simple(font.clone(), Color32::BLACK),
+                                        egui::TextFormat::simple(font.clone(), Color32::WHITE),
                                     );
                                 }
                                 let mut cur = 0usize;
@@ -1582,7 +1586,7 @@ impl eframe::App for WinInferApp {
                                 ui.label(
                                     RichText::new(gutter)
                                         .font(FontId::monospace(13.5))
-                                        .color(Color32::from_rgb(156, 163, 175)),
+                                        .color(Color32::from_rgb(156, 146, 204)),
                                 );
                                 ui.add_space(6.0);
                             }
