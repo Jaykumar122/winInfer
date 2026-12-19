@@ -837,6 +837,15 @@ inline f32 moe_tau_skip_c061() noexcept {
     return tau;
 }
 
+// Campaign 062 Part 1: Async M=1..4 GPU shared expert overlapped with CPU routed experts.
+inline bool is_gpu_shared_c062_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_GPU_SHARED_C062");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
 inline bool is_swiglu_amax_c048_enabled() noexcept {
     static const bool enabled = []() {
         const char* v = std::getenv("WININFER_ENABLE_SWIGLU_AMAX_C048");
@@ -2262,6 +2271,29 @@ Status run_moe_layer_batch(
     if (batch_m == 1) {
         return run_moe_layer(pool, weights, input_batch, output_batch, ws);
     }
+
+    // Campaign 062 Part 1: Launch M=2..4 shared expert asynchronously on GPU BEFORE router + routed experts.
+    bool shared_gpu_launched = false;
+    if (is_gpu_shared_c062_enabled() && batch_m <= 4u &&
+        ws.cuda_backend != nullptr && ws.cuda_backend->is_available() &&
+        weights.shared_gate_vram.valid() && weights.shared_up_vram.valid() && weights.shared_down_vram.valid() &&
+        weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
+        weights.shared_up_type == cpu::kGGMLTypeQ8_0 &&
+        weights.shared_down_type == cpu::kGGMLTypeQ8_0 &&
+        weights.shared_intermediate_size > 0) {
+        const size_t need = static_cast<size_t>(batch_m) * weights.hidden_size;
+        if (ws.shared_gpu_out.size() < need) {
+            ws.shared_gpu_out.resize(need);
+        }
+        Status sst = ws.cuda_backend->shared_expert_batch_async(
+            weights.shared_gate_vram, weights.shared_gate_type,
+            weights.shared_up_vram, weights.shared_up_type,
+            weights.shared_down_vram, weights.shared_down_type,
+            input_batch, batch_m, weights.hidden_size, weights.shared_intermediate_size);
+        if (sst.is_ok()) {
+            shared_gpu_launched = true;
+        }
+    }
     if (input_batch == nullptr || output_batch == nullptr) {
         return Status::error(StatusCode::InvalidArgument, "run_moe_layer_batch: null input/output");
     }
@@ -3297,6 +3329,7 @@ Status run_moe_layer_batch(
     // (eliminating the 2x weight read in vec_dot_q8_0_4rows_m_tokens_avx2).
     const bool can_use_fused_shared =
         has_shared &&
+        !shared_gpu_launched &&
         !is_fused_shared_disabled() &&
         batch_m >= 1u && batch_m <= 4u &&
         weights.shared_gate_type == cpu::kGGMLTypeQ8_0 &&
@@ -3306,7 +3339,37 @@ Status run_moe_layer_batch(
         (sh_inter % 32u == 0u) && (sh_inter % 2u == 0u) &&
         (weights.shared_out_gate_data == nullptr || weights.shared_out_gate_type == cpu::kGGMLTypeF32);
 
-    if (can_use_fused_shared) {
+    if (shared_gpu_launched) {
+        Status fst = ws.cuda_backend->shared_expert_batch_finish(ws.shared_gpu_out.data(), batch_m, static_cast<u32>(hidden));
+        if (!fst.is_ok()) {
+            return fst;
+        }
+        // 0-barrier single-row F32 shared_out_gate + sigmoid
+        if (weights.shared_out_gate_data != nullptr && weights.shared_out_gate_type == cpu::kGGMLTypeF32) {
+            const f32* og = reinterpret_cast<const f32*>(weights.shared_out_gate_data);
+            for (u32 m = 0; m < batch_m; ++m) {
+                const f32 s = dot_f32_avx2_local(og, input_batch + static_cast<u64>(m) * hidden, hidden);
+                ws.batch_shared_scale[m] = 1.0f / (1.0f + std::exp(-s));
+            }
+        } else {
+            for (u32 m = 0; m < batch_m; ++m) {
+                ws.batch_shared_scale[m] = 1.0f;
+            }
+        }
+        // Final reduction combining GPU shared output + routed outputs
+        pool.parallel_for_range(0, static_cast<u64>(batch_m) * hidden, [&](u64 beg, u64 end) {
+            for (u64 idx = beg; idx < end; ++idx) {
+                const u32 m = static_cast<u32>(idx / hidden);
+                const u32 r = static_cast<u32>(idx % hidden);
+                f32 ts = ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
+                const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+                for (u32 i = 0; i < top_k; ++i) {
+                    ts += ws.batch_assign_out[static_cast<u64>(pos_ptr[i]) * hidden + r];
+                }
+                output_batch[idx] = ts;
+            }
+        });
+    } else if (can_use_fused_shared) {
         const u64 sh_row_bytes = (hidden / 32u) * sizeof(cpu::BlockQ8_0);
         const u64 dn_row_bytes = (sh_inter / 32u) * sizeof(cpu::BlockQ8_0);
         const bool use_c046_shared = !is_shared_c046_opt_disabled();

@@ -264,6 +264,11 @@ public:
                                const VramAllocation& down_vram, u32 down_type,
                                const f32* host_input, u32 hs, u32 sh_inter);
     Status shared_expert_finish(f32* host_out, u32 hs);
+    Status shared_expert_batch_async(const VramAllocation& gate_vram, u32 gate_type,
+                                     const VramAllocation& up_vram, u32 up_type,
+                                     const VramAllocation& down_vram, u32 down_type,
+                                     const f32* host_input_batch, u32 batch_m, u32 hs, u32 sh_inter);
+    Status shared_expert_batch_finish(f32* host_out_batch, u32 batch_m, u32 hs);
 
     // Sparse-indexer F32 GEMM: S_out[m, t] = dot(Q_sum[m], K_idx[t])
     // Q_sum is [batch_m, head_dim], K_idx is [seq_len, head_dim], S_out is [batch_m, seq_len].

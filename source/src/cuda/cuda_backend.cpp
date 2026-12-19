@@ -1116,6 +1116,86 @@ Status CudaBackend::shared_expert_finish(f32* host_out, u32 hs) {
 #endif
 }
 
+Status CudaBackend::shared_expert_batch_async(const VramAllocation& gate_vram, u32 gate_type,
+                                              const VramAllocation& up_vram, u32 up_type,
+                                              const VramAllocation& down_vram, u32 down_type,
+                                              const f32* host_input_batch, u32 batch_m, u32 hs, u32 sh_inter) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!gate_vram.valid() || !up_vram.valid() || !down_vram.valid() || !host_input_batch ||
+        batch_m == 0 || batch_m > 4u || hs == 0 || sh_inter == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_batch_async");
+    }
+    if (batch_m == 1u) {
+        return shared_expert_async(gate_vram, gate_type, up_vram, up_type, down_vram, down_type,
+                                   host_input_batch, hs, sh_inter);
+    }
+    const u64 x_floats = static_cast<u64>(batch_m) * hs;
+    const u64 g_floats = static_cast<u64>(batch_m) * sh_inter;
+    if (x_floats > kScratchMaxXFloats || x_floats + 2ULL * g_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "shared_expert_batch_async exceeds scratch buffers");
+    }
+    if (gate_type != kGgmlTypeQ8_0 || up_type != kGgmlTypeQ8_0 || down_type != kGgmlTypeQ8_0) {
+        return Status::error(StatusCode::UnsupportedFormat, "shared_expert_batch_async supports Q8_0");
+    }
+
+    const u64 x_bytes = x_floats * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_input_batch, static_cast<size_t>(x_bytes));
+    Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+    if (!st.is_ok()) return st;
+
+    const f32* d_in = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_out = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_gate = d_out + x_floats;
+    f32* d_up = d_gate + g_floats;
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream),
+        "shared_batch_gate");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream),
+        "shared_batch_up");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_swiglu_mul(
+        d_gate, d_up, d_gate, static_cast<u32>(g_floats), stream),
+        "shared_batch_swiglu");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(down_vram.ptr), d_gate, d_out, batch_m, hs, sh_inter, stream),
+        "shared_batch_down");
+    if (!st.is_ok()) return st;
+    return copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+#else
+    (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
+    (void)down_vram; (void)down_type; (void)host_input_batch;
+    (void)batch_m; (void)hs; (void)sh_inter;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::shared_expert_batch_finish(f32* host_out_batch, u32 batch_m, u32 hs) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    const u64 x_floats = static_cast<u64>(batch_m) * hs;
+    if (!host_out_batch || batch_m == 0 || hs == 0 || x_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_batch_finish");
+    }
+    Status st = synchronize();
+    if (!st.is_ok()) return st;
+    std::memcpy(host_out_batch, h_pinned_y_.ptr, static_cast<size_t>(x_floats * sizeof(f32)));
+    return Status::ok();
+#else
+    (void)host_out_batch; (void)batch_m; (void)hs;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
 Status CudaBackend::indexer_score_sync(const f32* host_q_sum,
                                          const f32* host_k_idx,
                                          f32* host_s_out,

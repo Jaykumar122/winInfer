@@ -724,11 +724,23 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
 
     // Priority 1: LM head (515 MiB Q8_0, >2.3x faster on GTX 1650 GDDR6)
     try_upload(output_weight_ref_);
+    const char* c062_sh_env = std::getenv("WININFER_GPU_SHARED_C062");
+    const bool c062_shared = (c062_sh_env && c062_sh_env[0] == '1');
     if (c057_lm_only && !c057_dn_qkv) {
+        if (c062_shared) {
+            for (auto& lr : layer_refs_) {
+                if (try_upload(lr.shared_gate_ref) && try_upload(lr.shared_up_ref) && try_upload(lr.shared_down_ref)) {
+                    lr.moe.shared_gate_vram = lr.shared_gate_ref.vram;
+                    lr.moe.shared_up_vram = lr.shared_up_ref.vram;
+                    lr.moe.shared_down_vram = lr.shared_down_ref.vram;
+                }
+            }
+        }
         diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
             "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
             std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
-            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=C057_LMHEAD_ONLY)");
+            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=" +
+            std::string(c062_shared ? "C062_LMHEAD_SHARED" : "C057_LMHEAD_ONLY") + ")");
         return;
     }
     // Priority 2: DeltaNet attn_qkv_gate (30 x 25.5 MiB = 765 MiB Q8_0)
