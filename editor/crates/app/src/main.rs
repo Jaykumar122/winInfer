@@ -3,6 +3,7 @@
 
 mod agent;
 mod icons;
+mod sys_stats;
 mod theme;
 mod win32_snap;
 
@@ -291,6 +292,7 @@ struct AppState {
     last_tok_s: f64,
 
     status_msg: String,
+    sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
 }
 
 impl AppState {
@@ -399,6 +401,7 @@ impl AppState {
             last_tok_s: 21.0,
 
             status_msg: "Ready".to_string(),
+            sys_stats: sys_stats::spawn_collector(),
         };
 
         if let Some(first) = app
@@ -841,6 +844,55 @@ impl AppState {
     }
 }
 
+fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color32) {
+    let pct_c = pct.clamp(0.0, 100.0);
+    let size = 48.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size + 16.0), Sense::hover());
+    let center = egui::pos2(rect.center().x, rect.top() + size * 0.5);
+    let radius = size * 0.39;
+    let stroke_w = 4.5_f32;
+    let p = ui.painter();
+
+    // Background ring track
+    p.circle_stroke(
+        center,
+        radius,
+        Stroke::new(stroke_w, theme::GLASS_FILL_STRONG),
+    );
+
+    // Smooth colored progress arc starting at 12 o'clock
+    let frac = pct_c / 100.0;
+    if frac > 0.005 {
+        let segs = ((frac * 36.0).ceil() as usize).max(2);
+        let start_a = -std::f32::consts::FRAC_PI_2;
+        let sweep = frac * std::f32::consts::TAU;
+        let pts: Vec<egui::Pos2> = (0..=segs)
+            .map(|i| {
+                let a = start_a + sweep * (i as f32 / segs as f32);
+                egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius)
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
+    }
+
+    // Centered percentage
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        format!("{:.0}%", pct_c),
+        theme::ui_font(10.5),
+        theme::TEXT_PRIMARY,
+    );
+    // Label beneath ring
+    p.text(
+        egui::pos2(rect.center().x, rect.top() + size + 6.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::ui_font(9.5),
+        theme::TEXT_MUTED,
+    );
+}
+
 impl eframe::App for AppState {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
@@ -859,6 +911,8 @@ impl eframe::App for AppState {
 
         if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if show_right && self.right_tab == RightTab::Agent {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
         }
 
         // Cached smooth gradient backdrop filling full window (no banding, no white edge sliver)
@@ -1705,6 +1759,30 @@ impl eframe::App for AppState {
 
                         match self.right_tab {
                             RightTab::Agent => {
+                                // Live circular hardware gauges (CPU / RAM / GPU / SSD)
+                                let snap = *self.sys_stats.lock().unwrap();
+                                theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        draw_ring_gauge(
+                                            ui,
+                                            "CPU",
+                                            snap.cpu_pct,
+                                            theme::SYN_FUNCTION,
+                                        );
+                                        draw_ring_gauge(ui, "RAM", snap.ram_pct, theme::SUCCESS);
+                                        draw_ring_gauge(
+                                            ui,
+                                            "GPU",
+                                            snap.gpu_pct,
+                                            theme::SYN_KEYWORD,
+                                        );
+                                        draw_ring_gauge(ui, "SSD", snap.ssd_pct, theme::WARNING);
+                                    });
+                                });
+                                ui.add_space(6.0);
+
                                 let mut pending_perm_cmd: Option<String> = None;
                                 ScrollArea::vertical()
                                     .id_salt("agent_scroll")
