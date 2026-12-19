@@ -2,6 +2,7 @@
 //! Zero hardcoded colors outside `theme.rs`; zero raw unicode icons outside `icons.rs`.
 
 mod agent;
+mod focus_view;
 mod icons;
 mod sys_stats;
 mod theme;
@@ -55,6 +56,13 @@ enum RightTab {
     Agent,
     Context,
     Checkpoints,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusRightTab {
+    LiveDiff,
+    Terminal,
+    Files,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +231,9 @@ struct AppState {
 
     focus_mode: bool,
     agent_focus_mode: bool,
+    focus_right_tab: FocusRightTab,
+    focus_autoscroll: bool,
+    perm_decision_note: Option<(String, bool)>,
     left_panel_open: bool,
     right_panel_open: bool,
     bottom_panel_open: bool,
@@ -321,7 +332,11 @@ impl AppState {
             active_tab: None,
 
             focus_mode: false,
-            agent_focus_mode: false,
+            agent_focus_mode: std::env::var("WININFER_START_FOCUS").as_deref() == Ok("1")
+                || std::env::args().any(|a| a == "--focus"),
+            focus_right_tab: FocusRightTab::LiveDiff,
+            focus_autoscroll: true,
+            perm_decision_note: None,
             left_panel_open: true,
             right_panel_open: true,
             bottom_panel_open: true,
@@ -923,6 +938,58 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
     draw_ring_gauge_text(ui, label, pct_c / 100.0, &format!("{pct_c:.0}%"), color);
 }
 
+fn draw_compact_ring_gauge(
+    ui: &mut egui::Ui,
+    label: &str,
+    pct: f32,
+    color: egui::Color32,
+    show_label: bool,
+) {
+    let frac_c = (pct.clamp(0.0, 100.0)) / 100.0;
+    let size = 38.0_f32;
+    let total_h = if show_label { size + 14.0 } else { size };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, total_h), Sense::hover());
+    let center = egui::pos2(rect.center().x, rect.top() + size * 0.5);
+    let stroke_w = 3.0_f32;
+    let radius = (size - stroke_w) * 0.5;
+    let p = ui.painter();
+
+    p.circle_stroke(center, radius, Stroke::new(stroke_w, theme::PROGRESS_TRACK));
+
+    if frac_c > 0.005 {
+        let segs = ((frac_c * 36.0).ceil() as usize).max(2);
+        let start_a = -std::f32::consts::FRAC_PI_2;
+        let sweep = frac_c * std::f32::consts::TAU;
+        let pts: Vec<egui::Pos2> = (0..=segs)
+            .map(|i| {
+                let a = start_a + sweep * (i as f32 / segs as f32);
+                egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius)
+            })
+            .collect();
+        // Round caps on start and end of arc
+        p.circle_filled(pts[0], stroke_w * 0.5, color);
+        p.circle_filled(pts[pts.len() - 1], stroke_w * 0.5, color);
+        p.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
+    }
+
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        format!("{:.0}%", pct.clamp(0.0, 100.0)),
+        theme::ui_font(10.5),
+        theme::TEXT_PRIMARY,
+    );
+    if show_label {
+        p.text(
+            egui::pos2(rect.center().x, rect.top() + size + 7.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            theme::ui_font(10.5),
+            theme::TEXT_MUTED_62,
+        );
+    }
+}
+
 fn draw_sparkline(
     ui: &mut egui::Ui,
     samples: &std::collections::VecDeque<f32>,
@@ -984,9 +1051,17 @@ impl eframe::App for AppState {
         // 1. Custom Frameless Title Bar (34px)
         egui::TopBottomPanel::top("title_bar")
             .exact_height(theme::TITLE_BAR_H)
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 4)))
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(full_rect.left(), bar_rect.bottom()),
+                        egui::pos2(full_rect.right(), bar_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                );
                 let drag_resp = ui.interact(
                     bar_rect,
                     ui.id().with("title_drag"),
@@ -1162,7 +1237,7 @@ impl eframe::App for AppState {
                             Icon::Scan,
                             26.0,
                             13.0,
-                            if self.focus_mode {
+                            if self.focus_mode || self.agent_focus_mode {
                                 theme::WIN_CTRL_ACTIVE
                             } else {
                                 egui::Color32::TRANSPARENT
@@ -1172,10 +1247,18 @@ impl eframe::App for AppState {
                             theme::TEXT_PRIMARY,
                             6.0,
                         )
-                        .on_hover_text("Focus Mode")
+                        .on_hover_text(if self.agent_focus_mode {
+                            "Exit Agent Focus (Esc)"
+                        } else {
+                            "Agent Focus Mode (Ctrl+Shift+M)"
+                        })
                         .clicked()
                         {
-                            self.focus_mode = !self.focus_mode;
+                            if self.agent_focus_mode {
+                                self.agent_focus_mode = false;
+                            } else {
+                                self.focus_mode = !self.focus_mode;
+                            }
                         }
 
                         // Thin vertical divider
@@ -1245,8 +1328,17 @@ impl eframe::App for AppState {
         let (hunk_files, hunk_add, hunk_rem) = hunk_totals(&self.pending_hunks);
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(theme::STATUS_BAR_H)
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 2)))
             .show(ctx, |ui| {
+                let sb_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(full_rect.left(), sb_rect.top()),
+                        egui::pos2(full_rect.right(), sb_rect.top()),
+                    ],
+                    Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                );
                 ui.horizontal_centered(|ui| {
                     draw_icon(ui, Icon::GitBranch, 12.0, theme::TEXT_MUTED);
                     ui.label(
@@ -2479,432 +2571,9 @@ impl eframe::App for AppState {
         // 4-6. Center Column (VS Code-style Agent Focus Mode OR normal Editor + Terminal)
         if self.agent_focus_mode {
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().inner_margin(Margin::symmetric(24, 10)))
+                .frame(egui::Frame::new().inner_margin(Margin::same(10)))
                 .show(ctx, |ui| {
-                    let max_w = ui.available_width().min(900.0);
-                    let side_pad = ((ui.available_width() - max_w) * 0.5).max(0.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(side_pad);
-                        ui.allocate_ui(egui::vec2(max_w, ui.available_height()), |ui| {
-                            theme::glass_frame()
-                                .inner_margin(Margin::same(16))
-                                .show(ui, |ui| {
-                                    ui.set_height(ui.available_height());
-                                    ui.set_width(ui.available_width());
-
-                                    // Focus Header
-                                    ui.horizontal(|ui| {
-                                        draw_icon(ui, Icon::Sparkles, 18.0, theme::WARNING);
-                                        ui.label(
-                                            RichText::new("WinInfer Agent Focus")
-                                                .font(theme::ui_font(16.0))
-                                                .strong()
-                                                .color(theme::TEXT_PRIMARY),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Exit Focus (Esc)")
-                                                            .font(theme::ui_font(11.5))
-                                                            .color(theme::ACCENT_PILL_TEXT),
-                                                    )
-                                                    .fill(theme::ACCENT_PILL_BG)
-                                                    .stroke(Stroke::NONE),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.agent_focus_mode = false;
-                                            }
-                                            let dot_col = match self.agent_status {
-                                                AgentStatus::Done => theme::SUCCESS,
-                                                AgentStatus::Waiting | AgentStatus::Working => {
-                                                    theme::WARNING
-                                                }
-                                                AgentStatus::Paused | AgentStatus::Fixing => {
-                                                    theme::REMOVED
-                                                }
-                                            };
-                                            theme::pill_frame(theme::GLASS_FILL_STRONG).show(
-                                                ui,
-                                                |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let (dr, _) = ui.allocate_exact_size(
-                                                            egui::vec2(7.0, 7.0),
-                                                            Sense::hover(),
-                                                        );
-                                                        ui.painter()
-                                                            .circle_filled(dr.center(), 3.2, dot_col);
-                                                        ui.label(
-                                                            RichText::new(
-                                                                self.agent_status.label(),
-                                                            )
-                                                            .font(theme::ui_font(11.0))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                        );
-                                                    });
-                                                },
-                                            );
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-
-                                    // Circular Hardware Gauges (CPU / RAM / GPU / SSD MB/s)
-                                    let snap = self.sys_stats.lock().unwrap().clone();
-                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 32.0;
-                                            draw_ring_gauge(
-                                                ui,
-                                                "CPU",
-                                                snap.cpu_pct,
-                                                theme::SYN_FUNCTION,
-                                            );
-                                            draw_ring_gauge(
-                                                ui,
-                                                "RAM",
-                                                snap.ram_pct,
-                                                theme::SUCCESS,
-                                            );
-                                            draw_ring_gauge(
-                                                ui,
-                                                "GPU",
-                                                snap.gpu_pct,
-                                                theme::SYN_KEYWORD,
-                                            );
-                                            let ssd_frac = (snap.ssd_mb_s / 3500.0).clamp(0.0, 1.0);
-                                            let ssd_lbl = if snap.ssd_mb_s >= 1000.0 {
-                                                format!("{:.1}G", snap.ssd_mb_s / 1024.0)
-                                            } else {
-                                                format!("{:.0}", snap.ssd_mb_s)
-                                            };
-                                            draw_ring_gauge_text(
-                                                ui,
-                                                "SSD MB/s",
-                                                ssd_frac,
-                                                &ssd_lbl,
-                                                theme::WARNING,
-                                            );
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-
-                                    // Conversation & Plan Body
-                                    let mut pending_perm_cmd: Option<String> = None;
-                                    ScrollArea::vertical()
-                                        .id_salt("agent_focus_scroll")
-                                        .max_height((ui.available_height() - 160.0).max(120.0))
-                                        .show(ui, |ui| {
-                                            theme::pill_frame(theme::GLASS_FILL).show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(&self.agent_task)
-                                                        .font(theme::ui_font(13.0))
-                                                        .color(theme::TEXT_PRIMARY),
-                                                );
-                                            });
-                                            ui.add_space(10.0);
-                                            for step in &self.plan_steps {
-                                                ui.horizontal(|ui| {
-                                                    let (ir, _) = ui.allocate_exact_size(
-                                                        egui::vec2(18.0, 18.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    match step.state {
-                                                        StepState::Done => {
-                                                            ui.painter().circle_filled(
-                                                                ir.center(),
-                                                                8.0,
-                                                                theme::SUCCESS,
-                                                            );
-                                                            paint_icon(
-                                                                ui.painter(),
-                                                                Rect::from_center_size(
-                                                                    ir.center(),
-                                                                    egui::vec2(11.0, 11.0),
-                                                                ),
-                                                                Icon::Check,
-                                                                theme::SUCCESS_DARK_TEXT,
-                                                            );
-                                                        }
-                                                        StepState::Running => {
-                                                            ui.painter().circle_filled(
-                                                                ir.center(),
-                                                                8.0,
-                                                                theme::WARNING,
-                                                            );
-                                                            paint_icon(
-                                                                ui.painter(),
-                                                                Rect::from_center_size(
-                                                                    ir.center(),
-                                                                    egui::vec2(11.0, 11.0),
-                                                                ),
-                                                                Icon::Loader,
-                                                                theme::ACCENT_PILL_TEXT,
-                                                            );
-                                                        }
-                                                        StepState::Pending => {
-                                                            ui.painter().circle_stroke(
-                                                                ir.center(),
-                                                                7.0,
-                                                                Stroke::new(1.0_f32, theme::TEXT_DIM),
-                                                            );
-                                                        }
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(&step.title)
-                                                            .font(theme::ui_font(12.5))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&step.tool_detail)
-                                                            .font(theme::code_font(11.0))
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
-                                                });
-                                                ui.add_space(4.0);
-                                            }
-                                            if let Some(perm) = self.permission.clone() {
-                                                ui.add_space(8.0);
-                                                let mut decision: Option<PermissionDecision> = None;
-                                                egui::Frame::new()
-                                                    .fill(theme::PERM_BG)
-                                                    .stroke(Stroke::new(
-                                                        0.8_f32,
-                                                        theme::PERM_BORDER,
-                                                    ))
-                                                    .corner_radius(CornerRadius::same(
-                                                        theme::RADIUS_PILL,
-                                                    ))
-                                                    .inner_margin(Margin::same(10))
-                                                    .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            draw_icon(
-                                                                ui,
-                                                                Icon::ShieldLock,
-                                                                15.0,
-                                                                theme::WARNING,
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "Run command?  {}",
-                                                                    perm.command
-                                                                ))
-                                                                .font(theme::code_font(12.0))
-                                                                .color(theme::TEXT_PRIMARY),
-                                                            );
-                                                        });
-                                                        ui.add_space(6.0);
-                                                        ui.horizontal(|ui| {
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new("Allow once")
-                                                                            .color(
-                                                                                theme::ACCENT_PILL_TEXT,
-                                                                            ),
-                                                                    )
-                                                                    .fill(theme::ACCENT_PILL_BG)
-                                                                    .stroke(Stroke::NONE),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                decision = Some(
-                                                                    PermissionDecision::AllowOnce,
-                                                                );
-                                                            }
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new("Always")
-                                                                            .color(
-                                                                                theme::TEXT_PRIMARY,
-                                                                            ),
-                                                                    )
-                                                                    .fill(
-                                                                        theme::GLASS_FILL_STRONG,
-                                                                    ),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                decision = Some(
-                                                                    PermissionDecision::Always,
-                                                                );
-                                                            }
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new("Deny")
-                                                                            .color(
-                                                                                theme::TEXT_PRIMARY,
-                                                                            ),
-                                                                    )
-                                                                    .fill(
-                                                                        theme::GLASS_FILL_STRONG,
-                                                                    ),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                decision =
-                                                                    Some(PermissionDecision::Deny);
-                                                            }
-                                                        });
-                                                    });
-                                                if let Some(d) = decision {
-                                                    let (run, st) = apply_permission_decision(
-                                                        d,
-                                                        &perm.command,
-                                                        &mut self.allowed_commands,
-                                                    );
-                                                    self.agent_status = st;
-                                                    self.permission = None;
-                                                    if run {
-                                                        pending_perm_cmd = Some(perm.command);
-                                                    }
-                                                }
-                                            }
-                                            for entry in &self.chat_history {
-                                                ui.add_space(6.0);
-                                                theme::pill_frame(theme::DARK_CODE_BOX).show(
-                                                    ui,
-                                                    |ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        ui.label(
-                                                            RichText::new(&entry.content)
-                                                                .font(theme::ui_font(12.5))
-                                                                .color(theme::TEXT_BODY),
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                        });
-                                    if let Some(cmd) = pending_perm_cmd {
-                                        self.start_command(cmd);
-                                    }
-
-                                    // Compact diff review strip inside focus mode
-                                    if !self.pending_hunks.is_empty() {
-                                        ui.add_space(6.0);
-                                        theme::pill_frame(theme::DARK_TAB_INACTIVE).show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} {} changed",
-                                                        hunk_files,
-                                                        plural_files(hunk_files)
-                                                    ))
-                                                    .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format!("+{hunk_add}"))
-                                                        .color(theme::SUCCESS),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format!("-{hunk_rem}"))
-                                                        .color(theme::REMOVED),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("Accept all")
-                                                                        .color(
-                                                                            theme::SUCCESS_DARK_TEXT,
-                                                                        ),
-                                                                )
-                                                                .fill(theme::SUCCESS)
-                                                                .stroke(Stroke::NONE),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.pending_hunks.clear();
-                                                            self.agent_status = AgentStatus::Done;
-                                                        }
-                                                        if ui.button("Reject all").clicked() {
-                                                            self.pending_hunks.clear();
-                                                            self.agent_status =
-                                                                AgentStatus::Paused;
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    }
-
-                                    // Bottom Spacious Composer
-                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                        egui::Frame::new()
-                                            .fill(theme::DARK_CODE_BOX)
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                theme::GLASS_BORDER_BRIGHT,
-                                            ))
-                                            .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
-                                            .inner_margin(Margin::same(10))
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    TextEdit::multiline(&mut self.chat_input)
-                                                        .desired_rows(2)
-                                                        .frame(false)
-                                                        .font(theme::ui_font(13.0))
-                                                        .text_color(theme::TEXT_PRIMARY)
-                                                        .desired_width(f32::INFINITY)
-                                                        .hint_text(
-                                                            RichText::new(
-                                                                "Ask WinInfer Agent anything...",
-                                                            )
-                                                            .font(theme::ui_font(13.0))
-                                                            .color(theme::TEXT_MUTED),
-                                                        ),
-                                                );
-                                                ui.horizontal(|ui| {
-                                                    for chip in
-                                                        ["/fix", "/test", "/explain", "/commit"]
-                                                    {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new(chip)
-                                                                        .font(theme::ui_font(11.0))
-                                                                        .color(theme::TEXT_PRIMARY),
-                                                                )
-                                                                .fill(theme::GLASS_FILL),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.chat_input.push_str(chip);
-                                                            self.chat_input.push(' ');
-                                                        }
-                                                    }
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            if icon_button(
-                                                                ui,
-                                                                Icon::ArrowUp,
-                                                                28.0,
-                                                                15.0,
-                                                                theme::ACCENT_PILL_BG,
-                                                                theme::SUCCESS,
-                                                                Stroke::NONE,
-                                                                theme::ACCENT_PILL_TEXT,
-                                                                14.0,
-                                                            )
-                                                            .clicked()
-                                                            {
-                                                                self.send_chat();
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                            });
-                                    });
-                                });
-                        });
-                    });
+                    focus_view::render_agent_focus(self, ui);
                 });
         } else {
             egui::CentralPanel::default()

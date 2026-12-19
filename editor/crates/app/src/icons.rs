@@ -36,6 +36,7 @@ pub enum Icon {
     GitCommit,
     CircleDot,
     History,
+    ArrowsMinimize,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -260,6 +261,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(c, s * 0.56, st);
             painter.line_segment([p(0.0, -0.32), p(0.0, 0.04)], st);
             painter.line_segment([p(0.0, 0.04), p(0.28, 0.20)], st);
+        }
+        Icon::ArrowsMinimize => {
+            // Top-right arrow pointing toward center
+            painter.line_segment([p(0.62, -0.62), p(0.16, -0.16)], st);
+            painter.line_segment([p(0.16, -0.52), p(0.16, -0.16)], st);
+            painter.line_segment([p(0.52, -0.16), p(0.16, -0.16)], st);
+            // Bottom-left arrow pointing toward center
+            painter.line_segment([p(-0.62, 0.62), p(-0.16, 0.16)], st);
+            painter.line_segment([p(-0.16, 0.52), p(-0.16, 0.16)], st);
+            painter.line_segment([p(-0.52, 0.16), p(-0.16, 0.16)], st);
         }
     }
 }

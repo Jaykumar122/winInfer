@@ -34,9 +34,16 @@ pub const WIN_CTRL_ACTIVE: Color32 = rgba(255, 255, 255, 66); // 26%
 
 pub const DARK_PANEL_FILL: Color32 = rgba(0x12, 0x0A, 0x38, 140); // 55%
 pub const DARK_CODE_BOX: Color32 = rgba(0x12, 0x0A, 0x38, 128); // 50%
+pub const DARK_RESOURCE_BG: Color32 = rgba(0x12, 0x0A, 0x38, 115); // 45%
 pub const DARK_PANEL_SOLID: Color32 = Color32::from_rgb(0x23, 0x16, 0x5C);
 pub const DARK_TAB_INACTIVE: Color32 = rgba(0x12, 0x0A, 0x38, 80);
 pub const DARK_BORDER: Color32 = rgba(255, 255, 255, 36); // 14%
+pub const DIVIDER_SUBTLE: Color32 = rgba(255, 255, 255, 31); // 12%
+pub const PROGRESS_TRACK: Color32 = rgba(255, 255, 255, 46); // 18%
+pub const KEY_BADGE_BG: Color32 = rgba(255, 255, 255, 46); // 18%
+pub const GLASS_CHIP_BG: Color32 = rgba(255, 255, 255, 36); // 14%
+pub const TEXT_SUBTLE: Color32 = rgba(255, 255, 255, 140); // 55%
+pub const TEXT_MUTED_62: Color32 = rgba(255, 255, 255, 158); // 62%
 pub const MINIMAP_BG: Color32 = rgba(255, 255, 255, 15); // 6%
 pub const MINIMAP_BAR: Color32 = rgba(255, 255, 255, 76); // 30%
 pub const MINIMAP_VP_BORDER: Color32 = rgba(255, 255, 255, 102); // 40%
