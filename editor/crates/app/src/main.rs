@@ -580,57 +580,108 @@ impl WinInferApp {
 }
 
 fn apply_vscode_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(30, 30, 30); // #1E1E1E editor bg
-    visuals.window_fill = Color32::from_rgb(37, 37, 38); // #252526 side/modals
-    visuals.extreme_bg_color = Color32::from_rgb(24, 24, 24); // #181818 inputs
-    visuals.faint_bg_color = Color32::from_rgb(45, 45, 48); // #2D2D30 surface
-    visuals.override_text_color = Some(Color32::from_rgb(212, 212, 212));
+    let mut visuals = egui::Visuals::light();
+    let white = Color32::WHITE;
+    let border = Color32::from_rgb(229, 231, 235); // #E5E7EB
+    let pill = Color32::from_rgb(243, 244, 246); // #F3F4F6
+    let hover = Color32::from_rgb(235, 238, 242);
+    let ink = Color32::from_rgb(31, 41, 55); // #1F2937
+    let accent = Color32::from_rgb(29, 111, 214); // #1D6FD6
+    let sel = Color32::from_rgb(234, 242, 255); // #EAF2FF
 
-    let r = egui::CornerRadius::same(4);
+    visuals.panel_fill = white;
+    visuals.window_fill = white;
+    visuals.extreme_bg_color = white;
+    visuals.faint_bg_color = pill;
+    visuals.override_text_color = Some(ink);
+
+    let r = egui::CornerRadius::same(7);
     visuals.widgets.noninteractive.corner_radius = r;
-    visuals.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(60, 60, 60));
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, ink);
+
     visuals.widgets.inactive.corner_radius = r;
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(45, 45, 48);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(45, 45, 48);
+    visuals.widgets.inactive.weak_bg_fill = white;
+    visuals.widgets.inactive.bg_fill = pill;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+
     visuals.widgets.hovered.corner_radius = r;
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 62, 66);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(62, 62, 66);
+    visuals.widgets.hovered.weak_bg_fill = hover;
+    visuals.widgets.hovered.bg_fill = hover;
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(209, 213, 219));
+
     visuals.widgets.active.corner_radius = r;
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(14, 99, 156); // #0E639C
-    visuals.widgets.active.bg_fill = Color32::from_rgb(14, 99, 156);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(38, 79, 120, 210);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0, 122, 204));
+    visuals.widgets.active.weak_bg_fill = sel;
+    visuals.widgets.active.bg_fill = accent;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+
+    visuals.selection.bg_fill = sel;
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, accent);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, border);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(7.0, 5.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.spacing.window_margin = egui::Margin::same(10);
+    style.spacing.button_padding = egui::vec2(9.0, 5.0);
+    style.spacing.window_margin = egui::Margin::same(12);
     ctx.set_style(style);
 }
 
-fn file_badge(path: &str) -> (&'static str, Color32) {
+fn file_badge(path: &str) -> (&'static str, Color32, Color32) {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".rs") {
-        ("RS", Color32::from_rgb(222, 165, 132))
+        (
+            "RS",
+            Color32::from_rgb(146, 64, 14),
+            Color32::from_rgb(254, 243, 199),
+        )
     } else if lower.ends_with(".cpp")
         || lower.ends_with(".hpp")
         || lower.ends_with(".h")
         || lower.ends_with(".cu")
     {
-        ("C+", Color32::from_rgb(86, 156, 214))
+        (
+            "C+",
+            Color32::from_rgb(29, 78, 216),
+            Color32::from_rgb(219, 234, 254),
+        )
     } else if lower.ends_with(".py") {
-        ("PY", Color32::from_rgb(220, 200, 100))
+        (
+            "PY",
+            Color32::from_rgb(161, 98, 7),
+            Color32::from_rgb(254, 249, 195),
+        )
     } else if lower.ends_with(".toml") {
-        ("TM", Color32::from_rgb(156, 175, 183))
+        (
+            "TOML",
+            Color32::from_rgb(75, 85, 99),
+            Color32::from_rgb(243, 244, 246),
+        )
     } else if lower.ends_with(".json") {
-        ("{}", Color32::from_rgb(203, 203, 65))
+        (
+            "JSON",
+            Color32::from_rgb(113, 63, 18),
+            Color32::from_rgb(254, 243, 199),
+        )
     } else if lower.ends_with(".md") {
-        ("MD", Color32::from_rgb(81, 154, 186))
+        (
+            "MD",
+            Color32::from_rgb(29, 78, 216),
+            Color32::from_rgb(219, 234, 254),
+        )
+    } else if lower.ends_with(".gitignore") {
+        (
+            "GIT",
+            Color32::from_rgb(75, 85, 99),
+            Color32::from_rgb(243, 244, 246),
+        )
     } else {
-        ("··", Color32::from_rgb(140, 140, 140))
+        (
+            "TXT",
+            Color32::from_rgb(107, 114, 128),
+            Color32::from_rgb(243, 244, 246),
+        )
     }
 }
 
@@ -647,25 +698,39 @@ fn git_letter(status: Option<GitFileStatus>) -> &'static str {
 
 fn token_color(kind: TokenKind) -> Color32 {
     match kind {
-        TokenKind::Keyword => Color32::from_rgb(86, 156, 214),
-        TokenKind::Type => Color32::from_rgb(78, 201, 176),
-        TokenKind::String => Color32::from_rgb(206, 145, 120),
-        TokenKind::Number => Color32::from_rgb(181, 206, 168),
-        TokenKind::Comment => Color32::from_rgb(106, 153, 85),
-        TokenKind::Heading => Color32::from_rgb(220, 220, 170),
-        TokenKind::Plain | TokenKind::Punctuation => Color32::from_rgb(212, 212, 212),
+        TokenKind::Keyword => Color32::from_rgb(29, 78, 216), // blue
+        TokenKind::Type => Color32::from_rgb(180, 83, 9),     // warm amber
+        TokenKind::String => Color32::from_rgb(21, 128, 61),  // green
+        TokenKind::Number => Color32::from_rgb(15, 118, 110), // teal
+        TokenKind::Comment => Color32::from_rgb(107, 114, 128), // gray
+        TokenKind::Heading => Color32::from_rgb(17, 24, 39),
+        TokenKind::Plain | TokenKind::Punctuation => Color32::from_rgb(31, 41, 55),
     }
 }
 
 fn git_color(status: Option<GitFileStatus>) -> Color32 {
     match status {
-        Some(GitFileStatus::Modified) => Color32::from_rgb(226, 192, 141),
-        Some(GitFileStatus::Added) => Color32::from_rgb(115, 201, 145),
-        Some(GitFileStatus::Untracked) => Color32::from_rgb(102, 217, 239),
-        Some(GitFileStatus::Deleted) => Color32::from_rgb(241, 76, 76),
-        Some(GitFileStatus::Renamed) => Color32::from_rgb(178, 148, 255),
-        None => Color32::from_rgb(212, 212, 212),
+        Some(GitFileStatus::Modified) => Color32::from_rgb(180, 83, 9),
+        Some(GitFileStatus::Added) => Color32::from_rgb(21, 128, 61),
+        Some(GitFileStatus::Untracked) => Color32::from_rgb(2, 132, 199),
+        Some(GitFileStatus::Deleted) => Color32::from_rgb(185, 28, 28),
+        Some(GitFileStatus::Renamed) => Color32::from_rgb(109, 40, 217),
+        None => Color32::from_rgb(55, 65, 81),
     }
+}
+
+fn stat_pill(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(243, 244, 246))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(11.0)
+                    .color(Color32::from_rgb(75, 85, 99)),
+            );
+        });
 }
 
 impl eframe::App for WinInferApp {
@@ -679,143 +744,211 @@ impl eframe::App for WinInferApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
 
-        // Top command bar
+        let border = Color32::from_rgb(229, 231, 235);
+        let pill_bg = Color32::from_rgb(243, 244, 246);
+        let accent = Color32::from_rgb(29, 111, 214);
+        let sel_bg = Color32::from_rgb(234, 242, 255);
+        let muted = Color32::from_rgb(107, 114, 128);
+        let ink = Color32::from_rgb(17, 24, 39);
+
+        // Top clean white header bar
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(24, 24, 24))
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("WININFER")
-                            .strong()
-                            .size(13.0)
-                            .color(Color32::from_rgb(0, 152, 255)),
-                    );
-                    ui.label(
-                        RichText::new("IDE")
+                    ui.label(RichText::new("⚡").size(15.0).color(accent));
+                    ui.label(RichText::new("WinInfer").strong().size(14.0).color(ink));
+                    ui.add_space(28.0);
+
+                    // Centered rounded search pill
+                    let avail = (ui.available_width() - 210.0).max(160.0);
+                    let pill_btn = egui::Button::new(
+                        RichText::new("🔍  Search files, symbols      Ctrl P")
                             .size(12.0)
-                            .color(Color32::from_rgb(160, 160, 160)),
-                    );
-                    ui.separator();
-                    if ui.button("Refresh").clicked() {
-                        self.refresh_workspace();
-                    }
-                    if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
-                        self.save_active();
-                    }
-                    if ui.button("Quick Open").on_hover_text("Ctrl+P").clicked() {
+                            .color(muted),
+                    )
+                    .fill(pill_bg)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(8)
+                    .min_size(egui::vec2(avail.min(340.0), 28.0));
+                    if ui.add(pill_btn).clicked() {
                         self.show_quick_open = !self.show_quick_open;
                     }
-                    if ui.button("Find").on_hover_text("Ctrl+F").clicked() {
-                        self.show_find = !self.show_find;
-                    }
-                    if ui
-                        .button("Search")
-                        .on_hover_text("Project Search (Ctrl+Shift+F)")
-                        .clicked()
-                    {
-                        self.show_project_search = !self.show_project_search;
-                    }
-                    if ui
-                        .button("Line")
-                        .on_hover_text("Go to Line (Ctrl+G)")
-                        .clicked()
-                    {
-                        self.show_goto_line = !self.show_goto_line;
-                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let chat_btn = egui::Button::new(
-                            RichText::new(if self.show_chat { "Chat ✓" } else { "Chat" })
+                        let run_btn = egui::Button::new(
+                            RichText::new("▶ Run")
+                                .size(12.5)
+                                .strong()
                                 .color(Color32::WHITE),
                         )
-                        .fill(if self.show_chat {
-                            Color32::from_rgb(14, 99, 156)
-                        } else {
-                            Color32::from_rgb(45, 45, 48)
-                        });
-                        if ui.add(chat_btn).clicked() {
-                            self.show_chat = !self.show_chat;
-                        }
+                        .fill(ink)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(7)
+                        .min_size(egui::vec2(72.0, 28.0));
                         if ui
-                            .button(if self.show_run_panel {
-                                "Run ✓"
-                            } else {
-                                "Run"
-                            })
+                            .add(run_btn)
                             .on_hover_text("Toggle Run Panel (Ctrl+J)")
                             .clicked()
                         {
                             self.show_run_panel = !self.show_run_panel;
                         }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("↻").size(14.0).color(ink))
+                                    .fill(Color32::WHITE)
+                                    .stroke(egui::Stroke::new(1.0_f32, border))
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(34.0, 28.0)),
+                            )
+                            .on_hover_text("Refresh Workspace")
+                            .clicked()
+                        {
+                            self.refresh_workspace();
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("💾").size(12.5).color(ink))
+                                    .fill(Color32::WHITE)
+                                    .stroke(egui::Stroke::new(1.0_f32, border))
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(34.0, 28.0)),
+                            )
+                            .on_hover_text("Save Active File (Ctrl+S)")
+                            .clicked()
+                        {
+                            self.save_active();
+                        }
                     });
                 });
             });
 
-        // Iconic VS Code blue bottom status bar
+        // Minimal clean white bottom status bar
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0, 122, 204))
-                    .inner_margin(egui::Margin::symmetric(10, 3)),
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new("⎇ main").size(11.5).color(muted));
+                    ui.add_space(10.0);
                     ui.label(
-                        RichText::new(&self.status_msg)
+                        RichText::new(format!("⊙ {} changed", self.git_map.len()))
                             .size(11.5)
-                            .color(Color32::WHITE),
+                            .color(Color32::from_rgb(180, 83, 9)),
                     );
-                    if let Some(idx) = self.active_tab {
-                        let tab = &self.tabs[idx];
-                        let pos = tab.buffer.offset_to_pos(tab.buffer.selection().head);
-                        ui.label(
-                            RichText::new(format!(
-                                "│  Ln {}, Col {}  │  UTF-8  │  {}",
-                                pos.line + 1,
-                                pos.col + 1,
-                                tab.lang.display_name()
-                            ))
-                            .size(11.5)
-                            .color(Color32::from_rgb(235, 245, 255)),
-                        );
-                        if tab.buffer.is_dirty() {
-                            ui.label(
-                                RichText::new("● Modified")
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(255, 224, 130)),
-                            );
-                        }
+                    if self.status_msg != "Ready" {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(&self.status_msg).size(11.0).color(muted));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("git: {} changed", self.git_map.len()))
-                                .size(11.5)
-                                .color(Color32::WHITE),
-                        );
+                        ui.label(RichText::new("UTF-8").size(11.5).color(muted));
+                        if let Some(idx) = self.active_tab {
+                            let tab = &self.tabs[idx];
+                            let pos = tab.buffer.offset_to_pos(tab.buffer.selection().head);
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(tab.lang.display_name())
+                                    .size(11.5)
+                                    .color(muted),
+                            );
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!("Ln {}, Col {}", pos.line + 1, pos.col + 1))
+                                    .size(11.5)
+                                    .color(muted),
+                            );
+                        }
                     });
                 });
             });
 
-        // Left file explorer (#252526)
-        let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
-        egui::SidePanel::left("explorer")
-            .default_width(245.0)
+        // Far-left Activity Rail
+        egui::SidePanel::left("activity_rail")
+            .exact_width(48.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(37, 37, 38))
-                    .inner_margin(egui::Margin::symmetric(8, 8)),
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .inner_margin(egui::Margin::symmetric(6, 10)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("EXPLORER")
-                        .size(11.0)
-                        .strong()
-                        .color(Color32::from_rgb(187, 187, 187)),
-                );
-                ui.add_space(4.0);
+                ui.vertical_centered(|ui| {
+                    let rail_btn = |ui: &mut egui::Ui, icon: &str, active: bool, tip: &str| {
+                        ui.add(
+                            egui::Button::new(RichText::new(icon).size(14.0).color(if active {
+                                accent
+                            } else {
+                                Color32::from_rgb(55, 65, 81)
+                            }))
+                            .fill(if active { sel_bg } else { Color32::WHITE })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if active {
+                                    Color32::from_rgb(191, 219, 254)
+                                } else {
+                                    border
+                                },
+                            ))
+                            .corner_radius(7)
+                            .min_size(egui::vec2(34.0, 32.0)),
+                        )
+                        .on_hover_text(tip)
+                    };
+                    if rail_btn(ui, "📄", true, "Explorer").clicked() {
+                        self.refresh_workspace();
+                    }
+                    ui.add_space(4.0);
+                    if rail_btn(
+                        ui,
+                        "🔍",
+                        self.show_project_search,
+                        "Search Project (Ctrl+Shift+F)",
+                    )
+                    .clicked()
+                    {
+                        self.show_project_search = !self.show_project_search;
+                    }
+                    ui.add_space(4.0);
+                    if rail_btn(ui, "⇄", self.show_find, "Find & Replace (Ctrl+F)").clicked() {
+                        self.show_find = !self.show_find;
+                    }
+                    ui.add_space(4.0);
+                    if rail_btn(ui, "✦", self.show_chat, "Toggle AI Assistant").clicked() {
+                        self.show_chat = !self.show_chat;
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                        if rail_btn(ui, "⚙", self.show_goto_line, "Go to Line (Ctrl+G)").clicked()
+                        {
+                            self.show_goto_line = !self.show_goto_line;
+                        }
+                    });
+                });
+            });
+
+        // Left Explorer sidebar
+        let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
+        egui::SidePanel::left("explorer")
+            .default_width(240.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Explorer").size(12.5).color(muted));
+                });
+                ui.add_space(6.0);
                 let mut to_open = None;
                 ScrollArea::vertical().show(ui, |ui| {
                     for entry in &self.entries {
@@ -823,28 +956,53 @@ impl eframe::App for WinInferApp {
                             continue;
                         }
                         let is_active = active_path.as_ref() == Some(&entry.path);
-                        let (badge, bcol) = file_badge(&entry.rel_path);
+                        let (badge, bfg, bbg) = file_badge(&entry.rel_path);
                         let gcol = git_color(entry.git_status);
                         let glet = git_letter(entry.git_status);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(badge).monospace().size(10.5).color(bcol));
-                            let txt = RichText::new(&entry.rel_path)
-                                .color(if is_active { Color32::WHITE } else { gcol })
-                                .size(12.0);
-                            if ui.selectable_label(is_active, txt).clicked() {
-                                to_open = Some(entry.path.clone());
-                            }
-                            if !glet.is_empty() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(glet).strong().size(10.5).color(gcol),
+                        let row_fill = if is_active {
+                            sel_bg
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        egui::Frame::new()
+                            .fill(row_fill)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(6, 3))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    egui::Frame::new()
+                                        .fill(bbg)
+                                        .corner_radius(4)
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(badge).strong().size(9.5).color(bfg),
+                                            );
+                                        });
+                                    let txt = RichText::new(&entry.rel_path)
+                                        .color(if is_active { accent } else { gcol })
+                                        .size(12.0);
+                                    if ui
+                                        .add(egui::Label::new(txt).sense(egui::Sense::click()))
+                                        .clicked()
+                                    {
+                                        to_open = Some(entry.path.clone());
+                                    }
+                                    if !glet.is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(glet)
+                                                        .strong()
+                                                        .size(10.0)
+                                                        .color(gcol),
+                                                );
+                                            },
                                         );
-                                    },
-                                );
-                            }
-                        });
+                                    }
+                                });
+                            });
                     }
                 });
                 if let Some(p) = to_open {
@@ -852,96 +1010,165 @@ impl eframe::App for WinInferApp {
                 }
             });
 
-        // Right AI chat sidebar (#252526)
+        // Right Assistant sidebar
         if self.show_chat {
             egui::SidePanel::right("chat_sidebar")
-                .default_width(355.0)
+                .default_width(340.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(Color32::from_rgb(37, 37, 38))
-                        .inner_margin(egui::Margin::symmetric(10, 8)),
+                        .fill(Color32::WHITE)
+                        .stroke(egui::Stroke::new(1.0_f32, border))
+                        .inner_margin(egui::Margin::symmetric(12, 10)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("WININFER AI")
-                                .size(11.0)
-                                .strong()
-                                .color(Color32::from_rgb(0, 152, 255)),
-                        );
-                    });
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(45, 45, 48))
-                        .corner_radius(4)
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "reused {}  ·  prefill {}  ·  TTFT {:.1} ms  ·  {:.1} tok/s",
-                                    self.last_reused,
-                                    self.last_prefill,
-                                    self.last_ttft_ms,
-                                    self.last_tok_s
-                                ))
-                                .size(10.5)
-                                .color(Color32::from_rgb(156, 220, 156)),
-                            );
+                        ui.label(RichText::new("✦").size(13.5).color(accent));
+                        ui.label(RichText::new("Assistant").strong().size(13.5).color(ink));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let busy = self.active_stream_rx.is_some();
+                            let (dot_col, label) = if busy {
+                                (Color32::from_rgb(217, 119, 6), "● Working")
+                            } else {
+                                (Color32::from_rgb(22, 163, 74), "● Ready")
+                            };
+                            egui::Frame::new()
+                                .fill(pill_bg)
+                                .corner_radius(12)
+                                .inner_margin(egui::Margin::symmetric(9, 3))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(label).size(11.0).color(dot_col));
+                                });
                         });
-                    ui.add_space(4.0);
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        stat_pill(ui, &format!("{:.0} tok/s", self.last_tok_s));
+                        stat_pill(ui, &format!("TTFT {:.0} ms", self.last_ttft_ms));
+                        stat_pill(ui, &format!("reused {}", self.last_reused));
+                    });
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Context").size(11.0));
-                        ui.add(egui::Slider::new(&mut self.context_budget, 1_000..=12_000));
+                        ui.label(RichText::new("Context").size(11.5).color(muted));
+                        ui.add(
+                            egui::Slider::new(&mut self.context_budget, 1_000..=12_000)
+                                .show_value(false),
+                        );
+                        ui.label(
+                            RichText::new(format!("{}k", self.context_budget / 1000))
+                                .strong()
+                                .size(11.5)
+                                .color(ink),
+                        );
                     });
                     let est_sec = (self.context_budget as f64) / 21.0;
                     ui.label(
-                        RichText::new(format!("est. first prefill ~{est_sec:.0} s @ 21 tok/s"))
-                            .size(10.0)
-                            .color(Color32::from_rgb(160, 160, 160)),
+                        RichText::new(format!("First prefill about {est_sec:.0} s"))
+                            .size(11.0)
+                            .color(muted),
                     );
+                    ui.add_space(6.0);
                     ui.separator();
+
                     let mut insert_text = None;
+                    let mut quick_prompt: Option<String> = None;
                     ScrollArea::vertical()
                         .id_salt("chat_scroll")
-                        .max_height((ui.available_height() - 102.0).max(120.0))
+                        .max_height((ui.available_height() - 120.0).max(120.0))
                         .show(ui, |ui| {
                             for entry in &self.chat_history {
                                 let is_user = entry.role == "user";
-                                let fill = if is_user {
-                                    Color32::from_rgb(38, 79, 120)
+                                if is_user {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Min),
+                                        |ui| {
+                                            egui::Frame::new()
+                                                .fill(ink)
+                                                .corner_radius(14)
+                                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(&entry.content)
+                                                            .size(12.5)
+                                                            .color(Color32::WHITE),
+                                                    );
+                                                });
+                                        },
+                                    );
                                 } else {
-                                    Color32::from_rgb(45, 45, 48)
-                                };
-                                egui::Frame::new()
-                                    .fill(fill)
-                                    .corner_radius(6)
-                                    .inner_margin(egui::Margin::same(8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(if is_user { "YOU" } else { "WININFER" })
-                                                .size(10.0)
-                                                .strong()
-                                                .color(Color32::from_rgb(180, 210, 240)),
-                                        );
-                                        ui.label(
-                                            RichText::new(&entry.content)
-                                                .size(12.5)
-                                                .color(Color32::from_rgb(230, 230, 230)),
-                                        );
-                                        if !is_user && !entry.content.is_empty() {
-                                            ui.horizontal(|ui| {
-                                                if ui.small_button("Copy").clicked() {
-                                                    ui.ctx().copy_text(entry.content.clone());
-                                                }
-                                                if ui.small_button("Insert").clicked() {
-                                                    insert_text = Some(entry.content.clone());
-                                                }
-                                            });
-                                        }
-                                    });
+                                    egui::Frame::new()
+                                        .fill(Color32::WHITE)
+                                        .stroke(egui::Stroke::new(1.0_f32, border))
+                                        .corner_radius(10)
+                                        .inner_margin(egui::Margin::same(10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(&entry.content)
+                                                    .size(12.5)
+                                                    .color(Color32::from_rgb(31, 41, 55)),
+                                            );
+                                            if !entry.content.is_empty() {
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    if ui.small_button("Copy").clicked() {
+                                                        ui.ctx().copy_text(entry.content.clone());
+                                                    }
+                                                    if ui.small_button("Insert").clicked() {
+                                                        insert_text = Some(entry.content.clone());
+                                                    }
+                                                });
+                                            }
+                                        });
+                                }
+                                ui.add_space(6.0);
+                            }
+                            if let Some(idx) = self.active_tab {
+                                let tab = &self.tabs[idx];
+                                let ln =
+                                    tab.buffer.offset_to_pos(tab.buffer.selection().head).line + 1;
+                                let fname =
+                                    tab.rel_path.rsplit('/').next().unwrap_or(&tab.rel_path);
                                 ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    stat_pill(ui, &format!("📄 {fname}:{ln}"));
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("✦ Explain")
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(75, 85, 99)),
+                                            )
+                                            .fill(pill_bg)
+                                            .stroke(egui::Stroke::NONE)
+                                            .corner_radius(12),
+                                        )
+                                        .clicked()
+                                    {
+                                        quick_prompt = Some(format!("Explain {fname} concisely."));
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("🐞 Find bugs")
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(75, 85, 99)),
+                                            )
+                                            .fill(pill_bg)
+                                            .stroke(egui::Stroke::NONE)
+                                            .corner_radius(12),
+                                        )
+                                        .clicked()
+                                    {
+                                        quick_prompt =
+                                            Some(format!("Find potential bugs in {fname}."));
+                                    }
+                                });
                             }
                         });
+                    if let Some(qp) = quick_prompt {
+                        self.chat_input = qp;
+                        self.send_chat();
+                    }
                     if let Some(txt) = insert_text {
                         if let Some(idx) = self.active_tab {
                             self.tabs[idx].text_shadow.push_str(&txt);
@@ -950,39 +1177,57 @@ impl eframe::App for WinInferApp {
                             self.tabs[idx].sync_from_shadow();
                         }
                     }
-                    ui.separator();
-                    ui.add(
-                        TextEdit::multiline(&mut self.chat_input)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Ask WinInfer about this file..."),
-                    );
-                    ui.horizontal(|ui| {
-                        if self.active_stream_rx.is_none() {
-                            let send_btn =
-                                egui::Button::new(RichText::new("Send").color(Color32::WHITE))
-                                    .fill(Color32::from_rgb(14, 99, 156));
-                            if ui.add(send_btn).clicked() {
-                                self.send_chat();
-                            }
-                        } else {
-                            let cancel_btn =
-                                egui::Button::new(RichText::new("Cancel").color(Color32::WHITE))
-                                    .fill(Color32::from_rgb(160, 50, 50));
-                            if ui.add(cancel_btn).clicked() {
-                                if let Some(ref id) = self.active_req_id {
-                                    let backend = HostBackend::new(
-                                        self.host_addr.clone(),
-                                        if self.bearer_token.is_empty() {
-                                            None
-                                        } else {
-                                            Some(self.bearer_token.clone())
-                                        },
+
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::WHITE)
+                            .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(209, 213, 219)))
+                            .corner_radius(12)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        TextEdit::multiline(&mut self.chat_input)
+                                            .desired_rows(1)
+                                            .frame(false)
+                                            .desired_width((ui.available_width() - 42.0).max(80.0))
+                                            .hint_text("Ask about this file"),
                                     );
-                                    let _ = backend.cancel(id);
-                                }
-                            }
-                        }
+                                    if self.active_stream_rx.is_none() {
+                                        let send_btn = egui::Button::new(
+                                            RichText::new("↑").strong().color(Color32::WHITE),
+                                        )
+                                        .fill(accent)
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(8)
+                                        .min_size(egui::vec2(32.0, 30.0));
+                                        if ui.add(send_btn).clicked() {
+                                            self.send_chat();
+                                        }
+                                    } else {
+                                        let stop_btn = egui::Button::new(
+                                            RichText::new("■").color(Color32::WHITE),
+                                        )
+                                        .fill(Color32::from_rgb(220, 38, 38))
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(8)
+                                        .min_size(egui::vec2(32.0, 30.0));
+                                        if ui.add(stop_btn).clicked() {
+                                            if let Some(ref id) = self.active_req_id {
+                                                let backend = HostBackend::new(
+                                                    self.host_addr.clone(),
+                                                    if self.bearer_token.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(self.bearer_token.clone())
+                                                    },
+                                                );
+                                                let _ = backend.cancel(id);
+                                            }
+                                        }
+                                    }
+                                });
+                            });
                     });
                 });
         }
@@ -1127,145 +1372,244 @@ impl eframe::App for WinInferApp {
         }
 
         // Central editor pane
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Tabs
-            let mut close_idx = None;
-            ui.horizontal_wrapped(|ui| {
-                for (i, tab) in self.tabs.iter().enumerate() {
-                    let dirty = if tab.buffer.is_dirty() { "● " } else { "" };
-                    let title = format!("{dirty}{}", tab.rel_path);
-                    if ui
-                        .selectable_label(self.active_tab == Some(i), title)
-                        .clicked()
-                    {
-                        self.active_tab = Some(i);
-                    }
-                    if ui.small_button("×").clicked() {
-                        close_idx = Some(i);
-                    }
-                }
-            });
-            if let Some(ci) = close_idx {
-                self.tabs.remove(ci);
-                self.active_tab = if self.tabs.is_empty() {
-                    None
-                } else {
-                    Some(ci.min(self.tabs.len() - 1))
-                };
-            }
-
-            if self.show_find {
-                ui.horizontal(|ui| {
-                    ui.label("Find:");
-                    ui.text_edit_singleline(&mut self.find_query);
-                    ui.label("Replace:");
-                    ui.text_edit_singleline(&mut self.replace_query);
-                    ui.checkbox(&mut self.find_regex, "Regex");
-                    if ui.button("Replace All").clicked() {
-                        if let Some(idx) = self.active_tab {
-                            let tab = &mut self.tabs[idx];
-                            tab.sync_from_shadow();
-                            match tab.buffer.replace_all(
-                                &self.find_query,
-                                &self.replace_query,
-                                self.find_regex,
-                            ) {
-                                Ok(n) => {
-                                    tab.sync_to_shadow();
-                                    self.find_status = format!("Replaced {n}");
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                // Clean tab strip with blue top border on active tab
+                let mut close_idx = None;
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .inner_margin(egui::Margin::symmetric(0, 0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (i, tab) in self.tabs.iter().enumerate() {
+                                let active = self.active_tab == Some(i);
+                                let dirty = if tab.buffer.is_dirty() { "● " } else { "" };
+                                let short =
+                                    tab.rel_path.rsplit('/').next().unwrap_or(&tab.rel_path);
+                                let resp = egui::Frame::new()
+                                    .fill(if active { Color32::WHITE } else { pill_bg })
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("{dirty}{short}"))
+                                                            .size(12.5)
+                                                            .color(if active {
+                                                                ink
+                                                            } else {
+                                                                muted
+                                                            }),
+                                                    )
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.active_tab = Some(i);
+                                            }
+                                            ui.add_space(6.0);
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new("×").size(12.5).color(muted),
+                                                    )
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .clicked()
+                                            {
+                                                close_idx = Some(i);
+                                            }
+                                        });
+                                    })
+                                    .response;
+                                if active {
+                                    let top_rect = egui::Rect::from_min_max(
+                                        resp.rect.left_top(),
+                                        egui::pos2(resp.rect.right(), resp.rect.top() + 2.5),
+                                    );
+                                    ui.painter().rect_filled(top_rect, 0.0, accent);
                                 }
-                                Err(e) => self.find_status = e,
-                            }
-                        }
-                    }
-                    if !self.find_status.is_empty() {
-                        ui.label(&self.find_status);
-                    }
-                });
-            }
-
-            ui.separator();
-
-            if let Some(idx) = self.active_tab {
-                let tab = &mut self.tabs[idx];
-                let lang = tab.lang;
-                let cached = &mut tab.cached_galley;
-                let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                    let h = fast_hash_str(string);
-                    let w_key = wrap_width.to_bits();
-                    if let Some((ch, cw, ref galley)) = *cached {
-                        if ch == h && cw == w_key {
-                            return galley.clone();
-                        }
-                    }
-                    let mut job = egui::text::LayoutJob::default();
-                    let font = FontId::monospace(13.5);
-                    let default_fmt =
-                        egui::TextFormat::simple(font.clone(), Color32::from_rgb(212, 212, 212));
-                    // Fast path for huge files (> 120 KB): skip per-token highlighting to prevent lag.
-                    if string.len() > 120 * 1024 || lang == Language::Plain {
-                        job.append(string, 0.0, default_fmt);
-                    } else {
-                        let spans_per_line = highlight_document(lang, string);
-                        for (li, line) in string.split('\n').enumerate() {
-                            if li > 0 {
-                                job.append(
-                                    "\n",
-                                    0.0,
-                                    egui::TextFormat::simple(font.clone(), Color32::WHITE),
+                                let right_x = resp.rect.right();
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(right_x, resp.rect.top()),
+                                        egui::pos2(right_x, resp.rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(1.0_f32, border),
                                 );
                             }
-                            let mut cur = 0usize;
-                            if let Some(spans) = spans_per_line.get(li) {
-                                for sp in spans {
-                                    if sp.start > cur && sp.start <= line.len() {
-                                        job.append(&line[cur..sp.start], 0.0, default_fmt.clone());
+                        });
+                    });
+                if let Some(ci) = close_idx {
+                    self.tabs.remove(ci);
+                    self.active_tab = if self.tabs.is_empty() {
+                        None
+                    } else {
+                        Some(ci.min(self.tabs.len() - 1))
+                    };
+                }
+
+                // Breadcrumb bar
+                if let Some(idx) = self.active_tab {
+                    let crumb = self.tabs[idx].rel_path.replace('/', " / ");
+                    egui::Frame::new()
+                        .fill(Color32::WHITE)
+                        .stroke(egui::Stroke::new(1.0_f32, border))
+                        .inner_margin(egui::Margin::symmetric(14, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(crumb).size(11.5).color(muted));
+                        });
+                }
+
+                if self.show_find {
+                    egui::Frame::new()
+                        .fill(pill_bg)
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Find:");
+                                ui.text_edit_singleline(&mut self.find_query);
+                                ui.label("Replace:");
+                                ui.text_edit_singleline(&mut self.replace_query);
+                                ui.checkbox(&mut self.find_regex, "Regex");
+                                if ui.button("Replace All").clicked() {
+                                    if let Some(idx) = self.active_tab {
+                                        let tab = &mut self.tabs[idx];
+                                        tab.sync_from_shadow();
+                                        match tab.buffer.replace_all(
+                                            &self.find_query,
+                                            &self.replace_query,
+                                            self.find_regex,
+                                        ) {
+                                            Ok(n) => {
+                                                tab.sync_to_shadow();
+                                                self.find_status = format!("Replaced {n}");
+                                            }
+                                            Err(e) => self.find_status = e,
+                                        }
                                     }
-                                    let end = sp.end.min(line.len());
-                                    if sp.start < end {
-                                        job.append(
-                                            &line[sp.start..end],
-                                            0.0,
-                                            egui::TextFormat::simple(
-                                                font.clone(),
-                                                token_color(sp.kind),
-                                            ),
-                                        );
-                                    }
-                                    cur = end;
                                 }
-                            }
-                            if cur < line.len() {
-                                job.append(&line[cur..], 0.0, default_fmt.clone());
+                                if !self.find_status.is_empty() {
+                                    ui.label(&self.find_status);
+                                }
+                            });
+                        });
+                }
+
+                if let Some(idx) = self.active_tab {
+                    let tab = &mut self.tabs[idx];
+                    let lang = tab.lang;
+                    let cached = &mut tab.cached_galley;
+                    let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                        let h = fast_hash_str(string);
+                        let w_key = wrap_width.to_bits();
+                        if let Some((ch, cw, ref galley)) = *cached {
+                            if ch == h && cw == w_key {
+                                return galley.clone();
                             }
                         }
-                    }
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    *cached = Some((h, w_key, galley.clone()));
-                    galley
-                };
+                        let mut job = egui::text::LayoutJob::default();
+                        let font = FontId::monospace(13.5);
+                        let default_fmt =
+                            egui::TextFormat::simple(font.clone(), Color32::from_rgb(31, 41, 55));
+                        if string.len() > 120 * 1024 || lang == Language::Plain {
+                            job.append(string, 0.0, default_fmt);
+                        } else {
+                            let spans_per_line = highlight_document(lang, string);
+                            for (li, line) in string.split('\n').enumerate() {
+                                if li > 0 {
+                                    job.append(
+                                        "\n",
+                                        0.0,
+                                        egui::TextFormat::simple(font.clone(), Color32::BLACK),
+                                    );
+                                }
+                                let mut cur = 0usize;
+                                if let Some(spans) = spans_per_line.get(li) {
+                                    for sp in spans {
+                                        if sp.start > cur && sp.start <= line.len() {
+                                            job.append(
+                                                &line[cur..sp.start],
+                                                0.0,
+                                                default_fmt.clone(),
+                                            );
+                                        }
+                                        let end = sp.end.min(line.len());
+                                        if sp.start < end {
+                                            job.append(
+                                                &line[sp.start..end],
+                                                0.0,
+                                                egui::TextFormat::simple(
+                                                    font.clone(),
+                                                    token_color(sp.kind),
+                                                ),
+                                            );
+                                        }
+                                        cur = end;
+                                    }
+                                }
+                                if cur < line.len() {
+                                    job.append(&line[cur..], 0.0, default_fmt.clone());
+                                }
+                            }
+                        }
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        *cached = Some((h, w_key, galley.clone()));
+                        galley
+                    };
 
-                let mut changed = false;
-                ScrollArea::both().show(ui, |ui| {
-                    let resp = ui.add(
-                        TextEdit::multiline(&mut tab.text_shadow)
-                            .font(FontId::monospace(13.5))
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .layouter(&mut layouter),
-                    );
-                    changed = resp.changed();
-                });
-                if changed {
-                    tab.shadow_dirty = true;
-                    tab.sync_from_shadow();
+                    let line_count = tab.buffer.line_count();
+                    let mut changed = false;
+                    ScrollArea::both().show(ui, |ui| {
+                        ui.add_space(6.0);
+                        ui.horizontal_top(|ui| {
+                            // Subtle muted line-number gutter (capped at 4000 lines for instant render)
+                            if line_count <= 4000 {
+                                let gutter: String = (1..=line_count)
+                                    .map(|n| format!("{n:>4}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(gutter)
+                                        .font(FontId::monospace(13.5))
+                                        .color(Color32::from_rgb(156, 163, 175)),
+                                );
+                                ui.add_space(6.0);
+                            }
+                            let resp = ui.add(
+                                TextEdit::multiline(&mut tab.text_shadow)
+                                    .font(FontId::monospace(13.5))
+                                    .code_editor()
+                                    .frame(false)
+                                    .desired_width(f32::INFINITY)
+                                    .layouter(&mut layouter),
+                            );
+                            changed = resp.changed();
+                        });
+                    });
+                    if changed {
+                        tab.shadow_dirty = true;
+                        tab.sync_from_shadow();
+                    }
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            RichText::new("Open a file from the Explorer or press Ctrl+P.")
+                                .color(muted),
+                        );
+                    });
                 }
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Open a file from the Explorer or press Ctrl+P.");
-                });
-            }
-        });
+            });
     }
 }
 
