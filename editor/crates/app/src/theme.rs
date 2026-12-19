@@ -81,7 +81,7 @@ pub const TITLE_BAR_H: f32 = 34.0;
 pub const STATUS_BAR_H: f32 = 20.0;
 pub const LEFT_PANEL_W: f32 = 208.0;
 pub const RIGHT_PANEL_W: f32 = 290.0;
-pub const AUTO_COLLAPSE_W: f32 = 1100.0;
+pub const AUTO_COLLAPSE_W: f32 = 620.0;
 
 pub fn ui_font(size: f32) -> FontId {
     FontId::proportional(size)

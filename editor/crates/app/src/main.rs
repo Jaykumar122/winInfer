@@ -542,7 +542,7 @@ impl AppState {
             let h_err = stderr.map(|s| {
                 thread::spawn(move || {
                     for line in BufReader::new(s).lines().map_while(Result::ok) {
-                        let _ = tx_err.send(BgCmdMsg::Line(format!("[err] {line}\n")));
+                        let _ = tx_err.send(BgCmdMsg::Line(format!("{line}\n")));
                     }
                 })
             });
@@ -1579,7 +1579,18 @@ impl eframe::App for AppState {
                                     });
                                     ui.add_space(4.0);
                                 }
-                                if ui.small_button("New agent").clicked() {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("+ New agent")
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .fill(theme::GLASS_FILL_STRONG)
+                                        .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER)),
+                                    )
+                                    .clicked()
+                                {
                                     let n = self.sessions.len() + 1;
                                     self.sessions.push(AgentSession {
                                         name: format!("agent-{n}"),
@@ -2700,12 +2711,20 @@ impl eframe::App for AppState {
                                             let c = self.run_cmd_input.clone();
                                             self.start_command(c);
                                         }
-                                        ui.add(
-                                            TextEdit::singleline(&mut self.run_cmd_input)
-                                                .font(theme::code_font(11.0))
-                                                .text_color(theme::TEXT_PRIMARY)
-                                                .desired_width(180.0),
-                                        );
+                                        egui::Frame::new()
+                                            .fill(theme::DARK_CODE_BOX)
+                                            .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    TextEdit::singleline(&mut self.run_cmd_input)
+                                                        .frame(false)
+                                                        .font(theme::code_font(11.0))
+                                                        .text_color(theme::TEXT_PRIMARY)
+                                                        .desired_width(180.0),
+                                                );
+                                            });
                                     });
                                 }
                             });
@@ -2721,9 +2740,10 @@ impl eframe::App for AppState {
                                             } else if line.contains("ok") || line.contains("PASS")
                                             {
                                                 theme::SUCCESS
-                                            } else if line.contains("err")
-                                                || line.contains("FAIL")
-                                                || line.contains("error")
+                                            } else if line.contains("error:")
+                                                || line.contains("ERROR")
+                                                || line.contains("FAILED")
+                                                || line.contains("[error]")
                                             {
                                                 theme::REMOVED
                                             } else if line.contains("running") {
