@@ -896,11 +896,12 @@ impl eframe::App for AppState {
                             .color(theme::TEXT_PRIMARY),
                     );
 
-                    ui.add_space(24.0);
-                    // Glass command bar pill (white 12%, border white 20%, radius 10)
-                    let pill_w = (ui.available_width() - 320.0).clamp(210.0, 260.0);
-                    let (pill_rect, pill_resp) =
-                        ui.allocate_exact_size(egui::vec2(pill_w, 26.0), Sense::click());
+                    // Glass command bar pill — truly centered in the title bar
+                    let pill_w = 240.0_f32.min((bar_rect.width() - 420.0).max(180.0));
+                    let pill_rect =
+                        Rect::from_center_size(bar_rect.center(), egui::vec2(pill_w, 26.0));
+                    let pill_resp =
+                        ui.interact(pill_rect, ui.id().with("cmd_pill"), Sense::click());
                     let pill_fill = if pill_resp.hovered() {
                         theme::GLASS_FILL_STRONG
                     } else {
