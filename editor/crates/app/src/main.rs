@@ -318,6 +318,8 @@ struct AppState {
     new_entry_name: String,
     code_font_size: f32,
     word_wrap: bool,
+    show_minimap: bool,
+    show_line_numbers: bool,
 }
 
 impl AppState {
@@ -442,6 +444,8 @@ impl AppState {
             new_entry_name: String::new(),
             code_font_size: 12.0,
             word_wrap: false,
+            show_minimap: true,
+            show_line_numbers: true,
         };
 
         if let Some(first) = app
@@ -557,6 +561,48 @@ impl AppState {
             }
             Err(e) => self.status_msg = format!("Open failed: {e}"),
         }
+    }
+
+    fn save_all(&mut self) {
+        let mut saved = 0usize;
+        for tab in &mut self.tabs {
+            tab.sync_from_shadow();
+            if fs::write(&tab.path, tab.buffer.text()).is_ok() {
+                saved += 1;
+            }
+        }
+        self.refresh_workspace();
+        self.status_msg = format!("Saved {saved} {}", plural_files(saved));
+    }
+
+    fn reveal_active_in_explorer(&mut self) {
+        let Some(idx) = self.active_tab else {
+            let _ = Command::new("explorer").arg(&self.root).spawn();
+            return;
+        };
+        let path = self.tabs[idx].path.clone();
+        #[cfg(windows)]
+        {
+            let _ = Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+        }
+        self.status_msg = "Revealed in Explorer".to_string();
+    }
+
+    fn open_external_terminal(&mut self) {
+        #[cfg(windows)]
+        {
+            let _ = Command::new("cmd")
+                .args(["/c", "start", "powershell", "-NoExit", "-WorkingDirectory"])
+                .arg(&self.root)
+                .spawn();
+        }
+        self.status_msg = format!("Opened terminal at {}", self.root.display());
     }
 
     fn save_active(&mut self) {
@@ -936,6 +982,8 @@ impl AppState {
             self.palette_selected = 0;
         } else if ctx.input(|i| i.key_pressed(Key::P)) {
             self.show_quick_open = !self.show_quick_open;
+        } else if shift && ctx.input(|i| i.key_pressed(Key::S)) {
+            self.save_all();
         } else if ctx.input(|i| i.key_pressed(Key::S)) {
             self.save_active();
         } else if ctx.input(|i| i.key_pressed(Key::B)) {
@@ -1012,6 +1060,11 @@ impl AppState {
                 self.spawn_new_window(&root);
             }
             "Save active file" => self.save_active(),
+            "Save all files" => self.save_all(),
+            "Reveal active file in Explorer" => self.reveal_active_in_explorer(),
+            "Open external terminal" => self.open_external_terminal(),
+            "Toggle minimap" => self.show_minimap = !self.show_minimap,
+            "Toggle line numbers" => self.show_line_numbers = !self.show_line_numbers,
             "Find & replace" => self.show_find = !self.show_find,
             "Search project" => {
                 self.left_panel_open = true;
@@ -1334,6 +1387,18 @@ impl eframe::App for AppState {
                                     ui.close_menu();
                                     self.save_active();
                                 }
+                                if ui.button("Save All           Ctrl+Shift+S").clicked() {
+                                    ui.close_menu();
+                                    self.save_all();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    ui.close_menu();
+                                    self.reveal_active_in_explorer();
+                                }
+                                if ui.button("Open External Terminal").clicked() {
+                                    ui.close_menu();
+                                    self.open_external_terminal();
+                                }
                                 if ui.button("Refresh Explorer").clicked() {
                                     ui.close_menu();
                                     self.refresh_workspace();
@@ -1633,6 +1698,49 @@ impl eframe::App for AppState {
                                 .font(theme::ui_font(11.0))
                                 .color(theme::TEXT_MUTED),
                         );
+                        ui.add_space(8.0);
+                        let wrap_lbl = if self.word_wrap { "Wrap: ON" } else { "Wrap: OFF" };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(wrap_lbl)
+                                        .font(theme::ui_font(10.5))
+                                        .color(if self.word_wrap {
+                                            theme::SUCCESS
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        }),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Toggle Word Wrap (Alt+Z)")
+                            .clicked()
+                        {
+                            self.word_wrap = !self.word_wrap;
+                            for t in &mut self.tabs {
+                                t.cached_galley = None;
+                            }
+                        }
+                        if (self.code_font_size - 12.0).abs() > 0.1 {
+                            ui.add_space(8.0);
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{:.0}px", self.code_font_size))
+                                            .font(theme::ui_font(10.5))
+                                            .color(theme::WARNING),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_text("Click to reset font size (Ctrl+0)")
+                                .clicked()
+                            {
+                                self.code_font_size = 12.0;
+                                for t in &mut self.tabs {
+                                    t.cached_galley = None;
+                                }
+                            }
+                        }
                         if let Some(idx) = self.active_tab {
                             let tab = &self.tabs[idx];
                             let pos = tab.buffer.offset_to_pos(tab.buffer.selection().head);
@@ -3080,7 +3188,8 @@ impl eframe::App for AppState {
                     let mut rejected_hunk = None;
 
                     ui.horizontal_top(|ui| {
-                        let main_w = (ui.available_width() - 56.0).max(160.0);
+                        let minimap_reserve = if self.show_minimap { 56.0 } else { 0.0 };
+                        let main_w = (ui.available_width() - minimap_reserve).max(160.0);
                         ui.vertical(|ui| {
                             ui.set_width(main_w);
                             ScrollArea::both()
@@ -3175,7 +3284,7 @@ impl eframe::App for AppState {
                                         let mut changed = false;
                                         let line_count = tab.buffer.line_count();
                                         ui.horizontal_top(|ui| {
-                                            if line_count <= 4000 {
+                                            if self.show_line_numbers && line_count <= 4000 {
                                                 if tab.cached_gutter.0 != line_count {
                                                     use std::fmt::Write;
                                                     let mut g =
@@ -3345,46 +3454,47 @@ impl eframe::App for AppState {
                         });
 
                         // Subtle translucent Minimap (rgba(255,255,255,0.06))
-                        let (mm_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(48.0, body_h), Sense::hover());
-                        ui.painter()
-                            .rect_filled(mm_rect, CornerRadius::same(4), theme::MINIMAP_BG);
-                        if let Some(idx) = self.active_tab {
-                            let lines = self.tabs[idx].buffer.line_count().max(1);
-                            for li in 0..lines.min(64) {
-                                let y = mm_rect.top() + 6.0 + (li as f32) * 3.0;
-                                if y > mm_rect.bottom() - 6.0 {
-                                    break;
+                        if self.show_minimap {
+                            let (mm_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(48.0, body_h), Sense::hover());
+                            ui.painter()
+                                .rect_filled(mm_rect, CornerRadius::same(4), theme::MINIMAP_BG);
+                            if let Some(idx) = self.active_tab {
+                                let lines = self.tabs[idx].buffer.line_count().max(1);
+                                for li in 0..lines.min(64) {
+                                    let y = mm_rect.top() + 6.0 + (li as f32) * 3.0;
+                                    if y > mm_rect.bottom() - 6.0 {
+                                        break;
+                                    }
+                                    let is_diff = self.pending_hunks.iter().any(|h| {
+                                        li + 1 >= h.start_line && li + 1 < h.start_line + 4
+                                    });
+                                    let col = if is_diff {
+                                        theme::SUCCESS
+                                    } else {
+                                        theme::MINIMAP_BAR
+                                    };
+                                    let bar_w = 14.0 + ((li * 13) % 24) as f32;
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(
+                                            egui::pos2(mm_rect.left() + 5.0, y),
+                                            egui::vec2(bar_w, 1.8),
+                                        ),
+                                        0.0,
+                                        col,
+                                    );
                                 }
-                                let is_diff = self
-                                    .pending_hunks
-                                    .iter()
-                                    .any(|h| li + 1 >= h.start_line && li + 1 < h.start_line + 4);
-                                let col = if is_diff {
-                                    theme::SUCCESS
-                                } else {
-                                    theme::MINIMAP_BAR
-                                };
-                                let bar_w = 14.0 + ((li * 13) % 24) as f32;
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(
-                                        egui::pos2(mm_rect.left() + 5.0, y),
-                                        egui::vec2(bar_w, 1.8),
-                                    ),
-                                    0.0,
-                                    col,
+                                let vp_rect = Rect::from_min_size(
+                                    egui::pos2(mm_rect.left() + 1.0, mm_rect.top() + 2.0),
+                                    egui::vec2(mm_rect.width() - 2.0, 56.0),
+                                );
+                                ui.painter().rect_stroke(
+                                    vp_rect,
+                                    2.0,
+                                    Stroke::new(0.5_f32, theme::MINIMAP_VP_BORDER),
+                                    egui::StrokeKind::Inside,
                                 );
                             }
-                            let vp_rect = Rect::from_min_size(
-                                egui::pos2(mm_rect.left() + 1.0, mm_rect.top() + 2.0),
-                                egui::vec2(mm_rect.width() - 2.0, 56.0),
-                            );
-                            ui.painter().rect_stroke(
-                                vp_rect,
-                                2.0,
-                                Stroke::new(0.5_f32, theme::MINIMAP_VP_BORDER),
-                                egui::StrokeKind::Inside,
-                            );
                         }
                     });
 
@@ -3657,6 +3767,11 @@ impl eframe::App for AppState {
                 "Toggle focus mode",
                 "Toggle agent focus mode",
                 "Toggle word wrap",
+                "Toggle minimap",
+                "Toggle line numbers",
+                "Save all files",
+                "Reveal active file in Explorer",
+                "Open external terminal",
                 "Zoom in",
                 "Zoom out",
                 "Reset zoom",
