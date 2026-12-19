@@ -59,6 +59,7 @@ impl PendingHunk {
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {
     pub command: String,
+    #[allow(dead_code)]
     pub reason: String,
 }
 

@@ -1,7 +1,8 @@
 //! WinInfer Agent IDE — Pure Rust agent-first IDE (eframe/egui on wgpu LowPower adapter).
-//! All colors, spacing, radii, and fonts live in `theme.rs`; agent logic lives in `agent.rs`.
+//! Zero hardcoded colors outside `theme.rs`; zero raw unicode icons outside `icons.rs`.
 
 mod agent;
+mod icons;
 mod theme;
 
 use agent::{
@@ -12,9 +13,10 @@ use agent::{
 use context::{estimate_tokens, pack_context, FileSnippet, PackInput};
 use editor_core::{Pos, TextBuffer};
 use eframe::egui::{
-    self, Align, CornerRadius, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextEdit, ViewportCommand,
+    self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense,
+    Stroke, TextEdit, ViewportCommand,
 };
+use icons::{draw_icon, icon_button, paint_icon, Icon};
 use llm::{ChatMessage, ChatRequest, HostBackend, LlmBackend, StreamEvent, UsageStats};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -144,6 +146,7 @@ impl EditorTab {
         self.buffer.end_undo_group();
     }
 
+    #[allow(dead_code)]
     fn sync_to_shadow(&mut self) {
         self.text_shadow = self.buffer.text().to_string();
         self.shadow_dirty = false;
@@ -152,6 +155,7 @@ impl EditorTab {
 }
 
 struct ChatEntry {
+    #[allow(dead_code)]
     role: String,
     content: String,
     #[allow(dead_code)]
@@ -170,6 +174,43 @@ enum BgCmdMsg {
     Error(String),
 }
 
+fn file_icon(rel_path: &str) -> Icon {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".rs")
+        || lower.ends_with(".cpp")
+        || lower.ends_with(".hpp")
+        || lower.ends_with(".h")
+        || lower.ends_with(".py")
+        || lower.ends_with(".cu")
+    {
+        Icon::FileCode
+    } else if lower.ends_with(".toml") || lower.ends_with(".json") || lower.ends_with(".gitignore")
+    {
+        Icon::FileSettings
+    } else {
+        Icon::FileText
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!(
+            "{}...",
+            s.chars().take(max.saturating_sub(3)).collect::<String>()
+        )
+    }
+}
+
+fn plural_files(n: usize) -> &'static str {
+    if n == 1 {
+        "file"
+    } else {
+        "files"
+    }
+}
+
 struct AppState {
     root: PathBuf,
     entries: Vec<FileEntry>,
@@ -177,7 +218,6 @@ struct AppState {
     tabs: Vec<EditorTab>,
     active_tab: Option<usize>,
 
-    // Layout flags
     focus_mode: bool,
     left_panel_open: bool,
     right_panel_open: bool,
@@ -187,32 +227,32 @@ struct AppState {
     right_tab: RightTab,
     collapsed_dirs: HashSet<String>,
 
-    // Overlays
     show_palette: bool,
     palette_query: String,
     palette_selected: usize,
     show_quick_open: bool,
     quick_open_query: String,
     show_find: bool,
+    #[allow(dead_code)]
     find_query: String,
+    #[allow(dead_code)]
     replace_query: String,
+    #[allow(dead_code)]
     find_regex: bool,
+    #[allow(dead_code)]
     find_status: String,
     show_goto_line: bool,
     goto_line_input: String,
     show_settings: bool,
 
-    // Left Search tab
     project_search_query: String,
     project_search_regex: bool,
     project_search_case: bool,
     project_search_hits: Vec<SearchHit>,
     project_search_status: String,
 
-    // Left Git tab
     commit_message: String,
 
-    // Terminal / Problems / Output
     run_cmd_input: String,
     terminal_lines: String,
     run_exit_code: Option<i32>,
@@ -221,7 +261,6 @@ struct AppState {
     problems: Vec<ProblemItem>,
     output_log: String,
 
-    // Agent / Chat
     backend: MockAgentBackend,
     agent_mode: AgentMode,
     agent_status: AgentStatus,
@@ -235,11 +274,9 @@ struct AppState {
     selected_model: String,
     model_tok_per_s: f64,
 
-    // Context
     context_budget: usize,
     context_items: Vec<ContextItem>,
 
-    // Host streaming
     host_addr: String,
     bearer_token: String,
     chat_input: String,
@@ -306,7 +343,7 @@ impl AppState {
             commit_message: String::new(),
 
             run_cmd_input: "cargo test --workspace".to_string(),
-            terminal_lines: "$ cargo check -p llm\nFinished dev in 1.2s\n".to_string(),
+            terminal_lines: "$ cargo check -p llm\nFinished dev in 1.2s\ntest load_ok ... ok\ntest load_empty ... running\n".to_string(),
             run_exit_code: None,
             active_cmd_rx: None,
             active_cmd_child: Arc::new(Mutex::new(None)),
@@ -338,7 +375,7 @@ impl AppState {
                 AgentSession {
                     name: "agent-docs".to_string(),
                     worktree: "wt/docs".to_string(),
-                    status: AgentStatus::Queued_fallback(),
+                    status: AgentStatus::Paused,
                 },
             ],
             selected_model: "qwen4-35b-a3b-q4km".to_string(),
@@ -801,23 +838,12 @@ impl AppState {
     }
 }
 
-trait AgentStatusExt {
-    #[allow(non_snake_case)]
-    fn Queued_fallback() -> Self;
-}
-impl AgentStatusExt for AgentStatus {
-    fn Queued_fallback() -> Self {
-        Self::Paused
-    }
-}
-
 impl eframe::App for AppState {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
         self.poll_command();
         self.handle_shortcuts(ctx);
 
-        // Auto-collapse right panel below 1100px width
         let win_w = ctx.screen_rect().width();
         let show_left = !self.focus_mode && self.left_panel_open;
         let show_right =
@@ -827,11 +853,15 @@ impl eframe::App for AppState {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
 
-        // Paint layered purple-blue gradient + glows behind all transparent panels
+        // Cached smooth gradient backdrop filling full window (no banding, no white edge sliver)
         let full_rect = ctx.screen_rect();
-        theme::paint_backdrop(&ctx.layer_painter(egui::LayerId::background()), full_rect);
+        theme::paint_backdrop(
+            ctx,
+            &ctx.layer_painter(egui::LayerId::background()),
+            full_rect,
+        );
 
-        // 1. Custom Frameless Title Bar (34px, draggable, double-click maximize)
+        // 1. Custom Frameless Title Bar (34px)
         egui::TopBottomPanel::top("title_bar")
             .exact_height(theme::TITLE_BAR_H)
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 4)))
@@ -851,18 +881,13 @@ impl eframe::App for AppState {
                 }
 
                 ui.horizontal_centered(|ui| {
-                    // Left brand
+                    // Left logo + WinInfer
                     egui::Frame::new()
                         .fill(theme::ACCENT_PILL_BG)
                         .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(6, 2))
+                        .inner_margin(Margin::symmetric(4, 3))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("⚡")
-                                    .size(12.5)
-                                    .strong()
-                                    .color(theme::ACCENT_PILL_TEXT),
-                            );
+                            draw_icon(ui, Icon::Sparkles, 13.0, theme::ACCENT_PILL_TEXT);
                         });
                     ui.label(
                         RichText::new("WinInfer")
@@ -871,147 +896,219 @@ impl eframe::App for AppState {
                             .color(theme::TEXT_PRIMARY),
                     );
 
-                    ui.add_space(28.0);
-                    // Centered command bar pill
-                    let pill_w = (ui.available_width() - 290.0).clamp(160.0, 320.0);
-                    let cmd_btn = egui::Button::new(
-                        RichText::new("✦  Ask agent or search    Ctrl K")
-                            .font(theme::ui_font(11.5))
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .fill(theme::GLASS_FILL)
-                    .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                    .min_size(egui::vec2(pill_w, 24.0));
-                    if ui.add(cmd_btn).clicked() {
+                    ui.add_space(24.0);
+                    // Glass command bar pill (white 12%, border white 20%, radius 10)
+                    let pill_w = (ui.available_width() - 320.0).clamp(210.0, 260.0);
+                    let (pill_rect, pill_resp) =
+                        ui.allocate_exact_size(egui::vec2(pill_w, 26.0), Sense::click());
+                    let pill_fill = if pill_resp.hovered() {
+                        theme::GLASS_FILL_STRONG
+                    } else {
+                        theme::GLASS_FILL
+                    };
+                    ui.painter().rect_filled(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_PILL),
+                        pill_fill,
+                    );
+                    ui.painter().rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_PILL),
+                        Stroke::new(1.0_f32, theme::GLASS_BORDER),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            egui::pos2(pill_rect.left() + 16.0, pill_rect.center().y),
+                            egui::vec2(14.0, 14.0),
+                        ),
+                        Icon::Sparkles,
+                        theme::WARNING,
+                    );
+                    ui.painter().text(
+                        egui::pos2(pill_rect.left() + 30.0, pill_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Ask agent or search",
+                        theme::ui_font(11.5),
+                        theme::TEXT_BODY,
+                    );
+                    let kbd_rect = Rect::from_center_size(
+                        egui::pos2(pill_rect.right() - 28.0, pill_rect.center().y),
+                        egui::vec2(40.0, 18.0),
+                    );
+                    ui.painter().rect_filled(
+                        kbd_rect,
+                        CornerRadius::same(5),
+                        theme::GLASS_FILL_STRONG,
+                    );
+                    ui.painter().text(
+                        kbd_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Ctrl K",
+                        theme::ui_font(10.5),
+                        theme::TEXT_PRIMARY,
+                    );
+                    if pill_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if pill_resp.clicked() {
                         self.show_palette = true;
                         self.palette_query.clear();
                         self.palette_selected = 0;
                     }
 
-                    // Right controls + window chrome
+                    // Right group: Settings | green Run | divider | flat window controls
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().item_spacing.x = 3.0;
                         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        let none_st = Stroke::NONE;
 
-                        // Close button turns red on hover
-                        let close_btn = egui::Button::new(
-                            RichText::new("×").size(14.0).color(theme::TEXT_PRIMARY),
+                        if icon_button(
+                            ui,
+                            Icon::Close,
+                            26.0,
+                            13.0,
+                            egui::Color32::TRANSPARENT,
+                            theme::CLOSE_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
                         )
-                        .fill(theme::GLASS_FILL)
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(egui::vec2(26.0, 22.0));
-                        let close_resp = ui.add(close_btn);
-                        if close_resp.hovered() {
-                            ui.painter().rect_filled(
-                                close_resp.rect,
-                                CornerRadius::same(6),
-                                theme::CLOSE_HOVER,
-                            );
-                            ui.painter().text(
-                                close_resp.rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "×",
-                                theme::ui_font(14.0),
-                                theme::TEXT_PRIMARY,
-                            );
-                        }
-                        if close_resp.clicked() {
+                        .on_hover_text("Close")
+                        .clicked()
+                        {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(if is_max { "❐" } else { "□" })
-                                        .size(11.0)
-                                        .color(theme::TEXT_PRIMARY),
-                                )
-                                .min_size(egui::vec2(26.0, 22.0)),
-                            )
-                            .on_hover_text("Maximize / Restore")
-                            .clicked()
+                        if icon_button(
+                            ui,
+                            Icon::Copy,
+                            26.0,
+                            12.0,
+                            egui::Color32::TRANSPARENT,
+                            theme::WIN_CTRL_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
+                        )
+                        .on_hover_text(if is_max { "Restore" } else { "Maximize" })
+                        .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("–").size(12.0).color(theme::TEXT_PRIMARY),
-                                )
-                                .min_size(egui::vec2(26.0, 22.0)),
-                            )
-                            .on_hover_text("Minimize")
-                            .clicked()
+                        if icon_button(
+                            ui,
+                            Icon::Minus,
+                            26.0,
+                            13.0,
+                            egui::Color32::TRANSPARENT,
+                            theme::WIN_CTRL_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
+                        )
+                        .on_hover_text("Minimize")
+                        .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("◫").size(11.5).color(
-                                    if show_right {
-                                        theme::ACCENT_PILL_TEXT
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    },
-                                ))
-                                .fill(if show_right {
-                                    theme::ACCENT_PILL_BG
-                                } else {
-                                    theme::GLASS_FILL
-                                })
-                                .min_size(egui::vec2(26.0, 22.0)),
-                            )
-                            .on_hover_text("Toggle Agent Panel (Ctrl+Shift+A)")
-                            .clicked()
+                        if icon_button(
+                            ui,
+                            Icon::SidebarRight,
+                            26.0,
+                            14.0,
+                            if show_right {
+                                theme::WIN_CTRL_ACTIVE
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            },
+                            theme::WIN_CTRL_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
+                        )
+                        .on_hover_text("Toggle Agent Panel (Ctrl+Shift+A)")
+                        .clicked()
                         {
                             self.right_panel_open = !self.right_panel_open;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("⛶").size(11.0).color(
-                                    if self.focus_mode {
-                                        theme::ACCENT_PILL_TEXT
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    },
-                                ))
-                                .fill(if self.focus_mode {
-                                    theme::ACCENT_PILL_BG
-                                } else {
-                                    theme::GLASS_FILL
-                                })
-                                .min_size(egui::vec2(26.0, 22.0)),
-                            )
-                            .on_hover_text("Focus Mode")
-                            .clicked()
+                        if icon_button(
+                            ui,
+                            Icon::Scan,
+                            26.0,
+                            13.0,
+                            if self.focus_mode {
+                                theme::WIN_CTRL_ACTIVE
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            },
+                            theme::WIN_CTRL_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
+                        )
+                        .on_hover_text("Focus Mode")
+                        .clicked()
                         {
                             self.focus_mode = !self.focus_mode;
                         }
 
-                        ui.add_space(6.0);
-                        let run_btn = egui::Button::new(
-                            RichText::new("▷ Run")
-                                .font(theme::ui_font(11.5))
-                                .strong()
-                                .color(theme::SUCCESS_DARK_TEXT),
-                        )
-                        .fill(theme::SUCCESS)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .min_size(egui::vec2(62.0, 22.0));
-                        if ui.add(run_btn).on_hover_text("Run Tests").clicked() {
+                        // Thin vertical divider
+                        let (div_r, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(div_r.center().x, div_r.top()),
+                                egui::pos2(div_r.center().x, div_r.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, theme::GLASS_BORDER),
+                        );
+
+                        // Green Run button
+                        let (run_r, run_resp) =
+                            ui.allocate_exact_size(egui::vec2(64.0, 26.0), Sense::click());
+                        ui.painter().rect_filled(
+                            run_r,
+                            CornerRadius::same(theme::RADIUS_CHIP),
+                            theme::SUCCESS,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                egui::pos2(run_r.left() + 14.0, run_r.center().y),
+                                egui::vec2(12.0, 12.0),
+                            ),
+                            Icon::Play,
+                            theme::SUCCESS_DARK_TEXT,
+                        );
+                        ui.painter().text(
+                            egui::pos2(run_r.left() + 25.0, run_r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Run",
+                            theme::ui_font(12.0),
+                            theme::SUCCESS_DARK_TEXT,
+                        );
+                        if run_resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if run_resp.clicked() {
                             self.start_command("cargo test --workspace".to_string());
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("⚙").size(12.0).color(theme::TEXT_PRIMARY),
-                                )
-                                .min_size(egui::vec2(26.0, 22.0)),
-                            )
-                            .on_hover_text("Settings")
-                            .clicked()
+
+                        ui.add_space(4.0);
+                        if icon_button(
+                            ui,
+                            Icon::Settings,
+                            28.0,
+                            14.0,
+                            theme::GLASS_FILL,
+                            theme::GLASS_FILL_STRONG,
+                            Stroke::new(1.0_f32, theme::GLASS_BORDER),
+                            theme::TEXT_PRIMARY,
+                            8.0,
+                        )
+                        .on_hover_text("Settings")
+                        .clicked()
                         {
                             self.show_settings = !self.show_settings;
                         }
@@ -1019,28 +1116,39 @@ impl eframe::App for AppState {
                 });
             });
 
-        // 3. Status Bar (18-20px)
+        // 9. Status Bar (20px)
         let (hunk_files, hunk_add, hunk_rem) = hunk_totals(&self.pending_hunks);
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(theme::STATUS_BAR_H)
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 2)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    draw_icon(ui, Icon::GitBranch, 12.0, theme::TEXT_MUTED);
                     ui.label(
-                        RichText::new("⎇ main")
-                            .font(theme::ui_font(10.5))
-                            .color(theme::TEXT_PRIMARY),
+                        RichText::new("main")
+                            .font(theme::ui_font(11.0))
+                            .color(theme::TEXT_MUTED),
                     );
+                    ui.add_space(8.0);
                     ui.label(
-                        RichText::new(format!("{} changes", self.git_map.len() + hunk_files))
-                            .font(theme::ui_font(10.5))
-                            .color(theme::WARNING),
+                        RichText::new(format!(
+                            "{} {}",
+                            self.git_map.len() + hunk_files,
+                            if self.git_map.len() + hunk_files == 1 {
+                                "change"
+                            } else {
+                                "changes"
+                            }
+                        ))
+                        .font(theme::ui_font(11.0))
+                        .color(theme::WARNING),
                     );
                     let done_steps = self
                         .plan_steps
                         .iter()
                         .filter(|s| s.state == StepState::Done)
                         .count();
+                    ui.add_space(8.0);
                     ui.label(
                         RichText::new(format!(
                             "Agent: {}/{} steps ({})",
@@ -1048,34 +1156,36 @@ impl eframe::App for AppState {
                             self.plan_steps.len(),
                             self.agent_status.label()
                         ))
-                        .font(theme::ui_font(10.5))
-                        .color(theme::TEXT_MUTED),
+                        .font(theme::ui_font(11.0))
+                        .color(theme::TEXT_BODY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("UTF-8")
-                                .font(theme::ui_font(10.5))
-                                .color(theme::TEXT_PRIMARY),
+                                .font(theme::ui_font(11.0))
+                                .color(theme::TEXT_MUTED),
                         );
                         if let Some(idx) = self.active_tab {
                             let tab = &self.tabs[idx];
                             let pos = tab.buffer.offset_to_pos(tab.buffer.selection().head);
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(tab.lang.display_name())
-                                    .font(theme::ui_font(10.5))
-                                    .color(theme::TEXT_PRIMARY),
+                                    .font(theme::ui_font(11.0))
+                                    .color(theme::TEXT_MUTED),
                             );
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", pos.line + 1, pos.col + 1))
-                                    .font(theme::ui_font(10.5))
-                                    .color(theme::TEXT_PRIMARY),
+                                    .font(theme::ui_font(11.0))
+                                    .color(theme::TEXT_MUTED),
                             );
                         }
                     });
                 });
             });
 
-        // 2a. Left Panel (Files / Search / Git / Agents)
+        // 2. Left Glass Panel (Files / Search / Git / Agents)
         if show_left {
             let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
             egui::SidePanel::left("left_panel")
@@ -1091,32 +1201,37 @@ impl eframe::App for AppState {
                         ui.set_height(ui.available_height());
                         // 4 icon tabs
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             for (icon, tab, tip) in [
-                                ("📄", LeftTab::Files, "Files"),
-                                ("🔍", LeftTab::Search, "Search"),
-                                ("⎇", LeftTab::Git, "Git"),
-                                ("🤖", LeftTab::Agents, "Agents"),
+                                (Icon::Files, LeftTab::Files, "Files"),
+                                (Icon::Search, LeftTab::Search, "Search"),
+                                (Icon::GitBranch, LeftTab::Git, "Git"),
+                                (Icon::Robot, LeftTab::Agents, "Agents"),
                             ] {
                                 let act = self.left_tab == tab;
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(icon).size(12.0).color(
-                                            if act {
-                                                theme::ACCENT_PILL_TEXT
-                                            } else {
-                                                theme::TEXT_PRIMARY
-                                            },
-                                        ))
-                                        .fill(if act {
-                                            theme::ACCENT_PILL_BG
-                                        } else {
-                                            theme::GLASS_FILL
-                                        })
-                                        .min_size(egui::vec2(34.0, 26.0)),
-                                    )
-                                    .on_hover_text(tip)
-                                    .clicked()
+                                let bg = if act {
+                                    theme::GLASS_FILL_ACTIVE
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                let fg = if act {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_MUTED
+                                };
+                                if icon_button(
+                                    ui,
+                                    icon,
+                                    38.0,
+                                    16.0,
+                                    bg,
+                                    theme::GLASS_FILL_HOVER,
+                                    Stroke::NONE,
+                                    fg,
+                                    8.0,
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
                                 {
                                     self.left_tab = tab;
                                 }
@@ -1128,27 +1243,72 @@ impl eframe::App for AppState {
                             LeftTab::Files => {
                                 let mut to_open = None;
                                 ScrollArea::vertical()
-                                    .max_height((ui.available_height() - 108.0).max(80.0))
+                                    .id_salt("files_tree")
+                                    .max_height((ui.available_height() - 104.0).max(80.0))
                                     .show(ui, |ui| {
                                         for entry in &self.entries {
+                                            let depth = entry.rel_path.matches('/').count();
+                                            let indent = (depth as f32) * 12.0;
+                                            let short = entry
+                                                .rel_path
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(&entry.rel_path);
+
                                             if entry.is_dir {
                                                 let open =
                                                     !self.collapsed_dirs.contains(&entry.rel_path);
-                                                let arrow = if open { "▾" } else { "▸" };
-                                                if ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "{arrow} {}",
-                                                                entry.rel_path
-                                                            ))
-                                                            .font(theme::ui_font(11.0))
-                                                            .color(theme::TEXT_MUTED),
-                                                        )
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .clicked()
-                                                {
+                                                let (row_r, row_resp) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 24.0),
+                                                    Sense::click(),
+                                                );
+                                                if row_resp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        row_r,
+                                                        CornerRadius::same(6),
+                                                        theme::GLASS_FILL_HOVER,
+                                                    );
+                                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                paint_icon(
+                                                    ui.painter(),
+                                                    Rect::from_center_size(
+                                                        egui::pos2(
+                                                            row_r.left() + 8.0 + indent,
+                                                            row_r.center().y,
+                                                        ),
+                                                        egui::vec2(12.0, 12.0),
+                                                    ),
+                                                    if open {
+                                                        Icon::ChevronDown
+                                                    } else {
+                                                        Icon::ChevronRight
+                                                    },
+                                                    theme::TEXT_MUTED,
+                                                );
+                                                paint_icon(
+                                                    ui.painter(),
+                                                    Rect::from_center_size(
+                                                        egui::pos2(
+                                                            row_r.left() + 22.0 + indent,
+                                                            row_r.center().y,
+                                                        ),
+                                                        egui::vec2(14.0, 14.0),
+                                                    ),
+                                                    Icon::Folder,
+                                                    theme::TEXT_TREE,
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(
+                                                        row_r.left() + 34.0 + indent,
+                                                        row_r.center().y,
+                                                    ),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    short,
+                                                    theme::ui_font(12.0),
+                                                    theme::TEXT_TREE,
+                                                );
+                                                if row_resp.clicked() {
                                                     if open {
                                                         self.collapsed_dirs
                                                             .insert(entry.rel_path.clone());
@@ -1165,70 +1325,92 @@ impl eframe::App for AppState {
                                             {
                                                 continue;
                                             }
+
                                             let is_active =
                                                 active_path.as_ref() == Some(&entry.path);
-                                            let short = entry
-                                                .rel_path
-                                                .rsplit('/')
-                                                .next()
-                                                .unwrap_or(&entry.rel_path);
-                                            egui::Frame::new()
-                                                .fill(if is_active {
-                                                    theme::GLASS_FILL_STRONG
+                                            let (row_r, row_resp) = ui.allocate_exact_size(
+                                                egui::vec2(ui.available_width(), 24.0),
+                                                Sense::click(),
+                                            );
+                                            if is_active {
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(6),
+                                                    theme::GLASS_FILL_SELECTED,
+                                                );
+                                            } else if row_resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(6),
+                                                    theme::GLASS_FILL_HOVER,
+                                                );
+                                            }
+                                            if row_resp.hovered() {
+                                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            paint_icon(
+                                                ui.painter(),
+                                                Rect::from_center_size(
+                                                    egui::pos2(
+                                                        row_r.left() + 14.0 + indent,
+                                                        row_r.center().y,
+                                                    ),
+                                                    egui::vec2(14.0, 14.0),
+                                                ),
+                                                file_icon(&entry.rel_path),
+                                                if is_active {
+                                                    theme::TEXT_PRIMARY
                                                 } else {
-                                                    egui::Color32::TRANSPARENT
-                                                })
-                                                .corner_radius(CornerRadius::same(6))
-                                                .inner_margin(Margin::symmetric(5, 2))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let lbl = ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(short)
-                                                                    .font(theme::ui_font(11.0))
-                                                                    .color(if is_active {
-                                                                        theme::TEXT_PRIMARY
-                                                                    } else {
-                                                                        theme::git_color(
-                                                                            entry.git_status,
-                                                                        )
-                                                                    }),
-                                                            )
-                                                            .sense(Sense::click()),
-                                                        );
-                                                        if lbl.clicked() {
-                                                            to_open = Some(entry.path.clone());
-                                                        }
-                                                        if short == "rules.md" {
-                                                            theme::pill_frame(
-                                                                theme::GLASS_FILL_STRONG,
-                                                            )
-                                                            .show(ui, |ui| {
-                                                                ui.label(
-                                                                    RichText::new("agent")
-                                                                        .font(theme::ui_font(9.0)),
-                                                                );
-                                                            });
-                                                        }
-                                                    });
-                                                });
+                                                    theme::TEXT_MUTED
+                                                },
+                                            );
+                                            ui.painter().text(
+                                                egui::pos2(
+                                                    row_r.left() + 26.0 + indent,
+                                                    row_r.center().y,
+                                                ),
+                                                egui::Align2::LEFT_CENTER,
+                                                truncate_chars(short, 18),
+                                                theme::ui_font(12.0),
+                                                if is_active {
+                                                    theme::TEXT_PRIMARY
+                                                } else {
+                                                    theme::git_color(entry.git_status)
+                                                },
+                                            );
+                                            if row_resp.clicked() {
+                                                to_open = Some(entry.path.clone());
+                                            }
                                         }
                                     });
                                 if let Some(p) = to_open {
                                     self.open_file(p);
                                 }
                                 ui.add_space(6.0);
-                                ui.separator();
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(ui.min_rect().left(), ui.cursor().top()),
+                                        egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                                    ],
+                                    Stroke::new(0.5_f32, theme::GLASS_BORDER),
+                                );
+                                ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("Agent changes")
-                                            .font(theme::ui_font(10.5))
+                                            .font(theme::ui_font(11.0))
                                             .color(theme::TEXT_MUTED),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(hunk_files.to_string())
-                                                .font(theme::ui_font(10.5)),
+                                        theme::pill_frame(theme::GLASS_FILL_STRONG).show(
+                                            ui,
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(hunk_files.to_string())
+                                                        .font(theme::ui_font(10.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            },
                                         );
                                     });
                                 });
@@ -1238,15 +1420,24 @@ impl eframe::App for AppState {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new("M")
-                                                .font(theme::ui_font(10.0))
+                                                .font(theme::ui_font(11.0))
                                                 .strong()
                                                 .color(theme::WARNING),
                                         );
-                                        ui.label(RichText::new(short).font(theme::ui_font(10.5)));
+                                        ui.label(
+                                            RichText::new(short)
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
                                         ui.label(
                                             RichText::new(format!("+{}", h.added_count()))
-                                                .font(theme::ui_font(10.0))
+                                                .font(theme::ui_font(10.5))
                                                 .color(theme::SUCCESS),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("-{}", h.removed_count()))
+                                                .font(theme::ui_font(10.5))
+                                                .color(theme::REMOVED),
                                         );
                                     });
                                 }
@@ -1254,7 +1445,7 @@ impl eframe::App for AppState {
                             LeftTab::Search => {
                                 ui.add(
                                     TextEdit::singleline(&mut self.project_search_query)
-                                        .hint_text("Search..."),
+                                        .hint_text("Search files..."),
                                 );
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut self.project_search_case, "Aa");
@@ -1266,12 +1457,13 @@ impl eframe::App for AppState {
                                 if !self.project_search_status.is_empty() {
                                     ui.label(
                                         RichText::new(&self.project_search_status)
-                                            .font(theme::ui_font(10.0))
+                                            .font(theme::ui_font(10.5))
                                             .color(theme::TEXT_MUTED),
                                     );
                                 }
                                 let mut open_hit = None;
                                 ScrollArea::vertical()
+                                    .id_salt("search_results")
                                     .max_height((ui.available_height() - 40.0).max(60.0))
                                     .show(ui, |ui| {
                                         for hit in &self.project_search_hits {
@@ -1287,7 +1479,8 @@ impl eframe::App for AppState {
                                                         "{}:{} {}",
                                                         short, hit.line, hit.snippet
                                                     ))
-                                                    .font(theme::ui_font(10.0)),
+                                                    .font(theme::ui_font(10.5))
+                                                    .color(theme::TEXT_BODY),
                                                 )
                                                 .clicked()
                                             {
@@ -1311,28 +1504,35 @@ impl eframe::App for AppState {
                                 }
                             }
                             LeftTab::Git => {
-                                ui.label(
-                                    RichText::new("Branch: main")
-                                        .font(theme::ui_font(11.0))
-                                        .strong(),
-                                );
+                                ui.horizontal(|ui| {
+                                    draw_icon(ui, Icon::GitFork, 14.0, theme::TEXT_MUTED);
+                                    ui.label(
+                                        RichText::new("main")
+                                            .font(theme::ui_font(12.0))
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                });
                                 ui.label(
                                     RichText::new(format!("{} changed", self.git_map.len()))
-                                        .font(theme::ui_font(10.5))
+                                        .font(theme::ui_font(11.0))
                                         .color(theme::WARNING),
                                 );
-                                ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                                ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                                     for (p, st) in self.git_map.iter().take(12) {
                                         let short = p.rsplit('/').next().unwrap_or(p);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {}",
-                                                theme::git_letter(Some(*st)),
-                                                short
-                                            ))
-                                            .font(theme::ui_font(10.5))
-                                            .color(theme::git_color(Some(*st))),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            draw_icon(ui, Icon::GitCommit, 12.0, theme::TEXT_DIM);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    theme::git_letter(Some(*st)),
+                                                    short
+                                                ))
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::git_color(Some(*st))),
+                                            );
+                                        });
                                     }
                                 });
                                 ui.add(
@@ -1356,23 +1556,29 @@ impl eframe::App for AppState {
                             LeftTab::Agents => {
                                 for s in &self.sessions {
                                     theme::pill_frame(theme::GLASS_FILL).show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(&s.name)
-                                                .font(theme::ui_font(11.0))
-                                                .strong(),
-                                        );
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            draw_icon(ui, Icon::Robot, 14.0, theme::TEXT_PRIMARY);
+                                            ui.label(
+                                                RichText::new(&s.name)
+                                                    .font(theme::ui_font(11.5))
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                        });
                                         ui.label(
                                             RichText::new(format!(
                                                 "{} · {}",
                                                 s.worktree,
                                                 s.status.label()
                                             ))
-                                            .font(theme::ui_font(9.5))
+                                            .font(theme::ui_font(10.0))
                                             .color(theme::TEXT_MUTED),
                                         );
                                     });
+                                    ui.add_space(4.0);
                                 }
-                                if ui.small_button("+ New agent").clicked() {
+                                if ui.small_button("New agent").clicked() {
                                     let n = self.sessions.len() + 1;
                                     self.sessions.push(AgentSession {
                                         name: format!("agent-{n}"),
@@ -1386,7 +1592,7 @@ impl eframe::App for AppState {
                 });
         }
 
-        // 2c. Right Agent Panel
+        // 7. Right Glass Agent Panel
         if show_right {
             egui::SidePanel::right("right_panel")
                 .exact_width(theme::RIGHT_PANEL_W)
@@ -1399,12 +1605,14 @@ impl eframe::App for AppState {
                 .show(ctx, |ui| {
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
-                        // Header + status chip
+                        // Header: sparkles + "Agent" | status chip
                         ui.horizontal(|ui| {
+                            draw_icon(ui, Icon::Sparkles, 15.0, theme::WARNING);
                             ui.label(
-                                RichText::new("✦ Agent")
-                                    .font(theme::ui_font(13.0))
-                                    .strong(),
+                                RichText::new("Agent")
+                                    .font(theme::ui_font(13.5))
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let dot_col = match self.agent_status {
@@ -1413,141 +1621,242 @@ impl eframe::App for AppState {
                                     AgentStatus::Paused | AgentStatus::Fixing => theme::REMOVED,
                                 };
                                 theme::pill_frame(theme::GLASS_FILL_STRONG).show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!("● {}", self.agent_status.label()))
-                                            .font(theme::ui_font(10.0))
-                                            .color(dot_col),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        let (dr, _) = ui.allocate_exact_size(
+                                            egui::vec2(7.0, 7.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(dr.center(), 3.2, dot_col);
+                                        ui.label(
+                                            RichText::new(self.agent_status.label())
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                    });
                                 });
                             });
                         });
-                        ui.add_space(4.0);
-                        // 3 tabs: Agent / Context / Checkpoints
+                        ui.add_space(6.0);
+
+                        // 3 visible underline tabs: Agent | Context | Checkpoints
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
                             for (lbl, t) in [
                                 ("Agent", RightTab::Agent),
                                 ("Context", RightTab::Context),
                                 ("Checkpoints", RightTab::Checkpoints),
                             ] {
                                 let act = self.right_tab == t;
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(lbl).font(theme::ui_font(10.5)).color(
-                                                if act {
-                                                    theme::ACCENT_PILL_TEXT
-                                                } else {
-                                                    theme::TEXT_PRIMARY
-                                                },
-                                            ),
-                                        )
-                                        .fill(if act {
-                                            theme::ACCENT_PILL_BG
-                                        } else {
-                                            theme::GLASS_FILL
-                                        })
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(lbl)
+                                            .font(theme::ui_font(11.5))
+                                            .strong()
+                                            .color(if act {
+                                                theme::TEXT_PRIMARY
+                                            } else {
+                                                theme::TEXT_DIM
+                                            }),
                                     )
-                                    .clicked()
-                                {
+                                    .sense(Sense::click()),
+                                );
+                                if act {
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(resp.rect.left(), resp.rect.bottom() + 2.0),
+                                            egui::pos2(resp.rect.right(), resp.rect.bottom() + 2.0),
+                                        ],
+                                        Stroke::new(1.5_f32, theme::TEXT_PRIMARY),
+                                    );
+                                }
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
                                     self.right_tab = t;
                                 }
                             }
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
 
                         match self.right_tab {
                             RightTab::Agent => {
                                 let mut pending_perm_cmd: Option<String> = None;
                                 ScrollArea::vertical()
-                                    .max_height((ui.available_height() - 135.0).max(80.0))
+                                    .id_salt("agent_scroll")
+                                    .max_height((ui.available_height() - 148.0).max(80.0))
                                     .show(ui, |ui| {
-                                        // Task card
-                                        theme::pill_frame(theme::GLASS_FILL_STRONG).show(ui, |ui| {
+                                        // Task card (white 12% bg, radius 10)
+                                        theme::pill_frame(theme::GLASS_FILL).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.label(
                                                 RichText::new(&self.agent_task)
-                                                    .font(theme::ui_font(11.0)),
+                                                    .font(theme::ui_font(11.5))
+                                                    .color(theme::TEXT_PRIMARY),
                                             );
                                         });
-                                        ui.add_space(6.0);
-                                        // Live llm metrics
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.0} tok/s · TTFT {:.0} ms · reused {} · prefill {}",
-                                                self.last_tok_s,
-                                                self.last_ttft_ms,
-                                                self.last_reused,
-                                                self.last_prefill
-                                            ))
-                                            .font(theme::ui_font(9.5))
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.add_space(6.0);
-                                        // Plan checklist
+                                        ui.add_space(8.0);
+
+                                        // Plan steps with crisp 16px vector status icons
                                         for step in &self.plan_steps {
-                                            let (icon, col) = match step.state {
-                                                StepState::Done => ("✓", theme::SUCCESS),
-                                                StepState::Running => ("◔", theme::WARNING),
-                                                StepState::Pending => ("○", theme::TEXT_MUTED),
-                                            };
                                             ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(icon).strong().color(col),
+                                                let (ir, _) = ui.allocate_exact_size(
+                                                    egui::vec2(18.0, 18.0),
+                                                    Sense::hover(),
                                                 );
+                                                match step.state {
+                                                    StepState::Done => {
+                                                        ui.painter().circle_filled(
+                                                            ir.center(),
+                                                            8.0,
+                                                            theme::SUCCESS,
+                                                        );
+                                                        paint_icon(
+                                                            ui.painter(),
+                                                            Rect::from_center_size(
+                                                                ir.center(),
+                                                                egui::vec2(11.0, 11.0),
+                                                            ),
+                                                            Icon::Check,
+                                                            theme::SUCCESS_DARK_TEXT,
+                                                        );
+                                                    }
+                                                    StepState::Running => {
+                                                        ui.painter().circle_filled(
+                                                            ir.center(),
+                                                            8.0,
+                                                            theme::WARNING,
+                                                        );
+                                                        paint_icon(
+                                                            ui.painter(),
+                                                            Rect::from_center_size(
+                                                                ir.center(),
+                                                                egui::vec2(11.0, 11.0),
+                                                            ),
+                                                            if self.permission.is_some() {
+                                                                Icon::Pause
+                                                            } else {
+                                                                Icon::Loader
+                                                            },
+                                                            theme::ACCENT_PILL_TEXT,
+                                                        );
+                                                    }
+                                                    StepState::Pending => {
+                                                        ui.painter().circle_stroke(
+                                                            ir.center(),
+                                                            7.0,
+                                                            Stroke::new(1.0_f32, theme::TEXT_DIM),
+                                                        );
+                                                    }
+                                                }
                                                 ui.vertical(|ui| {
                                                     ui.label(
                                                         RichText::new(&step.title)
-                                                            .font(theme::ui_font(11.0)),
+                                                            .font(theme::ui_font(11.5))
+                                                            .color(theme::TEXT_PRIMARY),
                                                     );
                                                     ui.label(
                                                         RichText::new(&step.tool_detail)
-                                                            .font(theme::ui_font(9.5))
+                                                            .font(theme::code_font(10.5))
                                                             .color(theme::TEXT_MUTED),
                                                     );
                                                 });
                                             });
+                                            ui.add_space(4.0);
                                         }
-                                        // Permission card
+
+                                        // Permission card ("Run command?")
                                         if let Some(perm) = self.permission.clone() {
                                             ui.add_space(6.0);
                                             let mut decision: Option<PermissionDecision> = None;
-                                            theme::pill_frame(theme::DARK_PANEL_FILL).show(
-                                                ui,
-                                                |ui| {
+                                            egui::Frame::new()
+                                                .fill(theme::PERM_BG)
+                                                .stroke(Stroke::new(0.8_f32, theme::PERM_BORDER))
+                                                .corner_radius(CornerRadius::same(
+                                                    theme::RADIUS_PILL,
+                                                ))
+                                                .inner_margin(Margin::same(8))
+                                                .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
-                                                    ui.label(
-                                                        RichText::new("Run command?")
-                                                            .font(theme::ui_font(11.0))
-                                                            .strong()
-                                                            .color(theme::WARNING),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&perm.command)
-                                                            .font(theme::code_font(10.5))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&perm.reason)
-                                                            .font(theme::ui_font(9.5))
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
                                                     ui.horizontal(|ui| {
-                                                        if ui.small_button("Allow once").clicked() {
+                                                        draw_icon(
+                                                            ui,
+                                                            Icon::ShieldLock,
+                                                            14.0,
+                                                            theme::WARNING,
+                                                        );
+                                                        ui.label(
+                                                            RichText::new("Run command?")
+                                                                .font(theme::ui_font(11.5))
+                                                                .strong()
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        );
+                                                    });
+                                                    ui.add_space(4.0);
+                                                    egui::Frame::new()
+                                                        .fill(theme::DARK_CODE_BOX)
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .inner_margin(Margin::symmetric(8, 5))
+                                                        .show(ui, |ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.label(
+                                                                RichText::new(&perm.command)
+                                                                    .font(theme::code_font(11.0))
+                                                                    .color(theme::TEXT_PRIMARY),
+                                                            );
+                                                        });
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal(|ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("Allow once")
+                                                                        .font(theme::ui_font(11.0))
+                                                                        .color(
+                                                                            theme::ACCENT_PILL_TEXT,
+                                                                        ),
+                                                                )
+                                                                .fill(theme::ACCENT_PILL_BG)
+                                                                .stroke(Stroke::NONE)
+                                                                .min_size(egui::vec2(0.0, 24.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
                                                             decision =
                                                                 Some(PermissionDecision::AllowOnce);
                                                         }
-                                                        if ui.small_button("Always").clicked() {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("Always")
+                                                                        .font(theme::ui_font(11.0))
+                                                                        .color(theme::TEXT_PRIMARY),
+                                                                )
+                                                                .fill(theme::GLASS_FILL_STRONG)
+                                                                .min_size(egui::vec2(0.0, 24.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
                                                             decision =
                                                                 Some(PermissionDecision::Always);
                                                         }
-                                                        if ui.small_button("Deny").clicked() {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("Deny")
+                                                                        .font(theme::ui_font(11.0))
+                                                                        .color(theme::TEXT_PRIMARY),
+                                                                )
+                                                                .fill(theme::GLASS_FILL_STRONG)
+                                                                .min_size(egui::vec2(0.0, 24.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
                                                             decision =
                                                                 Some(PermissionDecision::Deny);
                                                         }
                                                     });
-                                                },
-                                            );
+                                                });
                                             if let Some(d) = decision {
                                                 let (run, st) = apply_permission_decision(
                                                     d,
@@ -1561,16 +1870,17 @@ impl eframe::App for AppState {
                                                 }
                                             }
                                         }
-                                        // Recent chat replies
+
                                         for entry in &self.chat_history {
                                             ui.add_space(4.0);
-                                            theme::pill_frame(theme::DARK_PANEL_FILL).show(
+                                            theme::pill_frame(theme::DARK_CODE_BOX).show(
                                                 ui,
                                                 |ui| {
                                                     ui.set_width(ui.available_width());
                                                     ui.label(
                                                         RichText::new(&entry.content)
-                                                            .font(theme::ui_font(10.5)),
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_BODY),
                                                     );
                                                 },
                                             );
@@ -1580,9 +1890,12 @@ impl eframe::App for AppState {
                                     self.start_command(cmd);
                                 }
 
-                                // Bottom composer anchored at bottom
+                                // Bottom Composer + Slash Chips
                                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                    theme::dark_card_frame()
+                                    egui::Frame::new()
+                                        .fill(theme::DARK_CODE_BOX)
+                                        .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
                                         .inner_margin(Margin::same(8))
                                         .show(ui, |ui| {
                                             ui.add(
@@ -1592,6 +1905,7 @@ impl eframe::App for AppState {
                                                     .desired_width(f32::INFINITY)
                                                     .hint_text("Give the agent a task"),
                                             );
+                                            ui.add_space(4.0);
                                             ui.horizontal(|ui| {
                                                 for (lbl, mode) in [
                                                     ("Act", AgentMode::Act),
@@ -1602,7 +1916,7 @@ impl eframe::App for AppState {
                                                         .add(
                                                             egui::Button::new(
                                                                 RichText::new(lbl)
-                                                                    .font(theme::ui_font(10.0))
+                                                                    .font(theme::ui_font(10.5))
                                                                     .color(if sel {
                                                                         theme::ACCENT_PILL_TEXT
                                                                     } else {
@@ -1613,16 +1927,21 @@ impl eframe::App for AppState {
                                                                 theme::ACCENT_PILL_BG
                                                             } else {
                                                                 theme::GLASS_FILL
-                                                            }),
+                                                            })
+                                                            .stroke(Stroke::NONE)
+                                                            .min_size(egui::vec2(0.0, 22.0)),
                                                         )
                                                         .clicked()
                                                     {
                                                         self.agent_mode = mode;
                                                     }
                                                 }
+                                                draw_icon(ui, Icon::Cpu, 13.0, theme::TEXT_MUTED);
+                                                let short_model =
+                                                    truncate_chars(&self.selected_model, 11);
                                                 egui::ComboBox::from_id_salt("model_picker")
-                                                    .selected_text(&self.selected_model)
-                                                    .width(88.0)
+                                                    .selected_text(short_model)
+                                                    .width(96.0)
                                                     .show_ui(ui, |ui| {
                                                         if ui
                                                             .selectable_value(
@@ -1648,31 +1967,42 @@ impl eframe::App for AppState {
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
-                                                        let send = egui::Button::new(
-                                                            RichText::new("↑")
-                                                                .strong()
-                                                                .color(theme::ACCENT_PILL_TEXT),
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::ArrowUp,
+                                                            24.0,
+                                                            13.0,
+                                                            theme::ACCENT_PILL_BG,
+                                                            theme::SUCCESS,
+                                                            Stroke::NONE,
+                                                            theme::ACCENT_PILL_TEXT,
+                                                            12.0,
                                                         )
-                                                        .fill(theme::ACCENT_PILL_BG)
-                                                        .corner_radius(CornerRadius::same(14))
-                                                        .min_size(egui::vec2(26.0, 26.0));
-                                                        if ui.add(send).clicked() {
+                                                        .on_hover_text("Send")
+                                                        .clicked()
+                                                        {
                                                             self.send_chat();
                                                         }
                                                     },
                                                 );
                                             });
                                         });
-                                    // Slash chips
+                                    ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
                                         for chip in ["/fix", "/test", "/explain", "/commit"] {
                                             if ui
                                                 .add(
                                                     egui::Button::new(
                                                         RichText::new(chip)
-                                                            .font(theme::ui_font(10.0)),
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
                                                     )
-                                                    .fill(theme::GLASS_FILL),
+                                                    .fill(theme::GLASS_FILL)
+                                                    .stroke(Stroke::new(
+                                                        0.5_f32,
+                                                        theme::GLASS_BORDER,
+                                                    ))
+                                                    .min_size(egui::vec2(0.0, 22.0)),
                                                 )
                                                 .clicked()
                                             {
@@ -1693,8 +2023,9 @@ impl eframe::App for AppState {
                                         used as f32 / 1000.0,
                                         self.context_budget / 1000
                                     ))
-                                    .font(theme::ui_font(12.0))
-                                    .strong(),
+                                    .font(theme::ui_font(12.5))
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
                                 );
                                 ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
                                 ui.add_space(4.0);
@@ -1710,7 +2041,7 @@ impl eframe::App for AppState {
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new(lbl)
-                                                        .font(theme::ui_font(10.5))
+                                                        .font(theme::ui_font(11.0))
                                                         .color(if sel {
                                                             theme::ACCENT_PILL_TEXT
                                                         } else {
@@ -1735,7 +2066,7 @@ impl eframe::App for AppState {
                                         "first prefill about {est_s:.0} s ({:.0} tok/s)",
                                         self.model_tok_per_s
                                     ))
-                                    .font(theme::ui_font(10.0))
+                                    .font(theme::ui_font(10.5))
                                     .color(theme::TEXT_MUTED),
                                 );
                                 ui.separator();
@@ -1749,7 +2080,8 @@ impl eframe::App for AppState {
                                             .unwrap_or(&item.rel_path);
                                         ui.label(
                                             RichText::new(format!("{short} ({})", item.tokens))
-                                                .font(theme::ui_font(10.5)),
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::TEXT_BODY),
                                         );
                                         if ui.small_button("×").clicked() {
                                             remove_idx = Some(i);
@@ -1763,18 +2095,20 @@ impl eframe::App for AppState {
                             RightTab::Checkpoints => {
                                 let mut restore_cp = None;
                                 for cp in &self.checkpoints {
-                                    theme::pill_frame(theme::DARK_PANEL_FILL).show(ui, |ui| {
+                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
+                                            draw_icon(ui, Icon::History, 14.0, theme::TEXT_MUTED);
                                             ui.vertical(|ui| {
                                                 ui.label(
                                                     RichText::new(&cp.label)
-                                                        .font(theme::ui_font(11.0))
-                                                        .strong(),
+                                                        .font(theme::ui_font(11.5))
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
                                                 );
                                                 ui.label(
                                                     RichText::new(&cp.timestamp)
-                                                        .font(theme::ui_font(9.5))
+                                                        .font(theme::ui_font(10.0))
                                                         .color(theme::TEXT_MUTED),
                                                 );
                                             });
@@ -1802,58 +2136,89 @@ impl eframe::App for AppState {
                 });
         }
 
-        // 2b. Center Column (Editor Card + Resizable Bottom Panel)
+        // 4-6. Center Column (Editor Card + Bottom Terminal Panel)
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(4, 0)))
             .show(ctx, |ui| {
                 let total_h = ui.available_height();
-                let bottom_h = if self.bottom_panel_open { 132.0 } else { 0.0 };
-                let editor_h =
-                    (total_h - bottom_h - if self.bottom_panel_open { 8.0 } else { 0.0 })
-                        .max(180.0);
+                let bottom_h = if self.bottom_panel_open { 150.0 } else { 0.0 };
+                let editor_h = (total_h - bottom_h - if self.bottom_panel_open { 8.0 } else { 0.0 })
+                    .max(180.0);
 
                 // Editor Card
                 theme::dark_card_frame().show(ui, |ui| {
                     ui.set_height(editor_h);
                     ui.set_width(ui.available_width());
 
-                    // Tab bar + breadcrumb
+                    // Tab bar
                     let mut close_idx = None;
                     egui::Frame::new()
                         .fill(theme::DARK_TAB_INACTIVE)
-                        .inner_margin(Margin::symmetric(8, 5))
+                        .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for (i, tab) in self.tabs.iter().enumerate() {
                                     let active = self.active_tab == Some(i);
-                                    let dot = if tab.buffer.is_dirty() { "● " } else { "" };
-                                    let short =
-                                        tab.rel_path.rsplit('/').next().unwrap_or(&tab.rel_path);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(format!("{dot}{short}"))
-                                                    .font(theme::ui_font(11.5))
-                                                    .color(if active {
-                                                        theme::TEXT_PRIMARY
-                                                    } else {
-                                                        theme::TEXT_MUTED
-                                                    }),
-                                            )
-                                            .fill(if active {
-                                                theme::GLASS_FILL_STRONG
-                                            } else {
-                                                egui::Color32::TRANSPARENT
-                                            })
-                                            .stroke(Stroke::NONE),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.active_tab = Some(i);
-                                    }
-                                    if active && ui.small_button("×").clicked() {
-                                        close_idx = Some(i);
-                                    }
+                                    let short = tab
+                                        .rel_path
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(&tab.rel_path);
+                                    let tab_bg = if active {
+                                        theme::GLASS_FILL_STRONG
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    };
+                                    egui::Frame::new()
+                                        .fill(tab_bg)
+                                        .corner_radius(CornerRadius::same(7))
+                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if tab.buffer.is_dirty() {
+                                                    let (dr, _) = ui.allocate_exact_size(
+                                                        egui::vec2(7.0, 7.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        dr.center(),
+                                                        3.0,
+                                                        theme::WARNING,
+                                                    );
+                                                }
+                                                let lbl = ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(short)
+                                                            .font(theme::ui_font(12.0))
+                                                            .color(if active {
+                                                                theme::TEXT_PRIMARY
+                                                            } else {
+                                                                theme::TEXT_MUTED
+                                                            }),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                );
+                                                if lbl.clicked() {
+                                                    self.active_tab = Some(i);
+                                                }
+                                                if active
+                                                    && icon_button(
+                                                        ui,
+                                                        Icon::Close,
+                                                        16.0,
+                                                        10.0,
+                                                        egui::Color32::TRANSPARENT,
+                                                        theme::GLASS_FILL_ACTIVE,
+                                                        Stroke::NONE,
+                                                        theme::TEXT_MUTED,
+                                                        4.0,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    close_idx = Some(i);
+                                                }
+                                            });
+                                        });
                                 }
                                 if let Some(idx) = self.active_tab {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1861,7 +2226,7 @@ impl eframe::App for AppState {
                                             RichText::new(
                                                 self.tabs[idx].rel_path.replace('/', " / "),
                                             )
-                                            .font(theme::ui_font(10.5))
+                                            .font(theme::ui_font(11.0))
                                             .color(theme::TEXT_MUTED),
                                         );
                                     });
@@ -1877,45 +2242,11 @@ impl eframe::App for AppState {
                         };
                     }
 
-                    // Inline Find bar
-                    if self.show_find {
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.label("Find:");
-                            ui.text_edit_singleline(&mut self.find_query);
-                            ui.label("Replace:");
-                            ui.text_edit_singleline(&mut self.replace_query);
-                            ui.checkbox(&mut self.find_regex, ".*");
-                            if ui.small_button("Replace All").clicked() {
-                                if let Some(idx) = self.active_tab {
-                                    let tab = &mut self.tabs[idx];
-                                    tab.sync_from_shadow();
-                                    match tab.buffer.replace_all(
-                                        &self.find_query,
-                                        &self.replace_query,
-                                        self.find_regex,
-                                    ) {
-                                        Ok(n) => {
-                                            tab.sync_to_shadow();
-                                            self.find_status = format!("Replaced {n}");
-                                        }
-                                        Err(e) => self.find_status = e,
-                                    }
-                                }
-                            }
-                            if !self.find_status.is_empty() {
-                                ui.label(&self.find_status);
-                            }
-                        });
-                    }
-
-                    // Main code view + Minimap
-                    let review_reserve = if self.pending_hunks.is_empty() {
-                        0.0
-                    } else {
-                        36.0
-                    };
-                    let code_h = (ui.available_height() - review_reserve).max(80.0);
+                    // Inline diff + code body + minimap
+                    let review_reserve = if self.pending_hunks.is_empty() { 0.0 } else { 38.0 };
+                    let diff_reserve = if self.pending_hunks.is_empty() { 0.0 } else { 150.0 };
+                    let body_h = (ui.available_height() - review_reserve).max(80.0);
+                    let code_h = (body_h - diff_reserve).max(90.0);
                     let mut accepted_hunk = None;
                     let mut rejected_hunk = None;
 
@@ -1923,179 +2254,263 @@ impl eframe::App for AppState {
                         let main_w = (ui.available_width() - 56.0).max(160.0);
                         ui.vertical(|ui| {
                             ui.set_width(main_w);
-                            ScrollArea::both().max_height(code_h).show(ui, |ui| {
-                                if let Some(idx) = self.active_tab {
-                                    let tab = &mut self.tabs[idx];
-                                    let lang = tab.lang;
-                                    let cached = &mut tab.cached_galley;
-                                    let mut layouter =
-                                        |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                            let h = fast_hash_str(string);
-                                            let w_key = wrap_width.to_bits();
-                                            if let Some((ch, cw, ref galley)) = *cached {
-                                                if ch == h && cw == w_key {
-                                                    return galley.clone();
-                                                }
-                                            }
-                                            let mut job = egui::text::LayoutJob::default();
-                                            let font = theme::code_font(12.0);
-                                            let default_fmt = egui::TextFormat::simple(
-                                                font.clone(),
-                                                theme::TEXT_PRIMARY,
-                                            );
-                                            if string.len() > 120 * 1024 || lang == Language::Plain
-                                            {
-                                                job.append(string, 0.0, default_fmt);
-                                            } else {
-                                                let spans_per_line =
-                                                    highlight_document(lang, string);
-                                                for (li, line) in string.split('\n').enumerate() {
-                                                    if li > 0 {
-                                                        job.append("\n", 0.0, default_fmt.clone());
+                            ScrollArea::both()
+                                .id_salt("editor_code_scroll")
+                                .max_height(code_h)
+                                .show(ui, |ui| {
+                                    if let Some(idx) = self.active_tab {
+                                        let tab = &mut self.tabs[idx];
+                                        let lang = tab.lang;
+                                        let cached = &mut tab.cached_galley;
+                                        let mut layouter =
+                                            |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                                                let h = fast_hash_str(string);
+                                                let w_key = wrap_width.to_bits();
+                                                if let Some((ch, cw, ref galley)) = *cached {
+                                                    if ch == h && cw == w_key {
+                                                        return galley.clone();
                                                     }
-                                                    let mut cur = 0usize;
-                                                    if let Some(spans) = spans_per_line.get(li) {
-                                                        for sp in spans {
-                                                            if sp.start > cur
-                                                                && sp.start <= line.len()
-                                                            {
-                                                                job.append(
-                                                                    &line[cur..sp.start],
-                                                                    0.0,
-                                                                    default_fmt.clone(),
-                                                                );
+                                                }
+                                                let mut job = egui::text::LayoutJob::default();
+                                                let font = theme::code_font(12.0);
+                                                let default_fmt = egui::TextFormat::simple(
+                                                    font.clone(),
+                                                    theme::TEXT_BODY,
+                                                );
+                                                if string.len() > 120 * 1024
+                                                    || lang == Language::Plain
+                                                {
+                                                    job.append(string, 0.0, default_fmt);
+                                                } else {
+                                                    let spans_per_line =
+                                                        highlight_document(lang, string);
+                                                    for (li, line) in
+                                                        string.split('\n').enumerate()
+                                                    {
+                                                        if li > 0 {
+                                                            job.append(
+                                                                "\n",
+                                                                0.0,
+                                                                default_fmt.clone(),
+                                                            );
+                                                        }
+                                                        let mut cur = 0usize;
+                                                        if let Some(spans) = spans_per_line.get(li)
+                                                        {
+                                                            for sp in spans {
+                                                                if sp.start > cur
+                                                                    && sp.start <= line.len()
+                                                                {
+                                                                    job.append(
+                                                                        &line[cur..sp.start],
+                                                                        0.0,
+                                                                        default_fmt.clone(),
+                                                                    );
+                                                                }
+                                                                let end = sp.end.min(line.len());
+                                                                if sp.start < end {
+                                                                    job.append(
+                                                                        &line[sp.start..end],
+                                                                        0.0,
+                                                                        egui::TextFormat::simple(
+                                                                            font.clone(),
+                                                                            theme::token_color(
+                                                                                sp.kind,
+                                                                            ),
+                                                                        ),
+                                                                    );
+                                                                }
+                                                                cur = end;
                                                             }
-                                                            let end = sp.end.min(line.len());
-                                                            if sp.start < end {
-                                                                job.append(
-                                                                    &line[sp.start..end],
-                                                                    0.0,
-                                                                    egui::TextFormat::simple(
-                                                                        font.clone(),
-                                                                        theme::token_color(sp.kind),
-                                                                    ),
-                                                                );
-                                                            }
-                                                            cur = end;
+                                                        }
+                                                        if cur < line.len() {
+                                                            job.append(
+                                                                &line[cur..],
+                                                                0.0,
+                                                                default_fmt.clone(),
+                                                            );
                                                         }
                                                     }
-                                                    if cur < line.len() {
-                                                        job.append(
-                                                            &line[cur..],
-                                                            0.0,
-                                                            default_fmt.clone(),
-                                                        );
-                                                    }
                                                 }
-                                            }
-                                            let galley = ui.fonts(|f| f.layout_job(job));
-                                            *cached = Some((h, w_key, galley.clone()));
-                                            galley
-                                        };
+                                                let galley = ui.fonts(|f| f.layout_job(job));
+                                                *cached = Some((h, w_key, galley.clone()));
+                                                galley
+                                            };
 
-                                    let mut changed = false;
-                                    let line_count = tab.buffer.line_count();
-                                    ui.horizontal_top(|ui| {
-                                        if line_count <= 4000 {
-                                            let gutter: String = (1..=line_count)
-                                                .map(|n| format!("{n:>4}"))
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(gutter)
+                                        let mut changed = false;
+                                        let line_count = tab.buffer.line_count();
+                                        ui.horizontal_top(|ui| {
+                                            if line_count <= 4000 {
+                                                let gutter: String = (1..=line_count)
+                                                    .map(|n| format!("{n:>4}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(gutter)
+                                                        .font(theme::code_font(12.0))
+                                                        .color(theme::LINE_GUTTER_TEXT),
+                                                );
+                                                ui.add_space(4.0);
+                                            }
+                                            let resp = ui.add(
+                                                TextEdit::multiline(&mut tab.text_shadow)
                                                     .font(theme::code_font(12.0))
-                                                    .color(theme::LINE_GUTTER_TEXT),
+                                                    .code_editor()
+                                                    .frame(false)
+                                                    .desired_width(f32::INFINITY)
+                                                    .layouter(&mut layouter),
                                             );
-                                        }
-                                        let resp = ui.add(
-                                            TextEdit::multiline(&mut tab.text_shadow)
-                                                .font(theme::code_font(12.0))
-                                                .code_editor()
-                                                .frame(false)
-                                                .desired_width(f32::INFINITY)
-                                                .layouter(&mut layouter),
-                                        );
-                                        changed = resp.changed();
-                                    });
-                                    if changed {
-                                        tab.shadow_dirty = true;
-                                        tab.sync_from_shadow();
-                                    }
-                                }
-
-                                // Inline diff hunks with Accept / Reject toolbar
-                                for h in &self.pending_hunks {
-                                    ui.add_space(6.0);
-                                    theme::pill_frame(theme::GLASS_FILL_STRONG).show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "✦ Agent edit · {}:{}",
-                                                    h.file_rel, h.start_line
-                                                ))
-                                                .font(theme::ui_font(10.5)),
-                                            );
-                                            if ui.small_button("Reject").clicked() {
-                                                rejected_hunk = Some(h.id);
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Accept")
-                                                            .color(theme::ACCENT_PILL_TEXT),
-                                                    )
-                                                    .fill(theme::ACCENT_PILL_BG),
-                                                )
-                                                .clicked()
-                                            {
-                                                accepted_hunk = Some(h.id);
-                                            }
+                                            changed = resp.changed();
                                         });
+                                        if changed {
+                                            tab.shadow_dirty = true;
+                                            tab.sync_from_shadow();
+                                        }
+                                    }
+                                });
+
+                            // Always-visible inline diff hunk drawer above review bar
+                            if !self.pending_hunks.is_empty() {
+                                ScrollArea::vertical()
+                                    .id_salt("inline_diff_scroll")
+                                    .max_height(diff_reserve)
+                                    .show(ui, |ui| {
+                                        for h in &self.pending_hunks {
+                                            egui::Frame::new()
+                                                .fill(theme::GLASS_FILL)
+                                                .inner_margin(Margin::symmetric(10, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        draw_icon(
+                                                            ui,
+                                                            Icon::Sparkles,
+                                                            13.0,
+                                                            theme::WARNING,
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "Agent edit · {}:{}",
+                                                                h.file_rel, h.start_line
+                                                            ))
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            RichText::new("Accept")
+                                                                                .font(
+                                                                                    theme::ui_font(
+                                                                                        11.0,
+                                                                                    ),
+                                                                                )
+                                                                                .color(
+                                                                                    theme::ACCENT_PILL_TEXT,
+                                                                                ),
+                                                                        )
+                                                                        .fill(theme::ACCENT_PILL_BG)
+                                                                        .stroke(Stroke::NONE),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    accepted_hunk = Some(h.id);
+                                                                }
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            RichText::new("Reject")
+                                                                                .font(
+                                                                                    theme::ui_font(
+                                                                                        11.0,
+                                                                                    ),
+                                                                                )
+                                                                                .color(
+                                                                                    theme::TEXT_PRIMARY,
+                                                                                ),
+                                                                        )
+                                                                        .fill(
+                                                                            theme::GLASS_FILL_STRONG,
+                                                                        ),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    rejected_hunk = Some(h.id);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                            for rl in &h.removed_lines {
+                                                let (rr, _) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 19.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    rr,
+                                                    0.0,
+                                                    theme::REMOVED_LINE_BG,
+                                                );
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        rr.left_top(),
+                                                        egui::vec2(2.0, rr.height()),
+                                                    ),
+                                                    0.0,
+                                                    theme::REMOVED_STRIPE,
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(rr.left() + 10.0, rr.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    format!("- {rl}"),
+                                                    theme::code_font(11.5),
+                                                    theme::REMOVED,
+                                                );
+                                            }
+                                            for al in &h.added_lines {
+                                                let (ar, _) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 19.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    ar,
+                                                    0.0,
+                                                    theme::SUCCESS_LINE_BG,
+                                                );
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        ar.left_top(),
+                                                        egui::vec2(2.0, ar.height()),
+                                                    ),
+                                                    0.0,
+                                                    theme::SUCCESS,
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(ar.left() + 10.0, ar.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    format!("+ {al}"),
+                                                    theme::code_font(11.5),
+                                                    theme::SUCCESS,
+                                                );
+                                            }
+                                        }
                                     });
-                                    for rl in &h.removed_lines {
-                                        egui::Frame::new()
-                                            .fill(theme::REMOVED_LINE_BG)
-                                            .inner_margin(Margin::symmetric(8, 1))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(format!("- {rl}"))
-                                                        .font(theme::code_font(11.5))
-                                                        .color(theme::REMOVED),
-                                                );
-                                            });
-                                    }
-                                    for al in &h.added_lines {
-                                        egui::Frame::new()
-                                            .fill(theme::SUCCESS_LINE_BG)
-                                            .inner_margin(Margin::symmetric(8, 1))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(format!("+ {al}"))
-                                                        .font(theme::code_font(11.5))
-                                                        .color(theme::SUCCESS),
-                                                );
-                                            });
-                                    }
-                                }
-                            });
+                            }
                         });
 
-                        // Right-edge minimap showing changed regions
+                        // Subtle translucent Minimap (rgba(255,255,255,0.06))
                         let (mm_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(48.0, code_h), Sense::hover());
-                        ui.painter().rect_filled(
-                            mm_rect,
-                            CornerRadius::same(4),
-                            theme::CURRENT_LINE_BG,
-                        );
+                            ui.allocate_exact_size(egui::vec2(48.0, body_h), Sense::hover());
+                        ui.painter()
+                            .rect_filled(mm_rect, CornerRadius::same(4), theme::MINIMAP_BG);
                         if let Some(idx) = self.active_tab {
                             let lines = self.tabs[idx].buffer.line_count().max(1);
-                            for li in 0..lines.min(60) {
-                                let y = mm_rect.top() + 4.0 + (li as f32) * 3.0;
-                                if y > mm_rect.bottom() - 4.0 {
+                            for li in 0..lines.min(64) {
+                                let y = mm_rect.top() + 6.0 + (li as f32) * 3.0;
+                                if y > mm_rect.bottom() - 6.0 {
                                     break;
                                 }
                                 let is_diff = self
@@ -2105,7 +2520,7 @@ impl eframe::App for AppState {
                                 let col = if is_diff {
                                     theme::SUCCESS
                                 } else {
-                                    theme::TEXT_MUTED
+                                    theme::MINIMAP_BAR
                                 };
                                 let bar_w = 14.0 + ((li * 13) % 24) as f32;
                                 ui.painter().rect_filled(
@@ -2117,6 +2532,16 @@ impl eframe::App for AppState {
                                     col,
                                 );
                             }
+                            let vp_rect = Rect::from_min_size(
+                                egui::pos2(mm_rect.left() + 1.0, mm_rect.top() + 2.0),
+                                egui::vec2(mm_rect.width() - 2.0, 56.0),
+                            );
+                            ui.painter().rect_stroke(
+                                vp_rect,
+                                2.0,
+                                Stroke::new(0.5_f32, theme::MINIMAP_VP_BORDER),
+                                egui::StrokeKind::Inside,
+                            );
                         }
                     });
 
@@ -2129,7 +2554,7 @@ impl eframe::App for AppState {
                         self.status_msg = "Rejected hunk".to_string();
                     }
 
-                    // Bottom diff review bar
+                    // Bottom Review Bar
                     if !self.pending_hunks.is_empty() {
                         egui::Frame::new()
                             .fill(theme::DARK_TAB_INACTIVE)
@@ -2137,17 +2562,22 @@ impl eframe::App for AppState {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(format!("{hunk_files} files changed"))
-                                            .font(theme::ui_font(11.0)),
+                                        RichText::new(format!(
+                                            "{} {} changed",
+                                            hunk_files,
+                                            plural_files(hunk_files)
+                                        ))
+                                        .font(theme::ui_font(11.5))
+                                        .color(theme::TEXT_MUTED),
                                     );
                                     ui.label(
                                         RichText::new(format!("+{hunk_add}"))
-                                            .font(theme::ui_font(11.0))
+                                            .font(theme::ui_font(11.5))
                                             .color(theme::SUCCESS),
                                     );
                                     ui.label(
                                         RichText::new(format!("-{hunk_rem}"))
-                                            .font(theme::ui_font(11.0))
+                                            .font(theme::ui_font(11.5))
                                             .color(theme::REMOVED),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2155,9 +2585,11 @@ impl eframe::App for AppState {
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new("Accept all")
+                                                        .font(theme::ui_font(11.5))
                                                         .color(theme::SUCCESS_DARK_TEXT),
                                                 )
-                                                .fill(theme::SUCCESS),
+                                                .fill(theme::SUCCESS)
+                                                .stroke(Stroke::NONE),
                                             )
                                             .clicked()
                                         {
@@ -2165,7 +2597,17 @@ impl eframe::App for AppState {
                                             self.agent_status = AgentStatus::Done;
                                             self.status_msg = "Accepted all hunks".to_string();
                                         }
-                                        if ui.button("Reject all").clicked() {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Reject all")
+                                                        .font(theme::ui_font(11.5))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .fill(theme::GLASS_FILL_STRONG),
+                                            )
+                                            .clicked()
+                                        {
                                             self.pending_hunks.clear();
                                             self.agent_status = AgentStatus::Paused;
                                             self.status_msg = "Rejected all hunks".to_string();
@@ -2176,15 +2618,16 @@ impl eframe::App for AppState {
                     }
                 });
 
-                // Bottom Panel (Terminal / Problems / Output)
+                // 6. Bottom Panel (Terminal / Problems / Output)
                 if self.bottom_panel_open {
                     ui.add_space(theme::GAP);
                     theme::dark_card_frame()
-                        .inner_margin(Margin::symmetric(10, 6))
+                        .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
-                            ui.set_height(bottom_h - 12.0);
+                            ui.set_height(bottom_h - 16.0);
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
                                 for (lbl, bt) in [
                                     ("Terminal".to_string(), BottomTab::Terminal),
                                     (
@@ -2194,66 +2637,122 @@ impl eframe::App for AppState {
                                     ("Output".to_string(), BottomTab::Output),
                                 ] {
                                     let act = self.bottom_tab == bt;
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(lbl)
-                                                    .font(theme::ui_font(11.0))
-                                                    .color(if act {
-                                                        theme::ACCENT_PILL_TEXT
-                                                    } else {
-                                                        theme::TEXT_MUTED
-                                                    }),
-                                            )
-                                            .fill(
-                                                if act {
-                                                    theme::ACCENT_PILL_BG
+                                    let resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(lbl)
+                                                .font(theme::ui_font(11.5))
+                                                .strong()
+                                                .color(if act {
+                                                    theme::TEXT_PRIMARY
                                                 } else {
-                                                    egui::Color32::TRANSPARENT
-                                                },
-                                            ),
+                                                    theme::TEXT_DIM
+                                                }),
                                         )
-                                        .clicked()
-                                    {
+                                        .sense(Sense::click()),
+                                    );
+                                    if act {
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(
+                                                    resp.rect.left(),
+                                                    resp.rect.bottom() + 2.0,
+                                                ),
+                                                egui::pos2(
+                                                    resp.rect.right(),
+                                                    resp.rect.bottom() + 2.0,
+                                                ),
+                                            ],
+                                            Stroke::new(1.5_f32, theme::TEXT_PRIMARY),
+                                        );
+                                    }
+                                    if resp.clicked() {
                                         self.bottom_tab = bt;
                                     }
                                 }
                                 if self.bottom_tab == BottomTab::Terminal {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if self.active_cmd_rx.is_some() {
-                                            if ui.small_button("Stop").clicked() {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Stop")
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    )
+                                                    .fill(theme::CLOSE_HOVER),
+                                                )
+                                                .clicked()
+                                            {
                                                 self.stop_command();
                                             }
-                                        } else if ui.small_button("Run").clicked() {
+                                        } else if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Run")
+                                                        .font(theme::ui_font(11.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .fill(theme::GLASS_FILL_STRONG),
+                                            )
+                                            .clicked()
+                                        {
                                             let c = self.run_cmd_input.clone();
                                             self.start_command(c);
                                         }
                                         ui.add(
                                             TextEdit::singleline(&mut self.run_cmd_input)
-                                                .desired_width(170.0),
+                                                .font(theme::code_font(11.0))
+                                                .text_color(theme::TEXT_PRIMARY)
+                                                .desired_width(180.0),
                                         );
                                     });
                                 }
                             });
+                            ui.add_space(6.0);
                             ScrollArea::vertical()
+                                .id_salt("bottom_scroll")
                                 .stick_to_bottom(true)
                                 .show(ui, |ui| match self.bottom_tab {
                                     BottomTab::Terminal => {
-                                        ui.label(
-                                            RichText::new(&self.terminal_lines)
-                                                .font(theme::code_font(11.0)),
-                                        );
+                                        for line in self.terminal_lines.lines() {
+                                            let col = if line.starts_with('$') {
+                                                theme::TEXT_MUTED
+                                            } else if line.contains("ok") || line.contains("PASS")
+                                            {
+                                                theme::SUCCESS
+                                            } else if line.contains("err")
+                                                || line.contains("FAIL")
+                                                || line.contains("error")
+                                            {
+                                                theme::REMOVED
+                                            } else if line.contains("running") {
+                                                theme::WARNING
+                                            } else {
+                                                theme::TEXT_BODY
+                                            };
+                                            ui.label(
+                                                RichText::new(line)
+                                                    .font(theme::code_font(11.5))
+                                                    .color(col),
+                                            );
+                                        }
                                     }
                                     BottomTab::Problems => {
                                         let mut fix_msg = None;
                                         for p in &self.problems {
                                             ui.horizontal(|ui| {
+                                                draw_icon(
+                                                    ui,
+                                                    Icon::AlertTriangle,
+                                                    13.0,
+                                                    theme::WARNING,
+                                                );
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "{}:{}  {}",
                                                         p.file_rel, p.line, p.message
                                                     ))
-                                                    .font(theme::ui_font(11.0))
+                                                    .font(theme::ui_font(11.5))
                                                     .color(theme::WARNING),
                                                 );
                                                 if ui.small_button("Fix with agent").clicked() {
@@ -2274,7 +2773,7 @@ impl eframe::App for AppState {
                                     BottomTab::Output => {
                                         ui.label(
                                             RichText::new(&self.output_log)
-                                                .font(theme::code_font(11.0))
+                                                .font(theme::code_font(11.5))
                                                 .color(theme::TEXT_MUTED),
                                         );
                                     }
@@ -2421,7 +2920,7 @@ fn main() -> eframe::Result<()> {
 
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1360.0, 840.0])
+            .with_inner_size([1380.0, 845.0])
             .with_min_inner_size([860.0, 560.0])
             .with_decorations(false)
             .with_transparent(false)
