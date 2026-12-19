@@ -216,64 +216,139 @@ mod imp {
     }
 
     #[repr(C)]
-    struct BrowseInfoW {
-        hwnd_owner: Hwnd,
-        pidl_root: *const c_void,
-        psz_display_name: *mut u16,
-        lpsz_title: *const u16,
-        ul_flags: u32,
-        lpfn: *const c_void,
-        l_param: isize,
-        i_image: i32,
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
     }
 
-    const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
-    const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
-    const MAX_PATH_W: usize = 260;
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHBrowseForFolderW(bi: *mut BrowseInfoW) -> *mut c_void;
-        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> i32;
-    }
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xDC1C_5A9C,
+        data2: 0xE88A,
+        data3: 0x4DDE,
+        data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    };
+    const IID_I_FILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xD57C_7288,
+        data2: 0xD4AD,
+        data3: 0x4768,
+        data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    };
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_PICKFOLDERS: u32 = 0x20;
+    const FOS_FORCEFILESYSTEM: u32 = 0x40;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
 
     #[link(name = "ole32")]
     extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
         fn CoTaskMemFree(pv: *mut c_void);
     }
 
+    unsafe fn vtbl_fn(obj: *mut c_void, index: usize) -> *const c_void {
+        unsafe {
+            let vtbl = *(obj as *const *const *const c_void);
+            *vtbl.add(index)
+        }
+    }
+
+    unsafe fn com_release(obj: *mut c_void) {
+        if !obj.is_null() {
+            unsafe {
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(vtbl_fn(obj, 2));
+                release(obj);
+            }
+        }
+    }
+
+    /// Opens the modern Windows File Explorer folder picker (`IFileOpenDialog` + `FOS_PICKFOLDERS`),
+    /// identical to VS Code's "Open Folder..." dialog. Zero extra crates.
     pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
         let mut wide_title: Vec<u16> = title.encode_utf16().collect();
         wide_title.push(0);
-        let mut display = [0u16; MAX_PATH_W];
         unsafe {
-            let mut bi = BrowseInfoW {
-                hwnd_owner: GetActiveWindow(),
-                pidl_root: std::ptr::null(),
-                psz_display_name: display.as_mut_ptr(),
-                lpsz_title: wide_title.as_ptr(),
-                ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-                lpfn: std::ptr::null(),
-                l_param: 0,
-                i_image: 0,
-            };
-            let pidl = SHBrowseForFolderW(&mut bi);
-            if pidl.is_null() {
+            let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut dialog: *mut c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_FILE_OPEN_DIALOG,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_I_FILE_OPEN_DIALOG,
+                &mut dialog,
+            );
+            if hr < 0 || dialog.is_null() {
                 return None;
             }
-            let mut path_buf = [0u16; MAX_PATH_W];
-            let ok = SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0;
-            CoTaskMemFree(pidl);
-            if !ok {
+
+            // GetOptions (10) & SetOptions (9)
+            let get_opts: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(vtbl_fn(dialog, 10));
+            let set_opts: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(vtbl_fn(dialog, 9));
+            let mut opts: u32 = 0;
+            let _ = get_opts(dialog, &mut opts);
+            let _ = set_opts(dialog, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+
+            // SetTitle (17)
+            let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                std::mem::transmute(vtbl_fn(dialog, 17));
+            let _ = set_title(dialog, wide_title.as_ptr());
+
+            // Show (3)
+            let show: unsafe extern "system" fn(*mut c_void, Hwnd) -> i32 =
+                std::mem::transmute(vtbl_fn(dialog, 3));
+            let show_hr = show(dialog, GetActiveWindow());
+            if show_hr < 0 {
+                com_release(dialog);
                 return None;
             }
-            let len = path_buf.iter().position(|&c| c == 0).unwrap_or(MAX_PATH_W);
-            let s = String::from_utf16_lossy(&path_buf[..len]);
-            if s.is_empty() {
-                None
+
+            // GetResult (20)
+            let get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(vtbl_fn(dialog, 20));
+            let mut item: *mut c_void = std::ptr::null_mut();
+            let res_hr = get_result(dialog, &mut item);
+            if res_hr < 0 || item.is_null() {
+                com_release(dialog);
+                return None;
+            }
+
+            // IShellItem::GetDisplayName (5)
+            let get_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 =
+                std::mem::transmute(vtbl_fn(item, 5));
+            let mut raw_path: *mut u16 = std::ptr::null_mut();
+            let name_hr = get_name(item, SIGDN_FILESYSPATH, &mut raw_path);
+            let result = if name_hr >= 0 && !raw_path.is_null() {
+                let mut len = 0usize;
+                while *raw_path.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(raw_path, len);
+                let s = String::from_utf16_lossy(slice);
+                CoTaskMemFree(raw_path.cast::<c_void>());
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(s))
+                }
             } else {
-                Some(std::path::PathBuf::from(s))
-            }
+                None
+            };
+
+            com_release(item);
+            com_release(dialog);
+            result
         }
     }
 }

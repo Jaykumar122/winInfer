@@ -857,6 +857,13 @@ impl AppState {
             self.left_panel_open = !self.left_panel_open;
         } else if ctx.input(|i| i.key_pressed(Key::J)) {
             self.bottom_panel_open = !self.bottom_panel_open;
+        } else if shift && ctx.input(|i| i.key_pressed(Key::N)) {
+            let root = self.root.clone();
+            self.spawn_new_window(&root);
+        } else if ctx.input(|i| i.key_pressed(Key::O)) {
+            if let Some(dir) = win32_snap::pick_folder("Open Folder") {
+                self.open_project_folder(dir);
+            }
         } else if shift && ctx.input(|i| i.key_pressed(Key::M)) {
             self.agent_focus_mode = !self.agent_focus_mode;
         } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
