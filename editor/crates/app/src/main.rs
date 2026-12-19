@@ -25,6 +25,17 @@ struct EditorTab {
     lang: Language,
     buffer: TextBuffer,
     text_shadow: String,
+    shadow_dirty: bool,
+    cached_galley: Option<(u64, u32, std::sync::Arc<egui::Galley>)>,
+}
+
+fn fast_hash_str(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 impl EditorTab {
@@ -43,22 +54,62 @@ impl EditorTab {
             lang,
             buffer,
             text_shadow,
+            shadow_dirty: false,
+            cached_galley: None,
         }
     }
 
     fn sync_from_shadow(&mut self) {
-        if self.text_shadow != self.buffer.text() {
-            let new_text = self.text_shadow.clone();
-            let old_len = self.buffer.len_bytes();
-            self.buffer.begin_undo_group();
-            self.buffer.delete_range(0, old_len);
-            self.buffer.insert_at(0, &new_text);
-            self.buffer.end_undo_group();
+        if !self.shadow_dirty {
+            return;
         }
+        self.shadow_dirty = false;
+        let old = self.buffer.text();
+        let new = self.text_shadow.as_str();
+        if old == new {
+            return;
+        }
+        // Minimal changed-span diff (common prefix / common suffix) — O(1) for single keystrokes.
+        let mut prefix = 0usize;
+        for (a, b) in old.bytes().zip(new.bytes()) {
+            if a != b {
+                break;
+            }
+            prefix += 1;
+        }
+        while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
+            prefix -= 1;
+        }
+        let mut old_end = old.len();
+        let mut new_end = new.len();
+        while old_end > prefix && new_end > prefix {
+            if old.as_bytes()[old_end - 1] != new.as_bytes()[new_end - 1] {
+                break;
+            }
+            old_end -= 1;
+            new_end -= 1;
+        }
+        while old_end < old.len() && !old.is_char_boundary(old_end) {
+            old_end += 1;
+        }
+        while new_end < new.len() && !new.is_char_boundary(new_end) {
+            new_end += 1;
+        }
+        let replacement = new[prefix..new_end].to_string();
+        self.buffer.begin_undo_group();
+        if old_end > prefix {
+            self.buffer.delete_range(prefix, old_end);
+        }
+        if !replacement.is_empty() {
+            self.buffer.insert_at(prefix, &replacement);
+        }
+        self.buffer.end_undo_group();
     }
 
     fn sync_to_shadow(&mut self) {
         self.text_shadow = self.buffer.text().to_string();
+        self.shadow_dirty = false;
+        self.cached_galley = None;
     }
 }
 
@@ -704,6 +755,8 @@ impl eframe::App for WinInferApp {
                     if let Some(txt) = insert_text {
                         if let Some(idx) = self.active_tab {
                             self.tabs[idx].text_shadow.push_str(&txt);
+                            self.tabs[idx].shadow_dirty = true;
+                            self.tabs[idx].cached_galley = None;
                             self.tabs[idx].sync_from_shadow();
                         }
                     }
@@ -937,69 +990,77 @@ impl eframe::App for WinInferApp {
             if let Some(idx) = self.active_tab {
                 let tab = &mut self.tabs[idx];
                 let lang = tab.lang;
-                let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
-                    let mut job = egui::text::LayoutJob::default();
-                    let font = FontId::monospace(13.5);
-                    let spans_per_line = highlight_document(lang, string);
-                    for (li, line) in string.split('\n').enumerate() {
-                        if li > 0 {
-                            job.append(
-                                "\n",
-                                0.0,
-                                egui::TextFormat::simple(font.clone(), Color32::WHITE),
-                            );
-                        }
-                        let mut cur = 0usize;
-                        if let Some(spans) = spans_per_line.get(li) {
-                            for sp in spans {
-                                if sp.start > cur && sp.start <= line.len() {
-                                    job.append(
-                                        &line[cur..sp.start],
-                                        0.0,
-                                        egui::TextFormat::simple(
-                                            font.clone(),
-                                            Color32::from_rgb(212, 212, 212),
-                                        ),
-                                    );
-                                }
-                                let end = sp.end.min(line.len());
-                                if sp.start < end {
-                                    job.append(
-                                        &line[sp.start..end],
-                                        0.0,
-                                        egui::TextFormat::simple(
-                                            font.clone(),
-                                            token_color(sp.kind),
-                                        ),
-                                    );
-                                }
-                                cur = end;
-                            }
-                        }
-                        if cur < line.len() {
-                            job.append(
-                                &line[cur..],
-                                0.0,
-                                egui::TextFormat::simple(
-                                    font.clone(),
-                                    Color32::from_rgb(212, 212, 212),
-                                ),
-                            );
+                let cached = &mut tab.cached_galley;
+                let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                    let h = fast_hash_str(string);
+                    let w_key = wrap_width.to_bits();
+                    if let Some((ch, cw, ref galley)) = *cached {
+                        if ch == h && cw == w_key {
+                            return galley.clone();
                         }
                     }
-                    ui.fonts(|f| f.layout_job(job))
+                    let mut job = egui::text::LayoutJob::default();
+                    let font = FontId::monospace(13.5);
+                    let default_fmt =
+                        egui::TextFormat::simple(font.clone(), Color32::from_rgb(212, 212, 212));
+                    // Fast path for huge files (> 120 KB): skip per-token highlighting to prevent lag.
+                    if string.len() > 120 * 1024 || lang == Language::Plain {
+                        job.append(string, 0.0, default_fmt);
+                    } else {
+                        let spans_per_line = highlight_document(lang, string);
+                        for (li, line) in string.split('\n').enumerate() {
+                            if li > 0 {
+                                job.append(
+                                    "\n",
+                                    0.0,
+                                    egui::TextFormat::simple(font.clone(), Color32::WHITE),
+                                );
+                            }
+                            let mut cur = 0usize;
+                            if let Some(spans) = spans_per_line.get(li) {
+                                for sp in spans {
+                                    if sp.start > cur && sp.start <= line.len() {
+                                        job.append(&line[cur..sp.start], 0.0, default_fmt.clone());
+                                    }
+                                    let end = sp.end.min(line.len());
+                                    if sp.start < end {
+                                        job.append(
+                                            &line[sp.start..end],
+                                            0.0,
+                                            egui::TextFormat::simple(
+                                                font.clone(),
+                                                token_color(sp.kind),
+                                            ),
+                                        );
+                                    }
+                                    cur = end;
+                                }
+                            }
+                            if cur < line.len() {
+                                job.append(&line[cur..], 0.0, default_fmt.clone());
+                            }
+                        }
+                    }
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    *cached = Some((h, w_key, galley.clone()));
+                    galley
                 };
 
+                let mut changed = false;
                 ScrollArea::both().show(ui, |ui| {
-                    ui.add(
+                    let resp = ui.add(
                         TextEdit::multiline(&mut tab.text_shadow)
                             .font(FontId::monospace(13.5))
                             .code_editor()
                             .desired_width(f32::INFINITY)
                             .layouter(&mut layouter),
                     );
+                    changed = resp.changed();
                 });
-                tab.sync_from_shadow();
+                if changed {
+                    tab.shadow_dirty = true;
+                    tab.sync_from_shadow();
+                }
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.label("Open a file from the Explorer or press Ctrl+P.");
