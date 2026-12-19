@@ -261,3 +261,13 @@ if(MSVC)
     target_compile_options(wininfer_test_dflash2_verify PRIVATE /arch:AVX2)
 endif()
 add_test(NAME wininfer_test_dflash2_verify COMMAND wininfer_test_dflash2_verify)
+
+if(WININFER_ENABLE_CUDA)
+    add_executable(wininfer_test_deltanet_gpu tests/test_deltanet_gpu.cpp)
+    target_link_libraries(wininfer_test_deltanet_gpu PRIVATE wininfer_cuda_sched wininfer_qwen4)
+    add_test(NAME wininfer_test_deltanet_gpu COMMAND wininfer_test_deltanet_gpu)
+
+    add_executable(wininfer_test_shared_gpu tests/test_shared_gpu.cpp)
+    target_link_libraries(wininfer_test_shared_gpu PRIVATE wininfer_cuda_sched wininfer_qwen4)
+    add_test(NAME wininfer_test_shared_gpu COMMAND wininfer_test_shared_gpu)
+endif()
