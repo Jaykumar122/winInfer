@@ -181,10 +181,17 @@ impl AgentBackend for MockAgentBackend {
 }
 
 pub fn hunk_totals(hunks: &[PendingHunk]) -> (usize, usize, usize) {
-    let files: HashSet<&str> = hunks.iter().map(|h| h.file_rel.as_str()).collect();
-    let added: usize = hunks.iter().map(PendingHunk::added_count).sum();
-    let removed: usize = hunks.iter().map(PendingHunk::removed_count).sum();
-    (files.len(), added, removed)
+    let mut unique_files = 0usize;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for (i, h) in hunks.iter().enumerate() {
+        if !hunks[..i].iter().any(|prev| prev.file_rel == h.file_rel) {
+            unique_files += 1;
+        }
+        added += h.added_count();
+        removed += h.removed_count();
+    }
+    (unique_files, added, removed)
 }
 
 pub fn resolve_hunk(hunks: &mut Vec<PendingHunk>, hunk_id: usize) -> Option<PendingHunk> {

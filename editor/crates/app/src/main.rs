@@ -26,6 +26,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -58,7 +59,7 @@ enum RightTab {
     Checkpoints,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum FocusRightTab {
     LiveDiff,
     Terminal,
@@ -306,6 +307,7 @@ struct AppState {
 
     status_msg: String,
     sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
+    sys_stats_active: Arc<AtomicBool>,
     theme_preset: theme::ThemePreset,
     prefill_progress: Option<(u64, u64, f64, f64)>,
     git_diff_preview: String,
@@ -324,6 +326,7 @@ impl AppState {
         backend.apply_edit("crates/llm/src/lib.rs", &mut pending_hunks);
         let cp_guard = backend.checkpoint("After guard edit", &pending_hunks, AgentStatus::Waiting);
 
+        let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
         let mut app = Self {
             root,
             entries,
@@ -422,7 +425,8 @@ impl AppState {
             last_tok_s: 21.0,
 
             status_msg: "Ready".to_string(),
-            sys_stats: sys_stats::spawn_collector(),
+            sys_stats,
+            sys_stats_active,
             theme_preset: theme::ThemePreset::PurpleGlass,
             prefill_progress: None,
             git_diff_preview: String::new(),
@@ -1033,10 +1037,13 @@ impl eframe::App for AppState {
             && self.right_panel_open
             && win_w >= theme::AUTO_COLLAPSE_W;
 
+        let show_gauges = (show_right && self.right_tab == RightTab::Agent) || self.agent_focus_mode;
+        self.sys_stats_active.store(show_gauges, Ordering::Relaxed);
         if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if (show_right && self.right_tab == RightTab::Agent) || self.agent_focus_mode {
-            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+            // 120 FPS responsive streaming while LLM/command output is active.
+            ctx.request_repaint_after(std::time::Duration::from_millis(8));
+        } else if show_gauges {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1200));
         }
 
         // Cached smooth gradient backdrop filling full window (no banding, no white edge sliver)
@@ -2034,8 +2041,8 @@ impl eframe::App for AppState {
 
                         match self.right_tab {
                             RightTab::Agent => {
-                                // Live circular hardware gauges (CPU / RAM / GPU / SSD)
-                                let snap = self.sys_stats.lock().unwrap().clone();
+                                // Live circular hardware gauges (CPU / RAM / GPU / SSD) — zero-clone lock borrow
+                                let snap = self.sys_stats.lock().unwrap();
                                 theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -2076,6 +2083,7 @@ impl eframe::App for AppState {
                                         draw_sparkline(ui, &snap.ssd_hist, theme::WARNING);
                                     });
                                 });
+                                drop(snap);
                                 if let Some((done, total, tok_s, eta_s)) = self.prefill_progress {
                                     ui.add_space(4.0);
                                     let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);

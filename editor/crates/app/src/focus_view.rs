@@ -76,7 +76,10 @@ pub(crate) fn render_agent_focus(app: &mut AppState, ui: &mut Ui) {
 /// Renders the compact glass header card; returns `true` when Exit Focus is clicked.
 fn render_header(app: &mut AppState, ui: &mut Ui, show_gauge_labels: bool) -> bool {
     let mut exit_clicked = false;
-    let snap = app.sys_stats.lock().unwrap().clone();
+    let (cpu_pct, ram_pct, gpu_pct) = {
+        let g = app.sys_stats.lock().unwrap();
+        (g.cpu_pct, g.ram_pct, g.gpu_pct)
+    };
     let done_steps = app
         .plan_steps
         .iter()
@@ -212,21 +215,21 @@ fn render_header(app: &mut AppState, ui: &mut Ui, show_gauge_labels: bool) -> bo
             draw_compact_ring_gauge(
                 &mut res_ui,
                 "CPU",
-                snap.cpu_pct,
+                cpu_pct,
                 theme::SYN_FUNCTION,
                 show_gauge_labels,
             );
             draw_compact_ring_gauge(
                 &mut res_ui,
                 "RAM",
-                snap.ram_pct,
+                ram_pct,
                 theme::SUCCESS,
                 show_gauge_labels,
             );
             draw_compact_ring_gauge(
                 &mut res_ui,
                 "GPU",
-                snap.gpu_pct,
+                gpu_pct,
                 theme::SYN_KEYWORD,
                 show_gauge_labels,
             );
@@ -767,7 +770,7 @@ fn render_right_panel(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h: f3
 
             // ── Tab Body ──
             ScrollArea::vertical()
-                .id_salt(("focus_right_body", format!("{:?}", app.focus_right_tab)))
+                .id_salt(("focus_right_body", app.focus_right_tab))
                 .auto_shrink([false, false])
                 .max_height(content_h)
                 .show(ui, |ui| {
