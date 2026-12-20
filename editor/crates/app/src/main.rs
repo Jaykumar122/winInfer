@@ -3,6 +3,7 @@
 
 mod agent;
 mod dev_tools;
+mod edits;
 mod extensions;
 mod focus_view;
 mod icons;
@@ -172,6 +173,21 @@ impl EditorTab {
         self.shadow_dirty = false;
         self.cached_galley = None;
     }
+
+    fn replace_text(&mut self, content: &str) {
+        let new_text = content.replace("\r\n", "\n");
+        if self.buffer.text() != new_text {
+            let len = self.buffer.len_bytes();
+            self.buffer.begin_undo_group();
+            self.buffer.delete_range(0, len);
+            if !new_text.is_empty() {
+                self.buffer.insert_at(0, &new_text);
+            }
+            self.buffer.end_undo_group();
+        }
+        self.buffer.mark_saved();
+        self.sync_to_shadow();
+    }
 }
 
 struct ChatEntry {
@@ -180,6 +196,7 @@ struct ChatEntry {
     content: String,
     #[allow(dead_code)]
     stats: Option<UsageStats>,
+    finish_reason: Option<String>,
 }
 
 enum BgChatMsg {
@@ -296,6 +313,7 @@ struct AppState {
     model_tok_per_s: f64,
 
     context_budget: usize,
+    max_reply_tokens: u32,
     context_items: Vec<ContextItem>,
 
     host_addr: String,
@@ -311,6 +329,7 @@ struct AppState {
     stream_started_at: Option<std::time::Instant>,
     stream_first_tok_at: Option<std::time::Instant>,
     stream_tok_count: u64,
+    stream_edits_collected: bool,
     attach_file_ctx: bool,
     think_mode: bool,
 
@@ -454,6 +473,7 @@ impl AppState {
             model_tok_per_s: 0.0,
 
             context_budget: 4_000,
+            max_reply_tokens: 2_048,
             context_items: Vec::new(),
 
             host_addr,
@@ -469,6 +489,7 @@ impl AppState {
             stream_started_at: None,
             stream_first_tok_at: None,
             stream_tok_count: 0,
+            stream_edits_collected: false,
             attach_file_ctx: false,
             think_mode: false,
 
@@ -1013,11 +1034,13 @@ impl AppState {
                 role: "user".to_string(),
                 content: question,
                 stats: None,
+                finish_reason: None,
             });
             self.chat_history.push(ChatEntry {
                 role: "assistant".to_string(),
                 content: "Model is still loading — please wait a few seconds and send again.".to_string(),
                 stats: None,
+                finish_reason: None,
             });
             self.agent_status = AgentStatus::Paused;
             return;
@@ -1027,11 +1050,13 @@ impl AppState {
                 role: "user".to_string(),
                 content: question,
                 stats: None,
+                finish_reason: None,
             });
             self.chat_history.push(ChatEntry {
                 role: "assistant".to_string(),
                 content: "No model is loaded yet — pick a model below or click Load Model in Models Hub.".to_string(),
                 stats: None,
+                finish_reason: None,
             });
             self.agent_status = AgentStatus::Paused;
             return;
@@ -1040,7 +1065,17 @@ impl AppState {
         self.agent_status = AgentStatus::Working;
 
         let q_low = question.to_ascii_lowercase();
+        let active_name_mentioned = self.active_tab.is_some_and(|idx| {
+            let tab = &self.tabs[idx];
+            let fname = tab
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            !fname.is_empty() && q_low.contains(&fname)
+        });
         let needs_file_ctx = self.attach_file_ctx
+            || active_name_mentioned
             || question.starts_with("/fix")
             || question.starts_with("/test")
             || question.starts_with("/explain")
@@ -1050,7 +1085,20 @@ impl AppState {
             || q_low.contains("open file")
             || q_low.contains("line ")
             || q_low.contains("bug")
-            || q_low.contains("fix ");
+            || q_low.contains("fix ")
+            || q_low.contains("write ")
+            || q_low.contains("implement")
+            || q_low.contains("create ")
+            || q_low.contains("add ")
+            || q_low.contains("edit ")
+            || q_low.contains("modify")
+            || q_low.contains("change ")
+            || q_low.contains("replace ")
+            || q_low.contains("remove ")
+            || q_low.contains("delete ")
+            || q_low.contains("refactor")
+            || q_low.contains("update ")
+            || q_low.contains("rename ");
         let current_file = if needs_file_ctx {
             self.active_tab.map(|idx| {
                 let tab = &self.tabs[idx];
@@ -1105,18 +1153,30 @@ impl AppState {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.root.display().to_string());
+        let edit_protocol = "CRITICAL: When you edit or create files, ALWAYS wrap your code in an <edit> block (do NOT reply with only a markdown code fence):\n<edit path=\"relative/path\">\n<<<<<<< SEARCH\nexact old lines from the file\n=======\nreplacement lines\n>>>>>>> REPLACE\n</edit>\nRules: path is relative to the open folder; SEARCH must match the existing file text verbatim (include enough context to be unique); leave SEARCH empty only when creating a new file; emit one block per change. Briefly explain the change after the blocks.";
         let sys_prompt = if !self.has_folder {
             "You are WinInfer, a concise coding agent. No folder open.".to_string()
         } else if top_entries.is_empty() {
-            format!("You are WinInfer, a concise coding agent. Folder: {} (empty).", self.root.display())
+            format!(
+                "You are WinInfer, a concise coding agent. Folder: {} (empty).\n{}",
+                self.root.display(),
+                edit_protocol
+            )
         } else {
             format!(
-                "You are WinInfer, a concise coding agent. Folder: {} ({}). Items: {}.",
+                "You are WinInfer, a concise coding agent. Folder: {} ({}). Items: {}.\n{}",
                 proj_name,
                 self.root.display(),
-                top_entries.join(", ")
+                top_entries.join(", "),
+                edit_protocol
             )
         };
+        let max_seq = self.hub.cfg_max_seq.max(self.context_budget as u32).max(256);
+        let reserve = self.max_reply_tokens.min(max_seq.saturating_sub(256));
+        let prompt_budget = self
+            .context_budget
+            .min(max_seq.saturating_sub(reserve) as usize)
+            .max(256);
         let packed = pack_context(&PackInput {
             system_prompt: sys_prompt,
             repo_map,
@@ -1124,25 +1184,30 @@ impl AppState {
             history,
             current_file,
             question: question.clone(),
-            token_budget: self.context_budget,
+            token_budget: prompt_budget,
         });
+        let prompt_tokens = packed.estimated_tokens as u32;
+        let available_reply = max_seq.saturating_sub(prompt_tokens.saturating_add(16)).max(128);
+        let max_tokens = self.max_reply_tokens.max(1).min(available_reply);
 
         self.chat_history.push(ChatEntry {
             role: "user".to_string(),
             content: question,
             stats: None,
+            finish_reason: None,
         });
         self.chat_history.push(ChatEntry {
             role: "assistant".to_string(),
             content: String::new(),
             stats: None,
+            finish_reason: None,
         });
 
         let req = ChatRequest {
             model: self.selected_model.clone(),
             session: "ide-main".to_string(),
             messages: packed.messages,
-            max_tokens: 256,
+            max_tokens,
             temperature: 0.0,
             stream: true,
             enable_thinking: self.think_mode,
@@ -1161,6 +1226,7 @@ impl AppState {
         self.stream_started_at = Some(std::time::Instant::now());
         self.stream_first_tok_at = None;
         self.stream_tok_count = 0;
+        self.stream_edits_collected = false;
         self.status_msg = "Agent streaming...".to_string();
         self.hub.refresh_status();
 
@@ -1181,11 +1247,16 @@ impl AppState {
     }
 
     fn poll_chat(&mut self) {
-        let Some(ref rx) = self.active_stream_rx else {
+        let mut msgs = Vec::new();
+        if let Some(ref rx) = self.active_stream_rx {
+            while let Ok(msg) = rx.try_recv() {
+                msgs.push(msg);
+            }
+        } else {
             return;
-        };
+        }
         let mut done = false;
-        while let Ok(msg) = rx.try_recv() {
+        for msg in msgs {
             match msg {
                 BgChatMsg::Event(StreamEvent::Started {
                     id,
@@ -1216,14 +1287,31 @@ impl AppState {
                         last.content.push_str(&t);
                     }
                 }
-                BgChatMsg::Event(StreamEvent::Done { stats, .. }) => {
+                BgChatMsg::Event(StreamEvent::Done {
+                    finish_reason,
+                    stats,
+                }) => {
                     self.last_ttft_ms = stats.ttft_ms;
                     self.last_tok_s = stats.decode_tok_s;
                     self.hub.status.tok_s_last = stats.decode_tok_s;
                     if let Some(last) = self.chat_history.last_mut() {
                         last.stats = Some(stats);
+                        last.finish_reason = Some(finish_reason);
                     }
-                    self.agent_status = AgentStatus::Done;
+                    if !self.stream_edits_collected {
+                        let text = self
+                            .chat_history
+                            .last()
+                            .map(|c| c.content.clone())
+                            .unwrap_or_default();
+                        self.collect_pending_edits(&text);
+                        self.stream_edits_collected = true;
+                    }
+                    self.agent_status = if self.pending_hunks.is_empty() {
+                        AgentStatus::Done
+                    } else {
+                        AgentStatus::Waiting
+                    };
                     done = true;
                 }
                 BgChatMsg::Event(StreamEvent::Error(e)) | BgChatMsg::Error(e) => {
@@ -1235,21 +1323,177 @@ impl AppState {
                     done = true;
                 }
                 BgChatMsg::Finished => {
-                    self.agent_status = AgentStatus::Done;
+                    if self.agent_status != AgentStatus::Waiting {
+                        self.agent_status = AgentStatus::Done;
+                    }
                     done = true;
                 }
             }
         }
         if done {
+            if !self.stream_edits_collected {
+                let text = self
+                    .chat_history
+                    .last()
+                    .map(|c| c.content.clone())
+                    .unwrap_or_default();
+                self.collect_pending_edits(&text);
+                self.stream_edits_collected = true;
+            }
+            let finish_reason = self
+                .chat_history
+                .last()
+                .and_then(|c| c.finish_reason.clone());
             self.active_stream_rx = None;
             self.active_req_id = None;
             self.prefill_progress = None;
             self.stream_started_at = None;
             self.stream_first_tok_at = None;
             self.stream_tok_count = 0;
-            self.status_msg = "Ready".to_string();
+            self.status_msg = match finish_reason.as_deref() {
+                Some("length") => "Done (token limit reached)".to_string(),
+                Some("cancelled") => "Cancelled".to_string(),
+                _ if !self.pending_hunks.is_empty() => {
+                    format!("{} edit(s) ready to review", self.pending_hunks.len())
+                }
+                _ => "Ready".to_string(),
+            };
             self.hub.refresh_status();
         }
+    }
+
+    fn collect_pending_edits(&mut self, text: &str) {
+        let parsed = edits::parse_edit_hunks(text, Some(&self.root));
+        if parsed.is_empty() {
+            return;
+        }
+        let mut next_id = self.pending_hunks.iter().map(|h| h.id).max().unwrap_or(0) + 1;
+        let mut added = 0usize;
+        for mut h in parsed {
+            let dup = self.pending_hunks.iter().any(|p| {
+                p.file_rel == h.file_rel
+                    && p.start_line == h.start_line
+                    && p.removed_lines == h.removed_lines
+                    && p.added_lines == h.added_lines
+            });
+            if dup {
+                continue;
+            }
+            h.id = next_id;
+            next_id += 1;
+            self.pending_hunks.push(h);
+            added += 1;
+        }
+        if added > 0 {
+            self.agent_status = AgentStatus::Waiting;
+            self.status_msg = format!("{added} edit(s) ready to review");
+        }
+    }
+
+    fn apply_hunk_to_workspace(&mut self, hunk: &PendingHunk) -> Result<String, String> {
+        let rel = edits::sanitize_rel_path(&hunk.file_rel)?;
+        let path = self.root.join(&rel);
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.rel_path == rel || t.path == path)
+        {
+            self.tabs[idx].sync_from_shadow();
+            let current = self.tabs[idx].buffer.text().to_string();
+            let updated = edits::apply_hunk_text(&current, hunk)?;
+            save_utf8_file(&path, &updated)?;
+            self.tabs[idx].replace_text(&updated);
+            self.refresh_workspace();
+            return Ok(format!("Applied edit to {rel}"));
+        }
+        let current = if path.exists() {
+            open_utf8_file(&path)?
+        } else {
+            String::new()
+        };
+        let updated = edits::apply_hunk_text(&current, hunk)?;
+        save_utf8_file(&path, &updated)?;
+        self.open_file(path);
+        self.refresh_workspace();
+        Ok(format!("Applied edit to {rel}"))
+    }
+
+    /// Accept or reject a pending hunk. Accept mutates the open tab buffer and writes disk.
+    fn apply_hunk_action(&mut self, id: usize, accept: bool) -> bool {
+        let Some(hunk) = self
+            .pending_hunks
+            .iter()
+            .find(|h| h.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        if !accept {
+            resolve_hunk(&mut self.pending_hunks, id);
+            self.status_msg = format!("Rejected edit to {}", hunk.file_rel);
+            if self.pending_hunks.is_empty() {
+                self.agent_status = AgentStatus::Paused;
+            }
+            return true;
+        }
+        match self.apply_hunk_to_workspace(&hunk) {
+            Ok(msg) => {
+                resolve_hunk(&mut self.pending_hunks, id);
+                self.status_msg = msg;
+                if self.pending_hunks.is_empty() {
+                    self.agent_status = AgentStatus::Done;
+                }
+                true
+            }
+            Err(e) => {
+                self.status_msg = format!("Apply failed: {e}");
+                self.output_log.push_str(&format!("[edit] {}: {e}\n", hunk.file_rel));
+                false
+            }
+        }
+    }
+
+    fn accept_all_hunks(&mut self) {
+        let hunks = std::mem::take(&mut self.pending_hunks);
+        let total = hunks.len();
+        let mut applied = 0usize;
+        let mut failed = Vec::new();
+        for h in hunks {
+            match self.apply_hunk_to_workspace(&h) {
+                Ok(_) => applied += 1,
+                Err(e) => {
+                    self.output_log
+                        .push_str(&format!("[edit] {}: {e}\n", h.file_rel));
+                    failed.push(h);
+                }
+            }
+        }
+        self.pending_hunks = failed;
+        if self.pending_hunks.is_empty() {
+            self.agent_status = AgentStatus::Done;
+            self.status_msg = if total <= 1 {
+                "Accepted hunk".to_string()
+            } else {
+                format!("Accepted all {applied} hunks")
+            };
+        } else {
+            self.agent_status = AgentStatus::Waiting;
+            self.status_msg = format!(
+                "Applied {applied}/{total} hunks, {} failed",
+                self.pending_hunks.len()
+            );
+        }
+    }
+
+    fn reject_all_hunks(&mut self) {
+        let total = self.pending_hunks.len();
+        self.pending_hunks.clear();
+        self.agent_status = AgentStatus::Paused;
+        self.status_msg = if total <= 1 {
+            "Rejected hunk".to_string()
+        } else {
+            format!("Rejected all {total} hunks")
+        };
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -4529,17 +4773,38 @@ impl eframe::App for AppState {
                                                 );
                                                 if let Some(ref st) = entry.stats {
                                                     ui.add_space(3.0);
+                                                    let reason =
+                                                        entry.finish_reason.as_deref().unwrap_or("stop");
                                                     ui.label(
                                                         RichText::new(format!(
-                                                            "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
+                                                            "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {} · {}",
                                                             st.decode_tok_s,
                                                             st.ttft_ms,
                                                             st.completion_tokens,
-                                                            st.reused_tokens
+                                                            st.reused_tokens,
+                                                            reason
                                                         ))
                                                         .font(theme::code_font(9.0))
                                                         .color(theme::TEXT_MUTED),
                                                     );
+                                                    if reason == "length" {
+                                                        let msg = if st.truncated_by_context {
+                                                            "Reply truncated by context limit — raise Context Budget or Max reply tokens."
+                                                        } else {
+                                                            "Reply stopped at the max reply token limit — raise Max reply tokens in Settings."
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(msg)
+                                                                .font(theme::ui_font(10.0))
+                                                                .color(theme::WARNING),
+                                                        );
+                                                    } else if reason == "cancelled" {
+                                                        ui.label(
+                                                            RichText::new("Generation cancelled.")
+                                                                .font(theme::ui_font(10.0))
+                                                                .color(theme::TEXT_MUTED),
+                                                        );
+                                                    }
                                                 }
                                             });
                                         }
@@ -5900,12 +6165,10 @@ impl eframe::App for AppState {
                     });
 
                     if let Some(id) = accepted_hunk {
-                        resolve_hunk(&mut self.pending_hunks, id);
-                        self.status_msg = "Accepted hunk".to_string();
+                        self.apply_hunk_action(id, true);
                     }
                     if let Some(id) = rejected_hunk {
-                        resolve_hunk(&mut self.pending_hunks, id);
-                        self.status_msg = "Rejected hunk".to_string();
+                        self.apply_hunk_action(id, false);
                     }
 
                     // Figma Make Review Bar (`#1c1b28`, Sparkles, Agent edits +A -R, Reject, #a88aff Accept)
@@ -5979,9 +6242,7 @@ impl eframe::App for AppState {
                                             )
                                             .clicked()
                                         {
-                                            self.pending_hunks.clear();
-                                            self.agent_status = AgentStatus::Done;
-                                            self.status_msg = "Accepted all hunks".to_string();
+                                            self.accept_all_hunks();
                                         }
                                         if ui
                                             .add(
@@ -5996,9 +6257,7 @@ impl eframe::App for AppState {
                                             )
                                             .clicked()
                                         {
-                                            self.pending_hunks.clear();
-                                            self.agent_status = AgentStatus::Paused;
-                                            self.status_msg = "Rejected all hunks".to_string();
+                                            self.reject_all_hunks();
                                         }
                                     });
                                 });
@@ -6584,6 +6843,17 @@ impl eframe::App for AppState {
                     ui.label(format!("Host: {}", self.host_addr));
                     ui.label(format!("Model: {}", self.selected_model));
                     ui.label(format!("Context Budget: {} tokens", self.context_budget));
+                    ui.horizontal(|ui| {
+                        ui.label("Max reply tokens:");
+                        for v in [512u32, 1_024, 2_048, 4_096, 8_192] {
+                            if ui
+                                .selectable_label(self.max_reply_tokens == v, v.to_string())
+                                .clicked()
+                            {
+                                self.max_reply_tokens = v;
+                            }
+                        }
+                    });
                     ui.separator();
                     ui.label("Theme");
                     ui.horizontal(|ui| {
@@ -6790,30 +7060,14 @@ impl eframe::App for AppState {
                 });
             self.show_review_modal = open;
             if let Some((id, accepted)) = resolve_one {
-                let _ = resolve_hunk(&mut self.pending_hunks, id);
-                self.status_msg = if accepted {
-                    "Accepted hunk".to_string()
-                } else {
-                    "Rejected hunk".to_string()
-                };
-                if self.pending_hunks.is_empty() {
-                    self.agent_status = if accepted {
-                        AgentStatus::Done
-                    } else {
-                        AgentStatus::Paused
-                    };
-                }
+                self.apply_hunk_action(id, accepted);
             }
             if accept_all {
-                self.pending_hunks.clear();
-                self.agent_status = AgentStatus::Done;
-                self.status_msg = "Accepted all hunks".to_string();
+                self.accept_all_hunks();
                 self.show_review_modal = false;
             }
             if reject_all {
-                self.pending_hunks.clear();
-                self.agent_status = AgentStatus::Paused;
-                self.status_msg = "Rejected all hunks".to_string();
+                self.reject_all_hunks();
                 self.show_review_modal = false;
             }
         }
