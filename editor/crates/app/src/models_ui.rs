@@ -172,9 +172,9 @@ impl HubState {
             show_models_tab: open_tab,
             show_backend_popover: false,
             cfg_threads: 6,
-            cfg_max_seq: 16384,
+            cfg_max_seq: 4096,
             cfg_cuda: true,
-            cfg_speed: 0,
+            cfg_speed: 2, // Default Turbo (0-3:8,4-35:5,36-39:8): ~34% fewer expert reads & faster TTFT
             busy: false,
             tx,
             rx,
@@ -755,6 +755,17 @@ pub fn render_backend_popover(hub: &mut HubState, ctx: &egui::Context, preset: T
                             .color(theme::TEXT_MUTED),
                         );
                     }
+                    if hub.status.reachable && hub.status.free_ram_mib > 0 && hub.status.free_ram_mib < 2500 {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Low RAM ({} MiB free) — close browser tabs or use Q2_K/Q3_K to avoid paging slowdown",
+                                hub.status.free_ram_mib
+                            ))
+                            .font(theme::ui_font(9.5))
+                            .color(preset.warn_color()),
+                        );
+                    }
                     if let Some(ref err) = hub.status.error {
                         ui.add_space(2.0);
                         ui.label(RichText::new(err).font(theme::ui_font(10.0)).color(theme::REMOVED));
@@ -865,6 +876,9 @@ pub fn render_models_tab(
                             .color(theme::TEXT_PRIMARY),
                     );
                     chip(ui, hub.status.short_label(), state_dot_color(&hub.status, preset));
+                    if hub.status.reachable && hub.status.free_ram_mib > 0 && hub.status.free_ram_mib < 2500 {
+                        chip(ui, "Low RAM", preset.warn_color());
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Refresh").clicked() {
                             hub.ensure_host_running();

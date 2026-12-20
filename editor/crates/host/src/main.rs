@@ -1022,7 +1022,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             return;
         };
         let req_id = format!("req-{}", state.req_seq.fetch_add(1, Ordering::Relaxed) + 1);
-        let prompt = format_qwen_chat_prompt(&req.messages);
+        let mut prompt = format_qwen_chat_prompt(&req.messages);
+        if !req.enable_thinking {
+            // Skip Qwen4's hidden <think>...</think> preamble for snappy direct IDE replies.
+            prompt.push_str("<think>\n\n</think>\n\n");
+        }
         let gen_cmd = json!({
             "op": "generate",
             "id": req_id,

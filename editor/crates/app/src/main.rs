@@ -312,6 +312,7 @@ struct AppState {
     stream_first_tok_at: Option<std::time::Instant>,
     stream_tok_count: u64,
     attach_file_ctx: bool,
+    think_mode: bool,
 
     status_msg: String,
     sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
@@ -469,6 +470,7 @@ impl AppState {
             stream_first_tok_at: None,
             stream_tok_count: 0,
             attach_file_ctx: false,
+            think_mode: false,
 
             status_msg: "Ready".to_string(),
             sys_stats,
@@ -1104,17 +1106,15 @@ impl AppState {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.root.display().to_string());
         let sys_prompt = if !self.has_folder {
-            "You are WinInfer, a concise local coding agent. No project folder is currently open.".to_string()
+            "You are WinInfer, a concise coding agent. No folder open.".to_string()
+        } else if top_entries.is_empty() {
+            format!("You are WinInfer, a concise coding agent. Folder: {} (empty).", self.root.display())
         } else {
             format!(
-                "You are WinInfer, a concise local coding agent. Opened project folder: {} ({}). Top-level items: {}.",
+                "You are WinInfer, a concise coding agent. Folder: {} ({}). Items: {}.",
                 proj_name,
                 self.root.display(),
-                if top_entries.is_empty() {
-                    "none".to_string()
-                } else {
-                    top_entries.join(", ")
-                }
+                top_entries.join(", ")
             )
         };
         let packed = pack_context(&PackInput {
@@ -1145,6 +1145,7 @@ impl AppState {
             max_tokens: 256,
             temperature: 0.0,
             stream: true,
+            enable_thinking: self.think_mode,
         };
         if !self.hub.host_token.is_empty() {
             self.bearer_token = self.hub.host_token.clone();
@@ -4683,6 +4684,33 @@ impl eframe::App for AppState {
                                             .clicked()
                                         {
                                             self.attach_file_ctx = !self.attach_file_ctx;
+                                        }
+                                        let th_on = self.think_mode;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(if th_on { "think+" } else { "think" })
+                                                        .font(theme::ui_font(10.5))
+                                                        .color(if th_on {
+                                                            theme::ACCENT_PILL_TEXT
+                                                        } else {
+                                                            theme::TEXT_MUTED
+                                                        }),
+                                                )
+                                                .fill(if th_on {
+                                                    self.theme_preset.accent_color()
+                                                } else {
+                                                    theme::GLASS_FILL
+                                                })
+                                                .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                                                .min_size(egui::vec2(0.0, 22.0)),
+                                            )
+                                            .on_hover_text(
+                                                "Enable hidden <think> reasoning (off = faster direct answers)",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.think_mode = !self.think_mode;
                                         }
                                     });
                                 });

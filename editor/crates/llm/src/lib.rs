@@ -41,6 +41,8 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub stream: bool,
+    #[serde(default)]
+    pub enable_thinking: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
