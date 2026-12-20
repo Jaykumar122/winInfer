@@ -513,14 +513,17 @@ impl AppState {
             backend_badge_rect: None,
         };
 
-        if let Some(first) = app
-            .entries
-            .iter()
-            .find(|e| !e.is_dir && e.rel_path.ends_with("lib.rs"))
-            .or_else(|| app.entries.iter().find(|e| !e.is_dir))
-            .map(|e| e.path.clone())
-        {
-            app.open_file(first);
+        let no_auto_open = std::env::args().any(|a| a == "--no-auto-open");
+        if !no_auto_open {
+            if let Some(first) = app
+                .entries
+                .iter()
+                .find(|e| !e.is_dir && e.rel_path.ends_with("lib.rs"))
+                .or_else(|| app.entries.iter().find(|e| !e.is_dir))
+                .map(|e| e.path.clone())
+            {
+                app.open_file(first);
+            }
         }
         app
     }
@@ -596,6 +599,22 @@ impl AppState {
             self.open_file(first);
         }
         self.status_msg = format!("Opened project: {}", self.root.display());
+    }
+
+    fn spawn_empty_window(&mut self) {
+        match std::env::current_exe() {
+            Ok(exe) => match Command::new(exe).arg(&self.root).arg("--no-auto-open").spawn() {
+                Ok(_) => {
+                    self.status_msg = "Launched clean new window".to_string();
+                }
+                Err(e) => {
+                    self.status_msg = format!("New window failed: {e}");
+                }
+            },
+            Err(e) => {
+                self.status_msg = format!("Cannot locate binary: {e}");
+            }
+        }
     }
 
     fn spawn_new_window(&mut self, dir: &Path) {
@@ -1277,8 +1296,7 @@ impl AppState {
         } else if ctx.input(|i| i.key_pressed(Key::J) || i.key_pressed(Key::Backtick)) {
             self.bottom_panel_open = !self.bottom_panel_open;
         } else if shift && ctx.input(|i| i.key_pressed(Key::N)) {
-            let root = self.root.clone();
-            self.spawn_new_window(&root);
+            self.spawn_empty_window();
         } else if ctx.input(|i| i.key_pressed(Key::O)) {
             if let Some(dir) = win32_snap::pick_folder("Open Folder") {
                 self.open_project_folder(dir);
@@ -1347,8 +1365,7 @@ impl AppState {
                 }
             }
             "New window" => {
-                let root = self.root.clone();
-                self.spawn_new_window(&root);
+                self.spawn_empty_window();
             }
             "Save active file" => self.save_active(),
             "Save all files" => self.save_all(),
@@ -1718,8 +1735,7 @@ impl eframe::App for AppState {
                                 }
                                 if ui.button("New Window       Ctrl+Shift+N").clicked() {
                                     ui.close_menu();
-                                    let root = self.root.clone();
-                                    self.spawn_new_window(&root);
+                                    self.spawn_empty_window();
                                 }
                                 ui.separator();
                                 ui.menu_button("Open Recent", |ui| {
@@ -2790,8 +2806,7 @@ impl eframe::App for AppState {
                                         .on_hover_text("New Window (Ctrl+Shift+N)")
                                         .clicked()
                                         {
-                                            let root = self.root.clone();
-                                            self.spawn_new_window(&root);
+                                            self.spawn_empty_window();
                                         }
                                         if icon_button(
                                             ui,
@@ -6628,7 +6643,8 @@ impl AppState {
 
 fn main() -> eframe::Result<()> {
     let root = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"D:\WinInfer\editor"));
     let host_addr =
@@ -6641,7 +6657,7 @@ fn main() -> eframe::Result<()> {
 
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1380.0, 845.0])
+            .with_inner_size([1280.0, 740.0])
             .with_min_inner_size([860.0, 560.0])
             .with_decorations(false)
             .with_transparent(false)
