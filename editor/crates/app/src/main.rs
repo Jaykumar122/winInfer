@@ -308,6 +308,10 @@ struct AppState {
     last_prefill: u64,
     last_ttft_ms: f64,
     last_tok_s: f64,
+    stream_started_at: Option<std::time::Instant>,
+    stream_first_tok_at: Option<std::time::Instant>,
+    stream_tok_count: u64,
+    attach_file_ctx: bool,
 
     status_msg: String,
     sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
@@ -469,7 +473,11 @@ impl AppState {
             last_reused: 0,
             last_prefill: 0,
             last_ttft_ms: 0.0,
-            last_tok_s: 21.0,
+            last_tok_s: 0.0,
+            stream_started_at: None,
+            stream_first_tok_at: None,
+            stream_tok_count: 0,
+            attach_file_ctx: false,
 
             status_msg: "Ready".to_string(),
             sys_stats,
@@ -988,13 +996,22 @@ impl AppState {
             }
         }
 
-        let current_file = self.active_tab.map(|idx| {
-            let tab = &self.tabs[idx];
-            FileSnippet {
-                rel_path: tab.rel_path.clone(),
-                content: tab.buffer.text().to_string(),
-            }
-        });
+        let needs_code_ctx = self.attach_file_ctx
+            || question.starts_with("/fix")
+            || question.starts_with("/test")
+            || question.starts_with("/explain")
+            || question.starts_with("/commit");
+        let current_file = if needs_code_ctx {
+            self.active_tab.map(|idx| {
+                let tab = &self.tabs[idx];
+                FileSnippet {
+                    rel_path: tab.rel_path.clone(),
+                    content: tab.buffer.text().to_string(),
+                }
+            })
+        } else {
+            None
+        };
         let history: Vec<ChatMessage> = self
             .chat_history
             .iter()
@@ -1003,13 +1020,16 @@ impl AppState {
                 content: c.content.clone(),
             })
             .collect();
-        let repo_map: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| !e.is_dir)
-            .take(120)
-            .map(|e| e.rel_path.clone())
-            .collect();
+        let repo_map: Vec<String> = if needs_code_ctx {
+            self.entries
+                .iter()
+                .filter(|e| !e.is_dir)
+                .take(120)
+                .map(|e| e.rel_path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let packed = pack_context(&PackInput {
             system_prompt: "You are WinInfer, a concise local coding agent.".to_string(),
             repo_map,
@@ -1050,7 +1070,11 @@ impl AppState {
         };
         let (tx, rx) = mpsc::channel();
         self.active_stream_rx = Some(rx);
+        self.stream_started_at = Some(std::time::Instant::now());
+        self.stream_first_tok_at = None;
+        self.stream_tok_count = 0;
         self.status_msg = "Agent streaming...".to_string();
+        self.hub.refresh_status();
 
         thread::spawn(move || {
             let backend = HostBackend::new(addr, token);
@@ -1096,6 +1120,10 @@ impl AppState {
                 }
                 BgChatMsg::Event(StreamEvent::Token(t)) => {
                     self.prefill_progress = None;
+                    if self.stream_first_tok_at.is_none() {
+                        self.stream_first_tok_at = Some(std::time::Instant::now());
+                    }
+                    self.stream_tok_count += 1;
                     if let Some(last) = self.chat_history.last_mut() {
                         last.content.push_str(&t);
                     }
@@ -1103,6 +1131,7 @@ impl AppState {
                 BgChatMsg::Event(StreamEvent::Done { stats, .. }) => {
                     self.last_ttft_ms = stats.ttft_ms;
                     self.last_tok_s = stats.decode_tok_s;
+                    self.hub.status.tok_s_last = stats.decode_tok_s;
                     if let Some(last) = self.chat_history.last_mut() {
                         last.stats = Some(stats);
                     }
@@ -1127,7 +1156,11 @@ impl AppState {
             self.active_stream_rx = None;
             self.active_req_id = None;
             self.prefill_progress = None;
+            self.stream_started_at = None;
+            self.stream_first_tok_at = None;
+            self.stream_tok_count = 0;
             self.status_msg = "Ready".to_string();
+            self.hub.refresh_status();
         }
     }
 
@@ -4195,9 +4228,25 @@ impl eframe::App for AppState {
                                             }
                                         }
 
-                                        for entry in &self.chat_history {
+                                        let chat_len = self.chat_history.len();
+                                        let is_streaming_now = self.active_stream_rx.is_some();
+                                        let live_tok_s = if let (Some(t0), cnt) =
+                                            (self.stream_first_tok_at, self.stream_tok_count)
+                                        {
+                                            let dt = t0.elapsed().as_secs_f64();
+                                            if dt > 0.05 && cnt > 0 {
+                                                cnt as f64 / dt
+                                            } else {
+                                                0.0
+                                            }
+                                        } else {
+                                            0.0
+                                        };
+                                        for (ci, entry) in self.chat_history.iter().enumerate() {
                                             ui.add_space(4.0);
                                             let is_user = entry.role == "user";
+                                            let is_last_assistant =
+                                                !is_user && ci + 1 == chat_len && is_streaming_now;
                                             let card_fill = if is_user {
                                                 theme::GLASS_FILL_STRONG
                                             } else {
@@ -4205,25 +4254,82 @@ impl eframe::App for AppState {
                                             };
                                             theme::pill_frame(card_fill).show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(if is_user {
-                                                        "You"
-                                                    } else {
-                                                        "WinInfer"
-                                                    })
-                                                    .font(theme::ui_font(9.5))
-                                                    .strong()
-                                                    .color(if is_user {
-                                                        theme::WARNING
-                                                    } else {
-                                                        theme::SUCCESS
-                                                    }),
-                                                );
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(if is_user {
+                                                            "You"
+                                                        } else {
+                                                            "WinInfer"
+                                                        })
+                                                        .font(theme::ui_font(9.5))
+                                                        .strong()
+                                                        .color(if is_user {
+                                                            theme::WARNING
+                                                        } else {
+                                                            theme::SUCCESS
+                                                        }),
+                                                    );
+                                                    if !is_user {
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if let Some(ref st) = entry.stats {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{:.1} tok/s",
+                                                                            st.decode_tok_s
+                                                                        ))
+                                                                        .font(theme::code_font(9.5))
+                                                                        .strong()
+                                                                        .color(theme::SUCCESS),
+                                                                    );
+                                                                } else if is_last_assistant
+                                                                    && self.stream_tok_count > 0
+                                                                {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{live_tok_s:.1} tok/s · {} tok",
+                                                                            self.stream_tok_count
+                                                                        ))
+                                                                        .font(theme::code_font(9.5))
+                                                                        .color(theme::WARNING),
+                                                                    );
+                                                                } else if is_last_assistant {
+                                                                    let wait_s = self
+                                                                        .stream_started_at
+                                                                        .map(|t| t.elapsed().as_secs_f64())
+                                                                        .unwrap_or(0.0);
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "prefill {wait_s:.1}s"
+                                                                        ))
+                                                                        .font(theme::code_font(9.5))
+                                                                        .color(theme::WARNING),
+                                                                    );
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                });
                                                 ui.label(
                                                     RichText::new(&entry.content)
                                                         .font(theme::ui_font(11.5))
                                                         .color(theme::TEXT_PRIMARY),
                                                 );
+                                                if let Some(ref st) = entry.stats {
+                                                    ui.add_space(3.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
+                                                            st.decode_tok_s,
+                                                            st.ttft_ms,
+                                                            st.completion_tokens,
+                                                            st.reused_tokens
+                                                        ))
+                                                        .font(theme::code_font(9.0))
+                                                        .color(theme::TEXT_MUTED),
+                                                    );
+                                                }
                                             });
                                         }
                                     });
@@ -4395,6 +4501,33 @@ impl eframe::App for AppState {
                                                 self.chat_input.push_str(chip);
                                                 self.chat_input.push(' ');
                                             }
+                                        }
+                                        let ctx_on = self.attach_file_ctx;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(if ctx_on { "+ctx" } else { "ctx" })
+                                                        .font(theme::ui_font(10.5))
+                                                        .color(if ctx_on {
+                                                            theme::ACCENT_PILL_TEXT
+                                                        } else {
+                                                            theme::TEXT_MUTED
+                                                        }),
+                                                )
+                                                .fill(if ctx_on {
+                                                    self.theme_preset.accent_color()
+                                                } else {
+                                                    theme::GLASS_FILL
+                                                })
+                                                .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                                                .min_size(egui::vec2(0.0, 22.0)),
+                                            )
+                                            .on_hover_text(
+                                                "Attach open file + repo map (auto-on for /fix /test /explain /commit)",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.attach_file_ctx = !self.attach_file_ctx;
                                         }
                                     });
                                 });
