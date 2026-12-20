@@ -3,6 +3,7 @@
 
 mod agent;
 mod dev_tools;
+mod extensions;
 mod focus_view;
 mod icons;
 mod sys_stats;
@@ -342,6 +343,7 @@ struct AppState {
     cmd_hist_idx: Option<usize>,
     agent_fresh: bool,
     denied_perm: Option<PermissionRequest>,
+    extensions: extensions::ExtensionsState,
 }
 
 impl AppState {
@@ -358,6 +360,12 @@ impl AppState {
         let cp_guard = backend.checkpoint("After guard edit", &pending_hunks, AgentStatus::Waiting);
 
         let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
+        let extensions_state = extensions::ExtensionsState::new(&root);
+        let init_left_tab = if std::env::args().any(|a| a == "--extensions") {
+            LeftTab::Extensions
+        } else {
+            LeftTab::Files
+        };
         let mut app = Self {
             root,
             entries,
@@ -374,7 +382,7 @@ impl AppState {
             left_panel_open: true,
             right_panel_open: true,
             bottom_panel_open: true,
-            left_tab: LeftTab::Files,
+            left_tab: init_left_tab,
             bottom_tab: BottomTab::Terminal,
             right_tab: RightTab::Agent,
             collapsed_dirs: HashSet::new(),
@@ -499,6 +507,7 @@ impl AppState {
             cmd_hist_idx: None,
             agent_fresh: false,
             denied_perm: None,
+            extensions: extensions_state,
         };
 
         if let Some(first) = app
@@ -1095,7 +1104,9 @@ impl AppState {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.show_themes_modal {
+            if self.extensions.selected_id.is_some() {
+                self.extensions.selected_id = None;
+            } else if self.show_themes_modal {
                 self.show_themes_modal = false;
             } else if self.show_review_modal {
                 self.show_review_modal = false;
@@ -1182,6 +1193,9 @@ impl AppState {
             self.agent_focus_mode = !self.agent_focus_mode;
         } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
             self.right_panel_open = !self.right_panel_open;
+        } else if shift && ctx.input(|i| i.key_pressed(Key::X)) {
+            self.left_panel_open = true;
+            self.left_tab = LeftTab::Extensions;
         } else if shift && ctx.input(|i| i.key_pressed(Key::F)) {
             self.left_panel_open = true;
             self.left_tab = LeftTab::Search;
@@ -1266,6 +1280,10 @@ impl AppState {
             "Search project" => {
                 self.left_panel_open = true;
                 self.left_tab = LeftTab::Search;
+            }
+            "Extensions" => {
+                self.left_panel_open = true;
+                self.left_tab = LeftTab::Extensions;
             }
             "Go to line" => self.show_goto_line = true,
             "Toggle terminal" => self.bottom_panel_open = !self.bottom_panel_open,
@@ -1687,6 +1705,11 @@ impl eframe::App for AppState {
                                 if ui.button("Review Agent Edits").clicked() {
                                     ui.close_menu();
                                     self.show_review_modal = true;
+                                }
+                                if ui.button("Extensions          Ctrl+Shift+X").clicked() {
+                                    ui.close_menu();
+                                    self.left_panel_open = true;
+                                    self.left_tab = LeftTab::Extensions;
                                 }
                                 ui.separator();
                                 ui.menu_button("Color Theme", |ui| {
@@ -2985,6 +3008,7 @@ impl eframe::App for AppState {
                                     }
                                 }
                                 ui.add_space(6.0);
+                                if self.extensions.is_enabled("wininfer.pomodoro-focus") {
                                 // Figma Make `<Landscape />` Focus 25:00 card
                                 let total_s = self.pomo_remaining_s.ceil() as u64;
                                 let mins = total_s / 60;
@@ -3057,6 +3081,7 @@ impl eframe::App for AppState {
                                 {
                                     self.pomo_running = false;
                                     self.pomo_remaining_s = 25.0 * 60.0;
+                                }
                                 }
                             }
                             LeftTab::Search => {
@@ -3358,41 +3383,12 @@ impl eframe::App for AppState {
                                 }
                             }
                             LeftTab::Extensions => {
-                                ui.label(
-                                    RichText::new("EXTENSIONS")
-                                        .font(theme::ui_font(10.0))
-                                        .color(theme::TEXT_MUTED),
+                                let (act, msg, cmd) = extensions::render_extensions_sidebar(
+                                    &mut self.extensions,
+                                    ui,
+                                    self.theme_preset,
                                 );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Installed")
-                                        .font(theme::ui_font(11.0))
-                                        .strong()
-                                        .color(theme::TEXT_BODY),
-                                );
-                                ui.add_space(4.0);
-                                for (name, desc) in [
-                                    ("Rust language support", "Built-in syntax & outline"),
-                                    ("WinInfer Search", "Regex & literal workspace search"),
-                                    ("WinInfer Local Host", "GGUF Q4_K_M / MTP sidecar"),
-                                    ("Dev Tools Suite", "JSON, Base64, URL, Hash"),
-                                ] {
-                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(name)
-                                                .font(theme::ui_font(11.5))
-                                                .strong()
-                                                .color(theme::TEXT_PRIMARY),
-                                        );
-                                        ui.label(
-                                            RichText::new(desc)
-                                                .font(theme::ui_font(10.0))
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                }
+                                self.apply_extension_action(ctx, act, msg, cmd);
                             }
                         }
                     });
@@ -5280,6 +5276,7 @@ impl eframe::App for AppState {
                 "Save active file",
                 "Find & replace",
                 "Search project",
+                "Extensions",
                 "Go to line",
                 "Toggle terminal",
                 "Toggle agent panel",
@@ -5625,8 +5622,59 @@ impl eframe::App for AppState {
             }
         }
 
+        let (ext_act, ext_msg, ext_cmd) = extensions::render_extension_details_modal(
+            &mut self.extensions,
+            ctx,
+            self.theme_preset,
+        );
+        self.apply_extension_action(ctx, ext_act, ext_msg, ext_cmd);
+
         let active_txt = self.active_tab.map(|i| self.tabs[i].text_shadow.as_str());
         self.dev_tools.show(ctx, active_txt);
+    }
+}
+
+impl AppState {
+    fn apply_extension_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: extensions::ExtAction,
+        msg: Option<String>,
+        cmd: Option<String>,
+    ) {
+        if let Some(m) = msg {
+            self.status_msg = m;
+        }
+        if let Some(c) = cmd {
+            self.start_command(c);
+        }
+        match action {
+            extensions::ExtAction::None => {}
+            extensions::ExtAction::OpenDevTools => self.dev_tools.open = true,
+            extensions::ExtAction::ApplyTheme(preset) => {
+                self.theme_preset = preset;
+                theme::apply_theme_preset(ctx, preset);
+            }
+            extensions::ExtAction::ToggleMinimap(v) => self.show_minimap = v,
+            extensions::ExtAction::ToggleWrap(v) => {
+                self.word_wrap = v;
+                for t in &mut self.tabs {
+                    t.cached_galley = None;
+                }
+            }
+            extensions::ExtAction::TogglePomodoro(_) => {}
+            extensions::ExtAction::OpenSearch => {
+                self.left_panel_open = true;
+                self.left_tab = LeftTab::Search;
+            }
+            extensions::ExtAction::OpenGit => {
+                self.left_panel_open = true;
+                self.left_tab = LeftTab::Git;
+            }
+            extensions::ExtAction::OpenAgentFocus => {
+                self.agent_focus_mode = true;
+            }
+        }
     }
 }
 
