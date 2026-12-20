@@ -39,6 +39,8 @@ pub const DARK_TAB_INACTIVE: Color32 = Color32::from_rgb(0x12, 0x14, 0x24);
 pub const DARK_BORDER: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
 pub const DIVIDER_SUBTLE: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
 pub const PROGRESS_TRACK: Color32 = rgba(0xFF, 0xFF, 0xFF, 32);
+pub const PILL_DIVIDER: Color32 = rgba(0xFF, 0xFF, 0xFF, 70);
+pub const PILL_SHEEN: Color32 = rgba(0xFF, 0xFF, 0xFF, 52);
 pub const KEY_BADGE_BG: Color32 = Color32::from_rgb(0x23, 0x26, 0x3E);
 pub const MINIMAP_BG: Color32 = rgba(0x10, 0x12, 0x21, 180);
 pub const MINIMAP_BAR: Color32 = rgba(0x95, 0xA3, 0xBE, 110);
@@ -500,9 +502,7 @@ pub fn paint_glow_pill(
         18,
     );
     let r = radius as f32;
-    // Draw horizontal gradient rounded capsule via vertical slice strip (zero texture cost).
-    let steps = 16usize;
-    let mut mesh = egui::Mesh::default();
+    let r = r.min(rect.height() * 0.5).min(rect.width() * 0.5);
     let lerp_c = |a: Color32, b: Color32, t: f32| {
         Color32::from_rgb(
             (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
@@ -510,34 +510,76 @@ pub fn paint_glow_pill(
             (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
         )
     };
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let x0 = rect.left() + t0 * rect.width();
-        let x1 = rect.left() + t1 * rect.width();
-        let inset_y = |x: f32| {
-            let dl = x - rect.left();
-            let dr = rect.right() - x;
-            let d = dl.min(dr);
-            if d < r {
-                r - (r * r - (r - d) * (r - d)).max(0.0).sqrt()
-            } else {
-                0.0
-            }
-        };
+    let top_tint = |c: Color32| {
+        Color32::from_rgb(
+            c.r().saturating_add(14),
+            c.g().saturating_add(14),
+            c.b().saturating_add(16),
+        )
+    };
+    let bot_tint = |c: Color32| {
+        Color32::from_rgb(
+            c.r().saturating_sub(8),
+            c.g().saturating_sub(8),
+            c.b().saturating_sub(6),
+        )
+    };
+    let inset_y = |x: f32| {
+        let dl = x - rect.left();
+        let dr = rect.right() - x;
+        let d = dl.min(dr);
+        if d < r {
+            r - (r * r - (r - d) * (r - d)).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    // Dense x-samples around both rounded corners + flat middle span for smooth capsule edges.
+    let mut xs: Vec<f32> = Vec::with_capacity(28);
+    let corner_steps = 12usize;
+    for i in 0..=corner_steps {
+        let a = i as f32 / corner_steps as f32;
+        xs.push(rect.left() + a * r);
+    }
+    let mid_l = rect.left() + r;
+    let mid_r = rect.right() - r;
+    if mid_r > mid_l + 1.0 {
+        xs.push(mid_l + (mid_r - mid_l) * 0.5);
+    }
+    for i in 0..=corner_steps {
+        let a = i as f32 / corner_steps as f32;
+        xs.push(mid_r + a * r);
+    }
+    let w = rect.width().max(1.0);
+    let mut mesh = egui::Mesh::default();
+    for pair in xs.windows(2) {
+        let x0 = pair[0];
+        let x1 = pair[1];
+        if x1 <= x0 {
+            continue;
+        }
+        let t0 = ((x0 - rect.left()) / w).clamp(0.0, 1.0);
+        let t1 = ((x1 - rect.left()) / w).clamp(0.0, 1.0);
         let iy0 = inset_y(x0);
         let iy1 = inset_y(x1);
         let col0 = lerp_c(c0, c1, t0);
         let col1 = lerp_c(c0, c1, t1);
         let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(egui::pos2(x0, rect.top() + iy0), col0);
-        mesh.colored_vertex(egui::pos2(x1, rect.top() + iy1), col1);
-        mesh.colored_vertex(egui::pos2(x1, rect.bottom() - iy1), col1);
-        mesh.colored_vertex(egui::pos2(x0, rect.bottom() - iy0), col0);
+        mesh.colored_vertex(egui::pos2(x0, rect.top() + iy0), top_tint(col0));
+        mesh.colored_vertex(egui::pos2(x1, rect.top() + iy1), top_tint(col1));
+        mesh.colored_vertex(egui::pos2(x1, rect.bottom() - iy1), bot_tint(col1));
+        mesh.colored_vertex(egui::pos2(x0, rect.bottom() - iy0), bot_tint(col0));
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
     }
     painter.add(egui::Shape::mesh(mesh));
+    // Crisp antialiased outer sheen border so rounded corners stay silky at all scales.
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(0.75_f32, PILL_SHEEN),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Paints Figma Make's subtle diagonal `--wash` over `--panel` for the header/status bar.

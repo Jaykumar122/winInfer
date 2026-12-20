@@ -2086,10 +2086,10 @@ impl eframe::App for AppState {
                             Stroke::new(1.0_f32, theme::GLASS_BORDER),
                         );
 
-                        // Exact Figma Make split gradient `▶ Run | ⌄` capsule (`radius 7`, single continuous glow)
+                        // Exact Figma Make split gradient `▶ Run | ⌄` capsule (`radius 8`, smooth corner arcs)
                         let (cap_r, _) =
-                            ui.allocate_exact_size(egui::vec2(92.0, 28.0), Sense::hover());
-                        let split_x = cap_r.right() - 26.0;
+                            ui.allocate_exact_size(egui::vec2(98.0, 28.0), Sense::hover());
+                        let split_x = cap_r.right() - 28.0;
                         let run_half = Rect::from_min_max(cap_r.min, egui::pos2(split_x, cap_r.bottom()));
                         let drop_half = Rect::from_min_max(egui::pos2(split_x, cap_r.top()), cap_r.max);
                         let run_resp = ui.interact(run_half, ui.id().with("run_main_btn"), Sense::click());
@@ -2097,41 +2097,52 @@ impl eframe::App for AppState {
                         theme::paint_glow_pill(
                             ui.painter(),
                             cap_r,
-                            7,
+                            8,
                             self.theme_preset,
                             run_resp.hovered() || drop_resp.hovered() || self.run_menu_open,
                         );
-                        // Subtle highlight over hovered half
-                        if drop_resp.hovered() || self.run_menu_open {
+                        // Subtle per-half hover feedback
+                        if run_resp.hovered() {
+                            ui.painter().rect_filled(
+                                run_half,
+                                CornerRadius {
+                                    nw: 8,
+                                    ne: 0,
+                                    sw: 8,
+                                    se: 0,
+                                },
+                                theme::WIN_CTRL_HOVER,
+                            );
+                        } else if drop_resp.hovered() || self.run_menu_open {
                             ui.painter().rect_filled(
                                 drop_half,
                                 CornerRadius {
                                     nw: 0,
-                                    ne: 7,
+                                    ne: 8,
                                     sw: 0,
-                                    se: 7,
+                                    se: 8,
                                 },
                                 theme::WIN_CTRL_HOVER,
                             );
                         }
-                        // Crisp thin vertical divider between Run and chevron
+                        // Crisp full-height hairline divider between Run and chevron
                         ui.painter().line_segment(
-                            [egui::pos2(split_x, cap_r.top() + 3.0), egui::pos2(split_x, cap_r.bottom() - 3.0)],
-                            Stroke::new(1.0_f32, theme::PROGRESS_TRACK),
+                            [egui::pos2(split_x, cap_r.top() + 1.0), egui::pos2(split_x, cap_r.bottom() - 1.0)],
+                            Stroke::new(1.0_f32, theme::PILL_DIVIDER),
                         );
-                        // Solid white play triangle + bold "Run"
-                        let tri_c = egui::pos2(run_half.left() + 17.0, run_half.center().y);
+                        // Balanced play triangle + crisp "Run"
+                        let tri_c = egui::pos2(run_half.left() + 19.0, run_half.center().y);
                         ui.painter().add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(tri_c.x - 4.0, tri_c.y - 5.0),
-                                egui::pos2(tri_c.x + 5.0, tri_c.y),
-                                egui::pos2(tri_c.x - 4.0, tri_c.y + 5.0),
+                                egui::pos2(tri_c.x - 3.5, tri_c.y - 4.6),
+                                egui::pos2(tri_c.x + 4.8, tri_c.y),
+                                egui::pos2(tri_c.x - 3.5, tri_c.y + 4.6),
                             ],
                             theme::ACCENT_PILL_TEXT,
                             Stroke::NONE,
                         ));
                         ui.painter().text(
-                            egui::pos2(run_half.left() + 28.0, run_half.center().y),
+                            egui::pos2(run_half.left() + 31.0, run_half.center().y),
                             egui::Align2::LEFT_CENTER,
                             "Run",
                             theme::ui_font(12.5),
@@ -2139,7 +2150,7 @@ impl eframe::App for AppState {
                         );
                         paint_icon(
                             ui.painter(),
-                            Rect::from_center_size(drop_half.center(), egui::vec2(11.0, 11.0)),
+                            Rect::from_center_size(drop_half.center(), egui::vec2(12.0, 12.0)),
                             Icon::ChevronDown,
                             theme::ACCENT_PILL_TEXT,
                         );
@@ -2154,7 +2165,7 @@ impl eframe::App for AppState {
                         if drop_resp.on_hover_text("Run options").clicked() {
                             self.run_menu_open = !self.run_menu_open;
                         }
-                        let run_popup_anchor = egui::pos2(cap_r.right() - 180.0, cap_r.bottom() + 8.0);
+                        let run_popup_anchor = egui::pos2(cap_r.right() - 182.0, cap_r.bottom() + 8.0);
                         if self.run_menu_open {
                             let mut picked_cmd: Option<&str> = None;
                             let area_resp = egui::Area::new(egui::Id::new("run_dropdown_popup"))
