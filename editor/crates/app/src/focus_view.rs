@@ -144,6 +144,88 @@ pub(crate) fn paint_alpine_silhouette(p: &egui::Painter, rect: Rect) {
     );
 }
 
+/// Renders Figma Make's 4-column `.stats` area-sparkline card (used in Right Agent Panel).
+pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
+    let snap = app.sys_stats.lock().unwrap();
+    let ssd_str = if snap.ssd_mb_s >= 1000.0 {
+        format!("{:.1}G", snap.ssd_mb_s / 1024.0)
+    } else {
+        format!("{:.0}M", snap.ssd_mb_s)
+    };
+    let cpu_s = format!("{:.0}%", snap.cpu_pct);
+    let ram_s = format!("{:.0}%", snap.ram_pct);
+    let gpu_s = format!("{:.0}%", snap.gpu_pct);
+    let cols: [(&str, &str, &VecDeque<f32>, Color32); 4] = [
+        ("CPU", &cpu_s, &snap.cpu_hist, theme::SPARK_CPU),
+        ("RAM", &ram_s, &snap.ram_hist, theme::SPARK_RAM),
+        ("GPU", &gpu_s, &snap.gpu_hist, theme::SPARK_GPU),
+        ("SSD", &ssd_str, &snap.ssd_hist, theme::SPARK_DISK),
+    ];
+
+    egui::Frame::new()
+        .fill(theme::DARK_CODE_BOX)
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(4, 8))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 42.0), Sense::hover());
+            let col_w = w / 4.0;
+            let p = ui.painter();
+            for (ci, (lbl, val, samples, col)) in cols.iter().enumerate() {
+                let cr = Rect::from_min_size(
+                    egui::pos2(rect.left() + ci as f32 * col_w, rect.top()),
+                    egui::vec2(col_w, rect.height()),
+                );
+                if ci > 0 {
+                    p.line_segment(
+                        [egui::pos2(cr.left(), cr.top()), egui::pos2(cr.left(), cr.bottom())],
+                        Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                    );
+                }
+                p.text(
+                    egui::pos2(cr.left() + 8.0, cr.top() + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    lbl,
+                    theme::ui_font(10.0),
+                    theme::TEXT_MUTED,
+                );
+                p.text(
+                    egui::pos2(cr.right() - 8.0, cr.top() + 2.0),
+                    egui::Align2::RIGHT_TOP,
+                    val,
+                    theme::code_font(10.5),
+                    theme::TEXT_PRIMARY,
+                );
+                let sr = Rect::from_min_max(
+                    egui::pos2(cr.left() + 7.0, cr.top() + 17.0),
+                    egui::pos2(cr.right() - 7.0, cr.bottom() - 2.0),
+                );
+                if samples.len() >= 2 {
+                    let mut pts: Vec<egui::Pos2> = samples
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let x = sr.left() + (i as f32 / (samples.len() - 1) as f32) * sr.width();
+                            let y = sr.bottom() - 1.0 - v.clamp(0.0, 1.0) * (sr.height() - 2.0);
+                            egui::pos2(x, y)
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(pts.clone(), Stroke::new(1.4_f32, *col)));
+                    let fill_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 34);
+                    pts.push(egui::pos2(sr.right(), sr.bottom()));
+                    pts.push(egui::pos2(sr.left(), sr.bottom()));
+                    p.add(egui::Shape::convex_polygon(pts, fill_col, Stroke::NONE));
+                } else {
+                    p.line_segment(
+                        [egui::pos2(sr.left(), sr.bottom() - 2.0), egui::pos2(sr.right(), sr.bottom() - 2.0)],
+                        Stroke::new(1.2_f32, *col),
+                    );
+                }
+            }
+        });
+}
+
 fn draw_area_sparkline(
     ui: &mut Ui,
     label: &str,

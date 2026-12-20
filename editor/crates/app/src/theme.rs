@@ -18,7 +18,6 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 // ── Figma Make Twilight (Default) Palette ──────────────────────────────────
 #[allow(dead_code)]
 pub const BG_BASE: Color32 = Color32::from_rgb(0x10, 0x12, 0x21); // --base
-pub const ACCENT: Color32 = Color32::from_rgb(0x81, 0x61, 0xF4); // --accent
 pub const PURPLE: Color32 = Color32::from_rgb(0xB3, 0x9A, 0xFF); // --purple
 
 // ── Panel & card surfaces (crisp dark Figma Make cards + subtle wash) ──────
@@ -64,8 +63,6 @@ pub const REMOVED_STRIPE: Color32 = Color32::from_rgb(0xED, 0x68, 0x78); // .del
 pub const REMOVED_LINE_BG: Color32 = Color32::from_rgb(0x39, 0x1F, 0x29); // .deleted bg
 pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
 pub const WARNING: Color32 = Color32::from_rgb(0xF0, 0xBC, 0x69); // .amber
-pub const PERM_BG: Color32 = rgba(0xF0, 0xBC, 0x69, 32);
-pub const PERM_BORDER: Color32 = rgba(0xF0, 0xBC, 0x69, 118);
 pub const SELECTION_BG: Color32 = rgba(0x81, 0x61, 0xF4, 72);
 
 // ── Syntax palette (Editor.tsx CodeMirror HighlightStyle) ──────────────────
@@ -103,6 +100,11 @@ pub const MOUNTAIN_FAR: Color32 = rgba(0x4E, 0x5A, 0xA8, 66);
 pub const MOUNTAIN_MID: Color32 = rgba(0x2F, 0x35, 0x6F, 128);
 pub const MOUNTAIN_NEAR: Color32 = rgba(0x1B, 0x1E, 0x42, 196);
 pub const STAR_DOT: Color32 = rgba(0xEE, 0xEC, 0xFF, 150);
+pub const REVIEW_BG: Color32 = Color32::from_rgb(0x1C, 0x1B, 0x28);
+pub const BUBBLE_BG: Color32 = rgba(0x81, 0x61, 0xF4, 52);
+pub const BUBBLE_BORDER: Color32 = Color32::from_rgb(0x46, 0x40, 0x5F);
+pub const FOCUS_BTN_GLASS: Color32 = rgba(0x0B, 0x0D, 0x27, 178);
+pub const BLUE: Color32 = Color32::from_rgb(0x7C, 0xBC, 0xFB);
 
 // ── Radii & spacing ────────────────────────────────────────────────────────
 pub const RADIUS_PANEL: u8 = 10;
@@ -334,6 +336,108 @@ impl ThemePreset {
             ),
         }
     }
+}
+
+static LANDSCAPE_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
+
+fn build_landscape_sky(w: usize, h: usize) -> ColorImage {
+    let mut pixels = vec![Color32::BLACK; w * h];
+    let c0 = (0x21 as f32, 0x1C as f32, 0x51 as f32); // #211c51
+    let c1 = (0x76 as f32, 0x59 as f32, 0xD8 as f32); // #7659d8
+    let c2 = (0xFF as f32, 0x9E as f32, 0xBF as f32); // #ff9ebf
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for y in 0..h {
+        let ny = y as f32 / (h - 1) as f32;
+        let (sr, sg, sb) = if ny < 0.55 {
+            let t = ny / 0.55;
+            (lerp(c0.0, c1.0, t), lerp(c0.1, c1.1, t), lerp(c0.2, c1.2, t))
+        } else {
+            let t = ((ny - 0.55) / 0.35).min(1.0);
+            (lerp(c1.0, c2.0, t), lerp(c1.1, c2.1, t), lerp(c1.2, c2.2, t))
+        };
+        for x in 0..w {
+            let nx = x as f32 / (w - 1) as f32;
+            let dx = nx - 0.77;
+            let dy = (ny - 0.38) * (h as f32 / w as f32) * 2.0;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let halo = (-dist * dist * 18.0).exp() * 0.55;
+            let r = lerp(sr, 255.0, halo);
+            let g = lerp(sg, 224.0, halo);
+            let b = lerp(sb, 242.0, halo);
+            pixels[y * w + x] = Color32::from_rgb(
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+            );
+        }
+    }
+    ColorImage {
+        size: [w, h],
+        pixels,
+    }
+}
+
+/// Paints Figma Make's exact `<Landscape />` sunset-twilight mountain card backdrop.
+pub fn paint_landscape_card(ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+    let p = painter.with_clip_rect(rect);
+    let mut guard = LANDSCAPE_TEX.lock().unwrap();
+    if guard.is_none() {
+        let img = build_landscape_sky(128, 60);
+        *guard = Some(ctx.load_texture("wininfer_landscape", img, egui::TextureOptions::LINEAR));
+    }
+    if let Some(ref tex) = *guard {
+        p.image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    // Crisp moon (`#fff2e7`) + stars
+    p.circle_filled(
+        egui::pos2(rect.left() + rect.width() * 0.77, rect.top() + rect.height() * 0.38),
+        (rect.height() * 0.12).max(7.0),
+        Color32::from_rgb(0xFF, 0xF2, 0xE7),
+    );
+    for i in 0..24 {
+        let sx = ((i * 47) % 240) as f32 / 240.0;
+        let sy = ((i * i * 13) % 61) as f32 / 112.0;
+        p.circle_filled(
+            egui::pos2(rect.left() + sx * rect.width(), rect.top() + sy * rect.height()),
+            if i % 3 == 0 { 1.0 } else { 0.6 },
+            rgba(255, 255, 255, 185),
+        );
+    }
+    let layer = |pts: &[(f32, f32)], col: Color32| {
+        let mut poly: Vec<egui::Pos2> = pts
+            .iter()
+            .map(|&(nx, ny)| {
+                egui::pos2(
+                    rect.left() + nx * rect.width(),
+                    rect.top() + (ny / 112.0) * rect.height(),
+                )
+            })
+            .collect();
+        poly.push(egui::pos2(rect.right(), rect.bottom()));
+        poly.push(egui::pos2(rect.left(), rect.bottom()));
+        p.add(egui::Shape::convex_polygon(poly, col, Stroke::NONE));
+    };
+    layer(
+        &[(0.0, 79.0), (0.19, 56.0), (0.32, 70.0), (0.55, 39.0), (0.78, 71.0), (1.0, 38.0)],
+        Color32::from_rgb(0x99, 0x85, 0xEE),
+    );
+    layer(
+        &[(0.0, 76.0), (0.26, 45.0), (0.44, 76.0), (0.55, 62.0), (0.71, 79.0), (0.84, 58.0), (1.0, 43.0)],
+        Color32::from_rgb(0x58, 0x46, 0xAE),
+    );
+    layer(
+        &[(0.0, 45.0), (0.20, 70.0), (0.53, 95.0), (0.77, 73.0), (1.0, 55.0)],
+        Color32::from_rgb(0x34, 0x2D, 0x83),
+    );
+    layer(
+        &[(0.0, 63.0), (0.13, 77.0), (0.42, 94.0), (0.79, 88.0), (1.0, 68.0)],
+        Color32::from_rgb(0x19, 0x19, 0x4B),
+    );
 }
 
 /// Paints the cached 128x80 atmospheric backdrop matching the selected Figma Make theme.

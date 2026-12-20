@@ -325,6 +325,7 @@ struct AppState {
     pomo_remaining_s: f64,
     pomo_running: bool,
     pomo_last_tick: std::time::Instant,
+    explorer_section: &'static str,
 }
 
 impl AppState {
@@ -455,6 +456,7 @@ impl AppState {
             pomo_remaining_s: 25.0 * 60.0,
             pomo_running: false,
             pomo_last_tick: std::time::Instant::now(),
+            explorer_section: "",
         };
 
         if let Some(first) = app
@@ -1217,86 +1219,6 @@ impl AppState {
     }
 }
 
-fn draw_ring_gauge_text(
-    ui: &mut egui::Ui,
-    label: &str,
-    frac: f32,
-    center_text: &str,
-    color: egui::Color32,
-) {
-    let frac_c = frac.clamp(0.0, 1.0);
-    let size = 48.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size + 16.0), Sense::hover());
-    let center = egui::pos2(rect.center().x, rect.top() + size * 0.5);
-    let radius = size * 0.39;
-    let stroke_w = 4.5_f32;
-    let p = ui.painter();
-
-    p.circle_stroke(
-        center,
-        radius,
-        Stroke::new(stroke_w, theme::GLASS_FILL_STRONG),
-    );
-
-    if frac_c > 0.005 {
-        let segs = ((frac_c * 36.0).ceil() as usize).max(2);
-        let start_a = -std::f32::consts::FRAC_PI_2;
-        let sweep = frac_c * std::f32::consts::TAU;
-        let pts: Vec<egui::Pos2> = (0..=segs)
-            .map(|i| {
-                let a = start_a + sweep * (i as f32 / segs as f32);
-                egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius)
-            })
-            .collect();
-        p.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
-    }
-
-    p.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        center_text,
-        theme::ui_font(10.0),
-        theme::TEXT_PRIMARY,
-    );
-    p.text(
-        egui::pos2(rect.center().x, rect.top() + size + 6.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        theme::ui_font(9.5),
-        theme::TEXT_MUTED,
-    );
-}
-
-fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color32) {
-    let pct_c = pct.clamp(0.0, 100.0);
-    draw_ring_gauge_text(ui, label, pct_c / 100.0, &format!("{pct_c:.0}%"), color);
-}
-
-fn draw_sparkline(
-    ui: &mut egui::Ui,
-    samples: &std::collections::VecDeque<f32>,
-    color: egui::Color32,
-) {
-    let w = 48.0;
-    let h = 14.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(3), theme::GLASS_FILL);
-    if samples.len() < 2 {
-        return;
-    }
-    let pts: Vec<egui::Pos2> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let x = rect.left() + 2.0 + (i as f32 / (samples.len() - 1) as f32) * (w - 4.0);
-            let y = rect.bottom() - 2.0 - v.clamp(0.0, 1.0) * (h - 4.0);
-            egui::pos2(x, y)
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.3_f32, color)));
-}
-
 impl eframe::App for AppState {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
@@ -1867,6 +1789,69 @@ impl eframe::App for AppState {
                         }
 
                         ui.add_space(4.0);
+                        // Figma Make "Agent Focus" pill button (`enter-focus`)
+                        let (af_r, af_resp) =
+                            ui.allocate_exact_size(egui::vec2(106.0, 28.0), Sense::click());
+                        ui.painter().rect_filled(
+                            af_r,
+                            CornerRadius::same(7),
+                            if self.agent_focus_mode {
+                                theme::GLASS_FILL_ACTIVE
+                            } else {
+                                theme::GLASS_FILL_HOVER
+                            },
+                        );
+                        ui.painter().rect_stroke(
+                            af_r,
+                            CornerRadius::same(7),
+                            Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                egui::pos2(af_r.left() + 15.0, af_r.center().y),
+                                egui::vec2(13.0, 13.0),
+                            ),
+                            Icon::Scan,
+                            theme::PURPLE,
+                        );
+                        ui.painter().text(
+                            egui::pos2(af_r.left() + 27.0, af_r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Agent Focus",
+                            theme::ui_font(11.5),
+                            theme::TEXT_PRIMARY,
+                        );
+                        if af_resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if af_resp.on_hover_text("Agent Focus (Ctrl+Shift+Space)").clicked() {
+                            self.agent_focus_mode = !self.agent_focus_mode;
+                        }
+
+                        ui.add_space(4.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(self.theme_preset.label())
+                                        .font(theme::ui_font(11.0))
+                                        .color(theme::PURPLE),
+                                )
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                            )
+                            .on_hover_text("Cycle workspace theme (Twilight / Lagoon / Rosewood)")
+                            .clicked()
+                        {
+                            self.theme_preset = match self.theme_preset {
+                                theme::ThemePreset::Twilight => theme::ThemePreset::Lagoon,
+                                theme::ThemePreset::Lagoon => theme::ThemePreset::Rosewood,
+                                theme::ThemePreset::Rosewood => theme::ThemePreset::Twilight,
+                            };
+                        }
+
+                        ui.add_space(2.0);
                         if icon_button(
                             ui,
                             Icon::Settings,
@@ -2296,7 +2281,7 @@ impl eframe::App for AppState {
                                 let mut to_open = None;
                                 ScrollArea::vertical()
                                     .id_salt("files_tree")
-                                    .max_height((ui.available_height() - 168.0).max(80.0))
+                                    .max_height((ui.available_height() - 220.0).max(80.0))
                                     .show(ui, |ui| {
                                         for entry in &self.entries {
                                             let depth = entry.rel_path.matches('/').count();
@@ -2503,102 +2488,162 @@ impl eframe::App for AppState {
                                         );
                                     });
                                 }
-                                ui.add_space(6.0);
-                                // Figma Make Focus Timer Card (25:00 Pomodoro)
-                                let total_s = self.pomo_remaining_s.ceil() as u64;
-                                let mins = total_s / 60;
-                                let secs = total_s % 60;
-                                let frac = (1.0 - (self.pomo_remaining_s / (25.0 * 60.0)))
-                                    .clamp(0.0, 1.0) as f32;
-                                egui::Frame::new()
-                                    .fill(theme::DARK_CODE_BOX)
-                                    .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                    .inner_margin(Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        let card_r = ui.max_rect().expand2(egui::vec2(10.0, 8.0));
-                                        focus_view::paint_alpine_silhouette(
-                                            &ui.painter().with_clip_rect(card_r),
-                                            card_r,
-                                        );
-                                        ui.horizontal(|ui| {
+                                // Collapsible OUTLINE & TIMELINE sections (Figma Make `App.tsx`)
+                                let active_syms: Vec<String> = self
+                                    .active_tab
+                                    .map(|idx| {
+                                        extract_symbols(
+                                            self.tabs[idx].lang,
+                                            &self.tabs[idx].text_shadow,
+                                        )
+                                        .into_iter()
+                                        .take(6)
+                                        .map(|s| format!("{} (L{})", s.name, s.line + 1))
+                                        .collect()
+                                    })
+                                    .unwrap_or_default();
+                                for sec in ["Outline", "Timeline"] {
+                                    let is_open = self.explorer_section == sec;
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(
+                                                ui.available_rect_before_wrap().left(),
+                                                ui.cursor().top(),
+                                            ),
+                                            egui::pos2(
+                                                ui.available_rect_before_wrap().right(),
+                                                ui.cursor().top(),
+                                            ),
+                                        ],
+                                        Stroke::new(0.8_f32, theme::DIVIDER_SUBTLE),
+                                    );
+                                    if ui
+                                        .horizontal(|ui| {
+                                            draw_icon(
+                                                ui,
+                                                if is_open {
+                                                    Icon::ChevronDown
+                                                } else {
+                                                    Icon::ChevronRight
+                                                },
+                                                12.0,
+                                                theme::TEXT_MUTED,
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(sec.to_ascii_uppercase())
+                                                        .font(theme::ui_font(10.0))
+                                                        .strong()
+                                                        .color(theme::TEXT_MUTED),
+                                                )
+                                                .sense(Sense::click()),
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        self.explorer_section = if is_open { "" } else { sec };
+                                    }
+                                    if is_open {
+                                        if sec == "Timeline" {
+                                            let note = if self.git_map.is_empty()
+                                                && self.pending_hunks.is_empty()
+                                            {
+                                                "Original file"
+                                            } else {
+                                                "Modified in workspace"
+                                            };
                                             ui.label(
-                                                RichText::new("Focus")
+                                                RichText::new(format!("  {note}"))
                                                     .font(theme::ui_font(10.5))
                                                     .color(theme::TEXT_MUTED),
                                             );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(format!("{mins:02}:{secs:02}"))
-                                                            .font(theme::code_font(13.0))
-                                                            .strong()
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                },
+                                        } else if active_syms.is_empty() {
+                                            ui.label(
+                                                RichText::new("  No symbols")
+                                                    .font(theme::ui_font(10.5))
+                                                    .color(theme::TEXT_MUTED),
                                             );
-                                        });
-                                        ui.add_space(4.0);
-                                        let (br, _) = ui.allocate_exact_size(
-                                            egui::vec2(ui.available_width(), 4.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            br,
-                                            CornerRadius::same(2),
-                                            theme::PROGRESS_TRACK,
-                                        );
-                                        if frac > 0.005 {
-                                            ui.painter().rect_filled(
-                                                Rect::from_min_size(
-                                                    br.min,
-                                                    egui::vec2((br.width() * frac).max(3.0), 4.0),
-                                                ),
-                                                CornerRadius::same(2),
-                                                theme::ACCENT,
-                                            );
+                                        } else {
+                                            for sym in &active_syms {
+                                                ui.label(
+                                                    RichText::new(format!("  {sym}"))
+                                                        .font(theme::code_font(10.0))
+                                                        .color(theme::SYN_FUNCTION),
+                                                );
+                                            }
                                         }
-                                        ui.add_space(5.0);
-                                        ui.horizontal(|ui| {
-                                            let lbl = if self.pomo_running {
-                                                "Pause"
-                                            } else {
-                                                "Start"
-                                            };
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(lbl)
-                                                            .font(theme::ui_font(10.0))
-                                                            .color(theme::ACCENT_PILL_TEXT),
-                                                    )
-                                                    .fill(theme::ACCENT_PILL_BG)
-                                                    .corner_radius(CornerRadius::same(5)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.pomo_running = !self.pomo_running;
-                                                self.pomo_last_tick = std::time::Instant::now();
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Reset")
-                                                            .font(theme::ui_font(10.0))
-                                                            .color(theme::TEXT_BODY),
-                                                    )
-                                                    .fill(theme::GLASS_FILL_STRONG)
-                                                    .corner_radius(CornerRadius::same(5)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.pomo_running = false;
-                                                self.pomo_remaining_s = 25.0 * 60.0;
-                                            }
-                                        });
-                                    });
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                // Figma Make `<Landscape />` Focus 25:00 card
+                                let total_s = self.pomo_remaining_s.ceil() as u64;
+                                let mins = total_s / 60;
+                                let secs = total_s % 60;
+                                let card_h = 74.0_f32;
+                                let (card_r, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), card_h),
+                                    Sense::hover(),
+                                );
+                                theme::paint_landscape_card(ctx, ui.painter(), card_r);
+                                ui.painter().rect_stroke(
+                                    card_r,
+                                    CornerRadius::same(10),
+                                    Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let bar_r = Rect::from_min_max(
+                                    egui::pos2(card_r.left() + 7.0, card_r.bottom() - 33.0),
+                                    egui::pos2(card_r.right() - 7.0, card_r.bottom() - 7.0),
+                                );
+                                let mut bar_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(bar_r)
+                                        .layout(Layout::left_to_right(Align::Center)),
+                                );
+                                bar_ui.spacing_mut().item_spacing.x = 4.0;
+                                let timer_lbl = if self.pomo_running {
+                                    format!("Focus  {mins:02}:{secs:02}  ||")
+                                } else {
+                                    format!("Focus  {mins:02}:{secs:02}  ▶")
+                                };
+                                if bar_ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(timer_lbl)
+                                                .font(theme::code_font(10.5))
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .fill(theme::FOCUS_BTN_GLASS)
+                                        .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT))
+                                        .corner_radius(CornerRadius::same(7)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.pomo_running = !self.pomo_running;
+                                    self.pomo_last_tick = std::time::Instant::now();
+                                }
+                                if total_s != 1500
+                                    && bar_ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("↺")
+                                                    .font(theme::ui_font(11.0))
+                                                    .color(theme::TEXT_PRIMARY),
+                                            )
+                                            .fill(theme::FOCUS_BTN_GLASS)
+                                            .stroke(Stroke::new(
+                                                0.6_f32,
+                                                theme::GLASS_BORDER_BRIGHT,
+                                            ))
+                                            .corner_radius(CornerRadius::same(7)),
+                                        )
+                                        .on_hover_text("Reset timer")
+                                        .clicked()
+                                {
+                                    self.pomo_running = false;
+                                    self.pomo_remaining_s = 25.0 * 60.0;
+                                }
                             }
                             LeftTab::Search => {
                                 ui.add(
@@ -2974,49 +3019,8 @@ impl eframe::App for AppState {
 
                         match self.right_tab {
                             RightTab::Agent => {
-                                // Live circular hardware gauges (CPU / RAM / GPU / SSD) — zero-clone lock borrow
-                                let snap = self.sys_stats.lock().unwrap();
-                                theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 14.0;
-                                        draw_ring_gauge(
-                                            ui,
-                                            "CPU",
-                                            snap.cpu_pct,
-                                            theme::SYN_FUNCTION,
-                                        );
-                                        draw_ring_gauge(ui, "RAM", snap.ram_pct, theme::SUCCESS);
-                                        draw_ring_gauge(
-                                            ui,
-                                            "GPU",
-                                            snap.gpu_pct,
-                                            theme::SYN_KEYWORD,
-                                        );
-                                        let ssd_frac = (snap.ssd_mb_s / 3500.0).clamp(0.0, 1.0);
-                                        let ssd_lbl = if snap.ssd_mb_s >= 1000.0 {
-                                            format!("{:.1}G", snap.ssd_mb_s / 1024.0)
-                                        } else {
-                                            format!("{:.0}", snap.ssd_mb_s)
-                                        };
-                                        draw_ring_gauge_text(
-                                            ui,
-                                            "SSD MB/s",
-                                            ssd_frac,
-                                            &ssd_lbl,
-                                            theme::WARNING,
-                                        );
-                                    });
-                                    ui.add_space(3.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 14.0;
-                                        draw_sparkline(ui, &snap.cpu_hist, theme::SYN_FUNCTION);
-                                        draw_sparkline(ui, &snap.ram_hist, theme::SUCCESS);
-                                        draw_sparkline(ui, &snap.gpu_hist, theme::SYN_KEYWORD);
-                                        draw_sparkline(ui, &snap.ssd_hist, theme::WARNING);
-                                    });
-                                });
-                                drop(snap);
+                                // Figma Make 4-column `.stats` sparkline card
+                                focus_view::render_stats_box(self, ui);
                                 if let Some((done, total, tok_s, eta_s)) = self.prefill_progress {
                                     ui.add_space(4.0);
                                     let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
@@ -3029,43 +3033,109 @@ impl eframe::App for AppState {
                                         .color(theme::TEXT_MUTED),
                                     );
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(8.0);
 
                                 let mut pending_perm_cmd: Option<String> = None;
                                 ScrollArea::vertical()
                                     .id_salt("agent_scroll")
                                     .max_height((ui.available_height() - 148.0).max(80.0))
                                     .show(ui, |ui| {
-                                        // Task card (white 12% bg, radius 10)
-                                        theme::pill_frame(theme::GLASS_FILL).show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
+                                        // Figma Make `.bubble` user prompt bubble
+                                        egui::Frame::new()
+                                            .fill(theme::BUBBLE_BG)
+                                            .stroke(Stroke::new(0.8_f32, theme::BUBBLE_BORDER))
+                                            .corner_radius(CornerRadius {
+                                                nw: 12,
+                                                ne: 12,
+                                                sw: 12,
+                                                se: 2,
+                                            })
+                                            .inner_margin(Margin::symmetric(12, 9))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new(&self.agent_task)
+                                                        .font(theme::ui_font(12.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            });
+                                        ui.add_space(8.0);
+                                        // `Sparkles  WinInfer  ● Waiting` row (`Agent.tsx`)
+                                        ui.horizontal(|ui| {
+                                            draw_icon(ui, Icon::Sparkles, 14.0, theme::PURPLE);
                                             ui.label(
-                                                RichText::new(&self.agent_task)
-                                                    .font(theme::ui_font(11.5))
+                                                RichText::new("WinInfer")
+                                                    .font(theme::ui_font(12.5))
+                                                    .strong()
                                                     .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let (st_col, st_bg) = match self.agent_status {
+                                                        AgentStatus::Done => (
+                                                            theme::SUCCESS,
+                                                            theme::FOCUS_BADGE_DONE_BG,
+                                                        ),
+                                                        AgentStatus::Paused
+                                                        | AgentStatus::Fixing => (
+                                                            theme::REMOVED,
+                                                            theme::REMOVED_LINE_BG,
+                                                        ),
+                                                        _ => (
+                                                            theme::WARNING,
+                                                            theme::FOCUS_WAIT_BG,
+                                                        ),
+                                                    };
+                                                    egui::Frame::new()
+                                                        .fill(st_bg)
+                                                        .corner_radius(CornerRadius::same(99))
+                                                        .inner_margin(Margin::symmetric(8, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    self.agent_status.label(),
+                                                                )
+                                                                .font(theme::ui_font(10.5))
+                                                                .color(st_col),
+                                                            );
+                                                        });
+                                                },
                                             );
                                         });
                                         ui.add_space(8.0);
 
-                                        // Plan steps with crisp 16px vector status icons
-                                        for step in &self.plan_steps {
-                                            ui.horizontal(|ui| {
+                                        // Plan steps with vertical connecting line (`index.css` .step)
+                                        let scount = self.plan_steps.len();
+                                        for (si, step) in self.plan_steps.iter().enumerate() {
+                                            let last_step = si + 1 == scount;
+                                            ui.horizontal_top(|ui| {
                                                 let (ir, _) = ui.allocate_exact_size(
-                                                    egui::vec2(18.0, 18.0),
+                                                    egui::vec2(18.0, 22.0),
                                                     Sense::hover(),
                                                 );
+                                                let dc = egui::pos2(ir.center().x, ir.top() + 8.0);
+                                                if !last_step {
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            egui::pos2(dc.x, dc.y + 9.0),
+                                                            egui::pos2(dc.x, ir.bottom() + 14.0),
+                                                        ],
+                                                        Stroke::new(1.0_f32, theme::TIMELINE_LINE),
+                                                    );
+                                                }
                                                 match step.state {
                                                     StepState::Done => {
                                                         ui.painter().circle_filled(
-                                                            ir.center(),
-                                                            8.0,
-                                                            theme::SUCCESS,
+                                                            dc,
+                                                            7.5,
+                                                            theme::FOCUS_OK_DOT,
                                                         );
                                                         paint_icon(
                                                             ui.painter(),
                                                             Rect::from_center_size(
-                                                                ir.center(),
-                                                                egui::vec2(11.0, 11.0),
+                                                                dc,
+                                                                egui::vec2(10.0, 10.0),
                                                             ),
                                                             Icon::Check,
                                                             theme::SUCCESS_DARK_TEXT,
@@ -3073,42 +3143,58 @@ impl eframe::App for AppState {
                                                     }
                                                     StepState::Running => {
                                                         ui.painter().circle_filled(
-                                                            ir.center(),
-                                                            8.0,
+                                                            dc,
+                                                            7.5,
                                                             theme::WARNING,
                                                         );
                                                         paint_icon(
                                                             ui.painter(),
                                                             Rect::from_center_size(
-                                                                ir.center(),
-                                                                egui::vec2(11.0, 11.0),
+                                                                dc,
+                                                                egui::vec2(10.0, 10.0),
                                                             ),
                                                             if self.permission.is_some() {
                                                                 Icon::Pause
                                                             } else {
                                                                 Icon::Loader
                                                             },
-                                                            theme::ACCENT_PILL_TEXT,
+                                                            theme::FOCUS_ACCEPT_FG,
                                                         );
                                                     }
                                                     StepState::Pending => {
                                                         ui.painter().circle_stroke(
-                                                            ir.center(),
+                                                            dc,
                                                             7.0,
-                                                            Stroke::new(1.0_f32, theme::TEXT_DIM),
+                                                            Stroke::new(
+                                                                1.0_f32,
+                                                                theme::TIMELINE_LINE,
+                                                            ),
                                                         );
                                                     }
                                                 }
                                                 ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 1.0;
                                                     ui.label(
                                                         RichText::new(&step.title)
-                                                            .font(theme::ui_font(11.5))
-                                                            .color(theme::TEXT_PRIMARY),
+                                                            .font(theme::ui_font(12.0))
+                                                            .color(
+                                                                if step.state == StepState::Pending {
+                                                                    theme::TEXT_MUTED
+                                                                } else {
+                                                                    theme::TEXT_PRIMARY
+                                                                },
+                                                            ),
                                                     );
                                                     ui.label(
                                                         RichText::new(&step.tool_detail)
                                                             .font(theme::code_font(10.5))
-                                                            .color(theme::TEXT_MUTED),
+                                                            .color(
+                                                                if step.state == StepState::Running {
+                                                                    theme::WARNING
+                                                                } else {
+                                                                    theme::TEXT_MUTED
+                                                                },
+                                                            ),
                                                     );
                                                 });
                                             });
@@ -3120,12 +3206,13 @@ impl eframe::App for AppState {
                                             ui.add_space(6.0);
                                             let mut decision: Option<PermissionDecision> = None;
                                             egui::Frame::new()
-                                                .fill(theme::PERM_BG)
-                                                .stroke(Stroke::new(0.8_f32, theme::PERM_BORDER))
-                                                .corner_radius(CornerRadius::same(
-                                                    theme::RADIUS_PILL,
+                                                .fill(theme::GLASS_FILL_HOVER)
+                                                .stroke(Stroke::new(
+                                                    0.8_f32,
+                                                    theme::GLASS_BORDER_BRIGHT,
                                                 ))
-                                                .inner_margin(Margin::same(8))
+                                                .corner_radius(CornerRadius::same(11))
+                                                .inner_margin(Margin::same(10))
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
                                                     ui.horizontal(|ui| {
@@ -3133,29 +3220,63 @@ impl eframe::App for AppState {
                                                             ui,
                                                             Icon::ShieldLock,
                                                             14.0,
-                                                            theme::WARNING,
+                                                            theme::PURPLE,
                                                         );
                                                         ui.label(
                                                             RichText::new("Run command?")
-                                                                .font(theme::ui_font(11.5))
+                                                                .font(theme::ui_font(12.0))
                                                                 .strong()
                                                                 .color(theme::TEXT_PRIMARY),
                                                         );
                                                     });
-                                                    ui.add_space(4.0);
+                                                    ui.add_space(6.0);
                                                     egui::Frame::new()
                                                         .fill(theme::DARK_CODE_BOX)
+                                                        .stroke(Stroke::new(
+                                                            0.6_f32,
+                                                            theme::GLASS_BORDER,
+                                                        ))
                                                         .corner_radius(CornerRadius::same(6))
-                                                        .inner_margin(Margin::symmetric(8, 5))
+                                                        .inner_margin(Margin::symmetric(8, 6))
                                                         .show(ui, |ui| {
                                                             ui.set_width(ui.available_width());
-                                                            ui.label(
-                                                                RichText::new(&perm.command)
-                                                                    .font(theme::code_font(11.0))
-                                                                    .color(theme::TEXT_PRIMARY),
-                                                            );
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(&perm.command)
+                                                                        .font(theme::code_font(11.0))
+                                                                        .color(theme::TEXT_PRIMARY),
+                                                                );
+                                                                ui.with_layout(
+                                                                    Layout::right_to_left(
+                                                                        Align::Center,
+                                                                    ),
+                                                                    |ui| {
+                                                                        if icon_button(
+                                                                            ui,
+                                                                            Icon::Copy,
+                                                                            18.0,
+                                                                            11.0,
+                                                                            egui::Color32::TRANSPARENT,
+                                                                            theme::GLASS_FILL_HOVER,
+                                                                            Stroke::NONE,
+                                                                            theme::TEXT_MUTED,
+                                                                            4.0,
+                                                                        )
+                                                                        .on_hover_text(
+                                                                            "Copy command",
+                                                                        )
+                                                                        .clicked()
+                                                                        {
+                                                                            ctx.copy_text(
+                                                                                perm.command
+                                                                                    .clone(),
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                );
+                                                            });
                                                         });
-                                                    ui.add_space(6.0);
+                                                    ui.add_space(7.0);
                                                     ui.horizontal(|ui| {
                                                         if ui
                                                             .add(
@@ -3166,9 +3287,9 @@ impl eframe::App for AppState {
                                                                             theme::ACCENT_PILL_TEXT,
                                                                         ),
                                                                 )
-                                                                .fill(theme::ACCENT_PILL_BG)
+                                                                .fill(theme::RUN_BG)
                                                                 .stroke(Stroke::NONE)
-                                                                .min_size(egui::vec2(0.0, 24.0)),
+                                                                .min_size(egui::vec2(0.0, 26.0)),
                                                             )
                                                             .clicked()
                                                         {
@@ -3183,7 +3304,7 @@ impl eframe::App for AppState {
                                                                         .color(theme::TEXT_PRIMARY),
                                                                 )
                                                                 .fill(theme::GLASS_FILL_STRONG)
-                                                                .min_size(egui::vec2(0.0, 24.0)),
+                                                                .min_size(egui::vec2(0.0, 26.0)),
                                                             )
                                                             .clicked()
                                                         {
@@ -3195,7 +3316,7 @@ impl eframe::App for AppState {
                                                                 egui::Button::new(
                                                                     RichText::new("Deny")
                                                                         .font(theme::ui_font(11.0))
-                                                                        .color(theme::TEXT_PRIMARY),
+                                                                        .color(theme::REMOVED),
                                                                 )
                                                                 .fill(theme::GLASS_FILL_STRONG)
                                                                 .min_size(egui::vec2(0.0, 24.0)),
@@ -3979,31 +4100,40 @@ impl eframe::App for AppState {
                         self.status_msg = "Rejected hunk".to_string();
                     }
 
-                    // Bottom Review Bar
+                    // Figma Make Review Bar (`#1c1b28`, Sparkles, Agent edits +A -R, Reject, #a88aff Accept)
                     if !self.pending_hunks.is_empty() {
                         egui::Frame::new()
-                            .fill(theme::DARK_TAB_INACTIVE)
-                            .inner_margin(Margin::symmetric(12, 6))
+                            .fill(theme::REVIEW_BG)
+                            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
+                            .inner_margin(Margin::symmetric(14, 7))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    draw_icon(ui, Icon::Sparkles, 14.0, theme::PURPLE);
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{} {} changed",
-                                            hunk_files,
-                                            plural_files(hunk_files)
-                                        ))
-                                        .font(theme::ui_font(11.5))
-                                        .color(theme::TEXT_MUTED),
+                                        RichText::new("Agent edits")
+                                            .font(theme::ui_font(12.0))
+                                            .color(theme::TEXT_PRIMARY),
                                     );
                                     ui.label(
                                         RichText::new(format!("+{hunk_add}"))
-                                            .font(theme::ui_font(11.5))
+                                            .font(theme::code_font(11.5))
+                                            .strong()
                                             .color(theme::SUCCESS),
                                     );
                                     ui.label(
                                         RichText::new(format!("-{hunk_rem}"))
-                                            .font(theme::ui_font(11.5))
+                                            .font(theme::code_font(11.5))
+                                            .strong()
                                             .color(theme::REMOVED),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "({} {})",
+                                            hunk_files,
+                                            plural_files(hunk_files)
+                                        ))
+                                        .font(theme::ui_font(11.0))
+                                        .color(theme::TEXT_MUTED),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
@@ -4011,10 +4141,11 @@ impl eframe::App for AppState {
                                                 egui::Button::new(
                                                     RichText::new("Accept all")
                                                         .font(theme::ui_font(11.5))
-                                                        .color(theme::SUCCESS_DARK_TEXT),
+                                                        .color(theme::FOCUS_ACCEPT_FG),
                                                 )
-                                                .fill(theme::SUCCESS)
-                                                .stroke(Stroke::NONE),
+                                                .fill(theme::FOCUS_ACCEPT_BG)
+                                                .stroke(Stroke::NONE)
+                                                .corner_radius(CornerRadius::same(6)),
                                             )
                                             .clicked()
                                         {
@@ -4029,7 +4160,9 @@ impl eframe::App for AppState {
                                                         .font(theme::ui_font(11.5))
                                                         .color(theme::TEXT_PRIMARY),
                                                 )
-                                                .fill(theme::GLASS_FILL_STRONG),
+                                                .fill(theme::GLASS_FILL_STRONG)
+                                                .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER))
+                                                .corner_radius(CornerRadius::same(6)),
                                             )
                                             .clicked()
                                         {
@@ -4138,6 +4271,12 @@ impl eframe::App for AppState {
                                                         .desired_width(180.0),
                                                 );
                                             });
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new("zsh")
+                                                .font(theme::code_font(10.5))
+                                                .color(theme::TEXT_MUTED),
+                                        );
                                     });
                                 }
                             });
@@ -4148,10 +4287,39 @@ impl eframe::App for AppState {
                                 .show(ui, |ui| match self.bottom_tab {
                                     BottomTab::Terminal => {
                                         for line in self.terminal_lines.lines() {
-                                            let col = if line.starts_with('$') {
-                                                theme::TEXT_MUTED
-                                            } else if line.contains("ok") || line.contains("PASS")
-                                            {
+                                            if let Some(cmd_rest) = line.strip_prefix("$ ") {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                                    ui.label(
+                                                        RichText::new("-> ")
+                                                            .font(theme::code_font(11.5))
+                                                            .color(theme::SUCCESS),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("wininfer ")
+                                                            .font(theme::code_font(11.5))
+                                                            .strong()
+                                                            .color(theme::BLUE),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("git:(")
+                                                            .font(theme::code_font(11.5))
+                                                            .color(theme::PURPLE),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("main")
+                                                            .font(theme::code_font(11.5))
+                                                            .color(theme::REMOVED),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!(") {cmd_rest}"))
+                                                            .font(theme::code_font(11.5))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                });
+                                                continue;
+                                            }
+                                            let col = if line.contains("ok") || line.contains("PASS") {
                                                 theme::SUCCESS
                                             } else if line.contains("error:")
                                                 || line.contains("ERROR")
