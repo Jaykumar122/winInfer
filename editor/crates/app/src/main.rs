@@ -1272,58 +1272,6 @@ fn draw_ring_gauge(ui: &mut egui::Ui, label: &str, pct: f32, color: egui::Color3
     draw_ring_gauge_text(ui, label, pct_c / 100.0, &format!("{pct_c:.0}%"), color);
 }
 
-fn draw_compact_ring_gauge(
-    ui: &mut egui::Ui,
-    label: &str,
-    pct: f32,
-    color: egui::Color32,
-    show_label: bool,
-) {
-    let frac_c = (pct.clamp(0.0, 100.0)) / 100.0;
-    let size = 38.0_f32;
-    let total_h = if show_label { size + 14.0 } else { size };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, total_h), Sense::hover());
-    let center = egui::pos2(rect.center().x, rect.top() + size * 0.5);
-    let stroke_w = 3.0_f32;
-    let radius = (size - stroke_w) * 0.5;
-    let p = ui.painter();
-
-    p.circle_stroke(center, radius, Stroke::new(stroke_w, theme::PROGRESS_TRACK));
-
-    if frac_c > 0.005 {
-        let segs = ((frac_c * 36.0).ceil() as usize).max(2);
-        let start_a = -std::f32::consts::FRAC_PI_2;
-        let sweep = frac_c * std::f32::consts::TAU;
-        let pts: Vec<egui::Pos2> = (0..=segs)
-            .map(|i| {
-                let a = start_a + sweep * (i as f32 / segs as f32);
-                egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius)
-            })
-            .collect();
-        // Round caps on start and end of arc
-        p.circle_filled(pts[0], stroke_w * 0.5, color);
-        p.circle_filled(pts[pts.len() - 1], stroke_w * 0.5, color);
-        p.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
-    }
-
-    p.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        format!("{:.0}%", pct.clamp(0.0, 100.0)),
-        theme::ui_font(10.5),
-        theme::TEXT_PRIMARY,
-    );
-    if show_label {
-        p.text(
-            egui::pos2(rect.center().x, rect.top() + size + 7.0),
-            egui::Align2::CENTER_CENTER,
-            label,
-            theme::ui_font(10.5),
-            theme::TEXT_MUTED_62,
-        );
-    }
-}
-
 fn draw_sparkline(
     ui: &mut egui::Ui,
     samples: &std::collections::VecDeque<f32>,
@@ -1887,29 +1835,29 @@ impl eframe::App for AppState {
                             Stroke::new(1.0_f32, theme::GLASS_BORDER),
                         );
 
-                        // Green Run button
+                        // Figma Make purple Run button (`#7453e6`, white text, WCAG AA > 4.5:1)
                         let (run_r, run_resp) =
-                            ui.allocate_exact_size(egui::vec2(64.0, 26.0), Sense::click());
+                            ui.allocate_exact_size(egui::vec2(64.0, 28.0), Sense::click());
                         ui.painter().rect_filled(
                             run_r,
-                            CornerRadius::same(theme::RADIUS_CHIP),
-                            theme::SUCCESS,
+                            CornerRadius::same(7),
+                            theme::RUN_BG,
                         );
                         paint_icon(
                             ui.painter(),
                             Rect::from_center_size(
-                                egui::pos2(run_r.left() + 14.0, run_r.center().y),
+                                egui::pos2(run_r.left() + 15.0, run_r.center().y),
                                 egui::vec2(12.0, 12.0),
                             ),
                             Icon::Play,
-                            theme::SUCCESS_DARK_TEXT,
+                            theme::TEXT_PRIMARY,
                         );
                         ui.painter().text(
-                            egui::pos2(run_r.left() + 25.0, run_r.center().y),
+                            egui::pos2(run_r.left() + 26.0, run_r.center().y),
                             egui::Align2::LEFT_CENTER,
                             "Run",
                             theme::ui_font(12.0),
-                            theme::SUCCESS_DARK_TEXT,
+                            theme::TEXT_PRIMARY,
                         );
                         if run_resp.hovered() {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -2078,60 +2026,132 @@ impl eframe::App for AppState {
                 });
             });
 
-        // 2. Left Glass Panel (Files / Search / Git / Agents)
+        // 2a. Figma Make Vertical Activity Bar (`rail`, 50px wide)
+        if !self.focus_mode && !self.agent_focus_mode {
+            let dirty_count = self.git_map.len() + hunk_files;
+            egui::SidePanel::left("activity_rail")
+                .exact_width(theme::RAIL_W)
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::RAIL_BG)
+                        .inner_margin(Margin::symmetric(6, 10)),
+                )
+                .show(ctx, |ui| {
+                    let rr = ui.max_rect();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(rr.right(), full_rect.top() + theme::TITLE_BAR_H),
+                            egui::pos2(rr.right(), full_rect.bottom() - theme::STATUS_BAR_H),
+                        ],
+                        Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                    );
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for (icon, tab, tip) in [
+                            (Icon::Files, LeftTab::Files, "Explorer"),
+                            (Icon::Search, LeftTab::Search, "Search (Ctrl+Shift+F)"),
+                            (Icon::GitBranch, LeftTab::Git, "Source Control"),
+                            (Icon::Robot, LeftTab::Agents, "Agents"),
+                            (Icon::FileCode, LeftTab::Outline, "Outline"),
+                        ] {
+                            let act = show_left && self.left_tab == tab;
+                            let bg = if act {
+                                theme::GLASS_FILL_ACTIVE
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            let fg = if act {
+                                theme::PURPLE
+                            } else {
+                                theme::TEXT_MUTED
+                            };
+                            let resp = icon_button(
+                                ui,
+                                icon,
+                                38.0,
+                                18.0,
+                                bg,
+                                theme::GLASS_FILL_HOVER,
+                                Stroke::NONE,
+                                fg,
+                                10.0,
+                            )
+                            .on_hover_text(tip);
+                            if tab == LeftTab::Git && dirty_count > 0 {
+                                let bc = egui::pos2(resp.rect.right() - 6.0, resp.rect.bottom() - 6.0);
+                                ui.painter().circle_filled(bc, 7.5, theme::RUN_BG);
+                                ui.painter().text(
+                                    bc,
+                                    egui::Align2::CENTER_CENTER,
+                                    dirty_count.min(99).to_string(),
+                                    theme::ui_font(9.0),
+                                    theme::TEXT_PRIMARY,
+                                );
+                            }
+                            if resp.clicked() {
+                                if act {
+                                    self.left_panel_open = false;
+                                } else {
+                                    self.left_panel_open = true;
+                                    self.left_tab = tab;
+                                }
+                            }
+                        }
+
+                        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if icon_button(
+                                ui,
+                                Icon::Settings,
+                                38.0,
+                                18.0,
+                                egui::Color32::TRANSPARENT,
+                                theme::GLASS_FILL_HOVER,
+                                Stroke::NONE,
+                                theme::TEXT_MUTED,
+                                10.0,
+                            )
+                            .on_hover_text("Settings")
+                            .clicked()
+                            {
+                                self.show_settings = !self.show_settings;
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Sparkles,
+                                38.0,
+                                18.0,
+                                egui::Color32::TRANSPARENT,
+                                theme::GLASS_FILL_HOVER,
+                                Stroke::NONE,
+                                theme::PURPLE,
+                                10.0,
+                            )
+                            .on_hover_text("Agent Focus Mode (Ctrl+Shift+Space)")
+                            .clicked()
+                            {
+                                self.agent_focus_mode = true;
+                            }
+                        });
+                    });
+                });
+        }
+
+        // 2b. Left Glass Panel (Explorer / Search / Git / Agents / Outline)
         if show_left {
             let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
             egui::SidePanel::left("left_panel")
                 .exact_width(theme::LEFT_PANEL_W)
                 .frame(egui::Frame::new().inner_margin(Margin {
-                    left: theme::GAP as i8,
-                    right: (theme::GAP / 2.0) as i8,
-                    top: 0,
-                    bottom: 4,
+                    left: 6,
+                    right: 4,
+                    top: 6,
+                    bottom: 6,
                 }))
                 .show(ctx, |ui| {
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
-                        // 4 icon tabs
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for (icon, tab, tip) in [
-                                (Icon::Files, LeftTab::Files, "Files"),
-                                (Icon::Search, LeftTab::Search, "Search"),
-                                (Icon::GitBranch, LeftTab::Git, "Git"),
-                                (Icon::Robot, LeftTab::Agents, "Agents"),
-                                (Icon::FileCode, LeftTab::Outline, "Outline"),
-                            ] {
-                                let act = self.left_tab == tab;
-                                let bg = if act {
-                                    theme::GLASS_FILL_ACTIVE
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                };
-                                let fg = if act {
-                                    theme::TEXT_PRIMARY
-                                } else {
-                                    theme::TEXT_MUTED
-                                };
-                                if icon_button(
-                                    ui,
-                                    icon,
-                                    32.0,
-                                    15.0,
-                                    bg,
-                                    theme::GLASS_FILL_HOVER,
-                                    Stroke::NONE,
-                                    fg,
-                                    8.0,
-                                )
-                                .on_hover_text(tip)
-                                .clicked()
-                                {
-                                    self.left_tab = tab;
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
 
                         match self.left_tab {
                             LeftTab::Files => {
@@ -2328,7 +2348,7 @@ impl eframe::App for AppState {
                                                         egui::vec2(14.0, 14.0),
                                                     ),
                                                     Icon::Folder,
-                                                    theme::TEXT_TREE,
+                                                    theme::folder_color(short),
                                                 );
                                                 ui.painter().text(
                                                     egui::pos2(
@@ -2391,11 +2411,21 @@ impl eframe::App for AppState {
                                                 ),
                                                 file_icon(&entry.rel_path),
                                                 if is_active {
-                                                    theme::TEXT_PRIMARY
+                                                    theme::PURPLE
                                                 } else {
-                                                    theme::TEXT_MUTED
+                                                    theme::file_icon_color(&entry.rel_path)
                                                 },
                                             );
+                                            if is_active {
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        row_r.min,
+                                                        egui::vec2(3.0, row_r.height()),
+                                                    ),
+                                                    CornerRadius::ZERO,
+                                                    theme::PURPLE,
+                                                );
+                                            }
                                             ui.painter().text(
                                                 egui::pos2(
                                                     row_r.left() + 26.0 + indent,
@@ -2487,6 +2517,11 @@ impl eframe::App for AppState {
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
+                                        let card_r = ui.max_rect().expand2(egui::vec2(10.0, 8.0));
+                                        focus_view::paint_alpine_silhouette(
+                                            &ui.painter().with_clip_rect(card_r),
+                                            card_r,
+                                        );
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Focus")

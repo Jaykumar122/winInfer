@@ -41,9 +41,6 @@ pub const DARK_BORDER: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
 pub const DIVIDER_SUBTLE: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
 pub const PROGRESS_TRACK: Color32 = rgba(0xFF, 0xFF, 0xFF, 32);
 pub const KEY_BADGE_BG: Color32 = Color32::from_rgb(0x23, 0x26, 0x3E);
-pub const GLASS_CHIP_BG: Color32 = rgba(0x81, 0x61, 0xF4, 42);
-pub const TEXT_SUBTLE: Color32 = Color32::from_rgb(0x79, 0x85, 0x94);
-pub const TEXT_MUTED_62: Color32 = Color32::from_rgb(0x9C, 0xA4, 0xC2); // --mute
 pub const MINIMAP_BG: Color32 = rgba(0x10, 0x12, 0x21, 180);
 pub const MINIMAP_BAR: Color32 = rgba(0x95, 0xA3, 0xBE, 110);
 pub const MINIMAP_VP_BORDER: Color32 = rgba(0xB3, 0x9A, 0xFF, 96);
@@ -79,16 +76,73 @@ pub const SYN_STRING: Color32 = Color32::from_rgb(0xEA, 0xC1, 0x84);
 pub const SYN_COMMENT: Color32 = Color32::from_rgb(0x79, 0x85, 0x94);
 pub const SYN_NUMBER: Color32 = Color32::from_rgb(0xF2, 0x96, 0x89);
 
+// ── Sparkline colors (Figma Make Agent.tsx) ────────────────────────────────
+pub const SPARK_CPU: Color32 = Color32::from_rgb(0xAE, 0x91, 0xFF);
+pub const SPARK_RAM: Color32 = Color32::from_rgb(0x54, 0xD9, 0xBD);
+pub const SPARK_GPU: Color32 = Color32::from_rgb(0x68, 0xAF, 0xFF);
+pub const SPARK_DISK: Color32 = Color32::from_rgb(0xF4, 0xB6, 0x6F);
+
+// ── Inspector Diff colors (Figma Make focus.css) ───────────────────────────
+pub const FOCUS_DIFF_PLUS_BG: Color32 = rgba(0x12, 0x4F, 0x42, 0x70);
+pub const FOCUS_DIFF_PLUS_FG: Color32 = Color32::from_rgb(0x97, 0xE8, 0xC4);
+pub const FOCUS_DIFF_PLUS_BAR: Color32 = Color32::from_rgb(0x51, 0xC4, 0x98);
+pub const FOCUS_DIFF_MINUS_BG: Color32 = rgba(0x79, 0x2C, 0x40, 0x65);
+pub const FOCUS_DIFF_MINUS_FG: Color32 = Color32::from_rgb(0xFF, 0x9D, 0xA8);
+pub const FOCUS_DIFF_MINUS_BAR: Color32 = Color32::from_rgb(0xF9, 0x75, 0x86);
+pub const TIMELINE_LINE: Color32 = Color32::from_rgb(0x36, 0x39, 0x52);
+pub const RAIL_BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x27);
+pub const RUN_BG: Color32 = Color32::from_rgb(0x74, 0x53, 0xE6); // WCAG AA > 4.5:1 with white
+pub const FOCUS_ACCEPT_BG: Color32 = Color32::from_rgb(0xA8, 0x8A, 0xFF);
+pub const FOCUS_ACCEPT_FG: Color32 = Color32::from_rgb(0x17, 0x12, 0x25);
+pub const FOCUS_WAIT_BG: Color32 = rgba(0x37, 0x2C, 0x2C, 221);
+pub const FOCUS_WAIT_BORDER: Color32 = rgba(0xEE, 0xB3, 0x5A, 72);
+pub const FOCUS_OK_DOT: Color32 = Color32::from_rgb(0x64, 0xDD, 0xB5);
+pub const FOCUS_BADGE_DONE_BG: Color32 = Color32::from_rgb(0x16, 0x37, 0x34);
+pub const FOCUS_BADGE_DONE_BORDER: Color32 = Color32::from_rgb(0x32, 0x59, 0x58);
+pub const MOUNTAIN_FAR: Color32 = rgba(0x4E, 0x5A, 0xA8, 66);
+pub const MOUNTAIN_MID: Color32 = rgba(0x2F, 0x35, 0x6F, 128);
+pub const MOUNTAIN_NEAR: Color32 = rgba(0x1B, 0x1E, 0x42, 196);
+pub const STAR_DOT: Color32 = rgba(0xEE, 0xEC, 0xFF, 150);
+
 // ── Radii & spacing ────────────────────────────────────────────────────────
 pub const RADIUS_PANEL: u8 = 10;
+pub const RADIUS_FOCUS_CARD: u8 = 16;
 pub const RADIUS_PILL: u8 = 8;
 pub const RADIUS_CHIP: u8 = 6;
-pub const GAP: f32 = 6.0;
-pub const TITLE_BAR_H: f32 = 38.0;
-pub const STATUS_BAR_H: f32 = 24.0;
+pub const GAP: f32 = 14.0;
+pub const TITLE_BAR_H: f32 = 44.0;
+pub const STATUS_BAR_H: f32 = 26.0;
+pub const RAIL_W: f32 = 50.0;
 pub const LEFT_PANEL_W: f32 = 224.0;
-pub const RIGHT_PANEL_W: f32 = 322.0;
+pub const RIGHT_PANEL_W: f32 = 328.0;
 pub const AUTO_COLLAPSE_W: f32 = 680.0;
+
+pub fn folder_color(name: &str) -> Color32 {
+    match name {
+        "crates" | "runtime" => PURPLE,
+        "src" | "context" => Color32::from_rgb(0x6C, 0xE2, 0xC3),
+        "docs" | "app" => Color32::from_rgb(0xEF, 0xB7, 0x76),
+        "scripts" => Color32::from_rgb(0xEE, 0x8C, 0xBB),
+        _ => Color32::from_rgb(0x7D, 0xAC, 0xFF),
+    }
+}
+
+pub fn file_icon_color(path: &str) -> Color32 {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".rs") {
+        Color32::from_rgb(0xFF, 0x98, 0x6F)
+    } else if lower.ends_with(".toml") {
+        Color32::from_rgb(0xED, 0x98, 0x6E)
+    } else if lower.ends_with(".md") {
+        Color32::from_rgb(0x6B, 0xAE, 0xFF)
+    } else if lower.ends_with(".lock") {
+        Color32::from_rgb(0xD7, 0xAE, 0x70)
+    } else if lower.ends_with("ignore") {
+        Color32::from_rgb(0xED, 0x80, 0x5E)
+    } else {
+        TEXT_MUTED
+    }
+}
 
 pub fn ui_font(size: f32) -> FontId {
     FontId::proportional(size)
