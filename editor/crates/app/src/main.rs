@@ -348,12 +348,20 @@ struct AppState {
     extensions: extensions::ExtensionsState,
     hub: models_ui::HubState,
     backend_badge_rect: Option<Rect>,
+    has_folder: bool,
 }
 
 impl AppState {
     fn new(root: PathBuf, host_addr: String, token: String) -> Self {
-        let git_map = git_status(&root);
-        let entries = scan_workspace(&root, &git_map).unwrap_or_default();
+        let cli_args: Vec<String> = std::env::args().collect();
+        let empty_mode = cli_args.iter().any(|a| a == "--empty");
+        let (git_map, entries) = if empty_mode {
+            (HashMap::new(), Vec::new())
+        } else {
+            let gm = git_status(&root);
+            let es = scan_workspace(&root, &gm).unwrap_or_default();
+            (gm, es)
+        };
         let backend = MockAgentBackend::default();
 
         let initial_task = String::new();
@@ -362,7 +370,6 @@ impl AppState {
 
         let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
         let mut extensions_state = extensions::ExtensionsState::new(&root);
-        let cli_args: Vec<String> = std::env::args().collect();
         for w in cli_args.windows(2) {
             if w[0] == "--select-ext" {
                 extensions_state.selected_id = Some(w[1].clone());
@@ -375,7 +382,11 @@ impl AppState {
         };
         let hub_addr = host_addr.clone();
         let hub_tok = token.clone();
-        let open_log = format!("[wininfer-ide] opened {}\n", root.display());
+        let open_log = if empty_mode {
+            "[wininfer-ide] empty window ready\n".to_string()
+        } else {
+            format!("[wininfer-ide] opened {}\n", root.display())
+        };
         let mut app = Self {
             root,
             entries,
@@ -511,9 +522,10 @@ impl AppState {
                 cli_args.iter().any(|a| a == "--models"),
             ),
             backend_badge_rect: None,
+            has_folder: !empty_mode,
         };
 
-        let no_auto_open = std::env::args().any(|a| a == "--no-auto-open");
+        let no_auto_open = empty_mode || std::env::args().any(|a| a == "--no-auto-open");
         if !no_auto_open {
             if let Some(first) = app
                 .entries
@@ -570,6 +582,7 @@ impl AppState {
     fn open_project_folder(&mut self, dir: PathBuf) {
         self.record_recent_project(&dir);
         self.root = dir;
+        self.has_folder = true;
         self.tabs.clear();
         self.active_tab = None;
         self.collapsed_dirs.clear();
@@ -603,9 +616,9 @@ impl AppState {
 
     fn spawn_empty_window(&mut self) {
         match std::env::current_exe() {
-            Ok(exe) => match Command::new(exe).arg(&self.root).arg("--no-auto-open").spawn() {
+            Ok(exe) => match Command::new(exe).arg("--empty").spawn() {
                 Ok(_) => {
-                    self.status_msg = "Launched clean new window".to_string();
+                    self.status_msg = "Launched empty new window".to_string();
                 }
                 Err(e) => {
                     self.status_msg = format!("New window failed: {e}");
@@ -1060,16 +1073,20 @@ impl AppState {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.root.display().to_string());
-        let sys_prompt = format!(
-            "You are WinInfer, a concise local coding agent. Opened project folder: {} ({}). Top-level items: {}.",
-            proj_name,
-            self.root.display(),
-            if top_entries.is_empty() {
-                "none".to_string()
-            } else {
-                top_entries.join(", ")
-            }
-        );
+        let sys_prompt = if !self.has_folder {
+            "You are WinInfer, a concise local coding agent. No project folder is currently open.".to_string()
+        } else {
+            format!(
+                "You are WinInfer, a concise local coding agent. Opened project folder: {} ({}). Top-level items: {}.",
+                proj_name,
+                self.root.display(),
+                if top_entries.is_empty() {
+                    "none".to_string()
+                } else {
+                    top_entries.join(", ")
+                }
+            )
+        };
         let packed = pack_context(&PackInput {
             system_prompt: sys_prompt,
             repo_map,
@@ -2389,7 +2406,9 @@ impl eframe::App for AppState {
                     if ui
                         .add(
                             egui::Label::new(
-                                RichText::new(if !self.git_map.is_empty() || hunk_files > 0 {
+                                RichText::new(if !self.has_folder {
+                                    "No folder"
+                                } else if !self.git_map.is_empty() || hunk_files > 0 {
                                     "main*"
                                 } else {
                                     "main"
@@ -2865,6 +2884,64 @@ impl eframe::App for AppState {
                                     });
                                 });
 
+                                // VS Code-style empty state when launched via File -> New Window (--empty)
+                                if !self.has_folder {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new("NO FOLDER OPENED")
+                                            .font(theme::ui_font(10.0))
+                                            .strong()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("You have not yet opened a folder.")
+                                            .font(theme::ui_font(11.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Open Folder")
+                                                    .font(theme::ui_font(11.5))
+                                                    .color(theme::ACCENT_PILL_TEXT),
+                                            )
+                                            .fill(self.theme_preset.accent_color())
+                                            .min_size(egui::vec2(ui.available_width(), 28.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        if let Some(dir) =
+                                            win32_snap::pick_folder("Open Project Folder")
+                                        {
+                                            self.open_project_folder(dir);
+                                        }
+                                    }
+                                    if !self.recent_projects.is_empty() {
+                                        ui.add_space(12.0);
+                                        ui.label(
+                                            RichText::new("RECENT")
+                                                .font(theme::ui_font(9.5))
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                        ui.add_space(2.0);
+                                        let recents = self.recent_projects.clone();
+                                        for rdir in recents {
+                                            let rname = rdir
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| rdir.display().to_string());
+                                            if ui
+                                                .selectable_label(false, truncate_chars(&rname, 22))
+                                                .on_hover_text(rdir.display().to_string())
+                                                .clicked()
+                                            {
+                                                self.open_project_folder(rdir);
+                                            }
+                                        }
+                                    }
+                                } else {
                                 // VS Code-style bold uppercase project root row
                                 let proj_name = self
                                     .root
@@ -3126,6 +3203,7 @@ impl eframe::App for AppState {
                                                 .color(theme::REMOVED),
                                         );
                                     });
+                                }
                                 }
                                 // Collapsible OUTLINE & TIMELINE sections (Figma Make `App.tsx`)
                                 let active_syms: Vec<String> = self
