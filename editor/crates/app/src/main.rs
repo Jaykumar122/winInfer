@@ -2,6 +2,7 @@
 //! Zero hardcoded colors outside `theme.rs`; zero raw unicode icons outside `icons.rs`.
 
 mod agent;
+mod dev_tools;
 mod focus_view;
 mod icons;
 mod sys_stats;
@@ -320,6 +321,7 @@ struct AppState {
     word_wrap: bool,
     show_minimap: bool,
     show_line_numbers: bool,
+    dev_tools: dev_tools::DevToolsState,
 }
 
 impl AppState {
@@ -446,6 +448,7 @@ impl AppState {
             word_wrap: false,
             show_minimap: true,
             show_line_numbers: true,
+            dev_tools: dev_tools::DevToolsState::default(),
         };
 
         if let Some(first) = app
@@ -603,6 +606,86 @@ impl AppState {
                 .spawn();
         }
         self.status_msg = format!("Opened terminal at {}", self.root.display());
+    }
+
+    fn trim_trailing_whitespace(&mut self) {
+        if let Some(idx) = self.active_tab {
+            let tab = &mut self.tabs[idx];
+            let trimmed: String = tab
+                .text_shadow
+                .split('\n')
+                .map(|line| line.trim_end_matches([' ', '\t', '\r']))
+                .collect::<Vec<_>>()
+                .join("\n");
+            tab.text_shadow = trimmed;
+            tab.shadow_dirty = true;
+            tab.cached_galley = None;
+            tab.sync_from_shadow();
+            self.status_msg = "Trimmed trailing whitespace".to_string();
+        }
+    }
+
+    fn convert_line_endings(&mut self, to_crlf: bool) {
+        if let Some(idx) = self.active_tab {
+            let tab = &mut self.tabs[idx];
+            let lf = tab.text_shadow.replace("\r\n", "\n");
+            tab.text_shadow = if to_crlf {
+                lf.replace('\n', "\r\n")
+            } else {
+                lf
+            };
+            tab.shadow_dirty = true;
+            tab.cached_galley = None;
+            tab.sync_from_shadow();
+            self.status_msg = if to_crlf {
+                "Converted line endings to CRLF".to_string()
+            } else {
+                "Converted line endings to LF".to_string()
+            };
+        }
+    }
+
+    fn format_active_file(&mut self) {
+        let Some(idx) = self.active_tab else {
+            return;
+        };
+        let path = self.tabs[idx].path.clone();
+        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            self.save_active();
+            let _ = Command::new("rustfmt").arg(&path).output();
+            self.reload_active_file();
+            self.status_msg = "Formatted with rustfmt".to_string();
+        } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let tab = &mut self.tabs[idx];
+            match dev_tools::format_json(&tab.text_shadow, true) {
+                Ok(pretty) => {
+                    tab.text_shadow = pretty;
+                    tab.shadow_dirty = true;
+                    tab.cached_galley = None;
+                    tab.sync_from_shadow();
+                    self.status_msg = "Formatted JSON".to_string();
+                }
+                Err(e) => {
+                    self.status_msg = format!("JSON format error: {e}");
+                }
+            }
+        } else {
+            self.status_msg = "No formatter for this file type".to_string();
+        }
+    }
+
+    fn reload_active_file(&mut self) {
+        if let Some(idx) = self.active_tab {
+            let path = self.tabs[idx].path.clone();
+            if let Ok(content) = open_utf8_file(&path) {
+                let tab = &mut self.tabs[idx];
+                tab.buffer = TextBuffer::new(&content);
+                tab.text_shadow = content;
+                tab.shadow_dirty = false;
+                tab.cached_galley = None;
+                self.status_msg = format!("Reloaded {}", tab.rel_path);
+            }
+        }
     }
 
     fn save_active(&mut self) {
@@ -927,6 +1010,7 @@ impl AppState {
             self.show_quick_open = false;
             self.show_goto_line = false;
             self.show_settings = false;
+            self.dev_tools.open = false;
             self.agent_focus_mode = false;
         }
         if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::Z)) {
@@ -997,6 +1081,8 @@ impl AppState {
             if let Some(dir) = win32_snap::pick_folder("Open Folder") {
                 self.open_project_folder(dir);
             }
+        } else if shift && ctx.input(|i| i.key_pressed(Key::T)) {
+            self.dev_tools.open = !self.dev_tools.open;
         } else if shift && ctx.input(|i| i.key_pressed(Key::M)) {
             self.agent_focus_mode = !self.agent_focus_mode;
         } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
@@ -1063,6 +1149,22 @@ impl AppState {
             "Save all files" => self.save_all(),
             "Reveal active file in Explorer" => self.reveal_active_in_explorer(),
             "Open external terminal" => self.open_external_terminal(),
+            "Open developer tools" => self.dev_tools.open = true,
+            "Trim trailing whitespace" => self.trim_trailing_whitespace(),
+            "Convert line endings to LF" => self.convert_line_endings(false),
+            "Convert line endings to CRLF" => self.convert_line_endings(true),
+            "Format active file" => self.format_active_file(),
+            "Reload active file" => self.reload_active_file(),
+            "Close all tabs" => {
+                self.tabs.clear();
+                self.active_tab = None;
+            }
+            "New folder..." => {
+                self.left_panel_open = true;
+                self.left_tab = LeftTab::Files;
+                self.new_entry_kind = Some(true);
+                self.new_entry_name.clear();
+            }
             "Toggle minimap" => self.show_minimap = !self.show_minimap,
             "Toggle line numbers" => self.show_line_numbers = !self.show_line_numbers,
             "Find & replace" => self.show_find = !self.show_find,
@@ -1402,6 +1504,67 @@ impl eframe::App for AppState {
                                 if ui.button("Refresh Explorer").clicked() {
                                     ui.close_menu();
                                     self.refresh_workspace();
+                                }
+                            },
+                        );
+
+                        ui.menu_button(
+                            RichText::new("Tools")
+                                .font(theme::ui_font(12.0))
+                                .color(theme::TEXT_BODY),
+                            |ui| {
+                                if ui.button("Developer Tools...   Ctrl+Shift+T").clicked() {
+                                    ui.close_menu();
+                                    self.dev_tools.open = true;
+                                }
+                                ui.separator();
+                                if ui.button("Format Active File").clicked() {
+                                    ui.close_menu();
+                                    self.format_active_file();
+                                }
+                                if ui.button("Trim Trailing Whitespace").clicked() {
+                                    ui.close_menu();
+                                    self.trim_trailing_whitespace();
+                                }
+                                if ui.button("Convert to LF").clicked() {
+                                    ui.close_menu();
+                                    self.convert_line_endings(false);
+                                }
+                                if ui.button("Convert to CRLF").clicked() {
+                                    ui.close_menu();
+                                    self.convert_line_endings(true);
+                                }
+                                ui.separator();
+                                if ui.button("Copy File Path").clicked() {
+                                    ui.close_menu();
+                                    if let Some(idx) = self.active_tab {
+                                        ctx.copy_text(self.tabs[idx].path.display().to_string());
+                                        self.status_msg = "Copied file path".to_string();
+                                    }
+                                }
+                                if ui.button("Copy Relative Path").clicked() {
+                                    ui.close_menu();
+                                    if let Some(idx) = self.active_tab {
+                                        ctx.copy_text(self.tabs[idx].rel_path.clone());
+                                        self.status_msg = "Copied relative path".to_string();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("New Folder...").clicked() {
+                                    ui.close_menu();
+                                    self.left_panel_open = true;
+                                    self.left_tab = LeftTab::Files;
+                                    self.new_entry_kind = Some(true);
+                                    self.new_entry_name.clear();
+                                }
+                                if ui.button("Reload Active File").clicked() {
+                                    ui.close_menu();
+                                    self.reload_active_file();
+                                }
+                                if ui.button("Close All Tabs").clicked() {
+                                    ui.close_menu();
+                                    self.tabs.clear();
+                                    self.active_tab = None;
                                 }
                             },
                         );
@@ -3772,6 +3935,14 @@ impl eframe::App for AppState {
                 "Save all files",
                 "Reveal active file in Explorer",
                 "Open external terminal",
+                "Open developer tools",
+                "Format active file",
+                "Trim trailing whitespace",
+                "Convert line endings to LF",
+                "Convert line endings to CRLF",
+                "Reload active file",
+                "Close all tabs",
+                "New folder...",
                 "Zoom in",
                 "Zoom out",
                 "Reset zoom",
@@ -3892,6 +4063,9 @@ impl eframe::App for AppState {
                     }
                 });
         }
+
+        let active_txt = self.active_tab.map(|i| self.tabs[i].text_shadow.as_str());
+        self.dev_tools.show(ctx, active_txt);
     }
 }
 
