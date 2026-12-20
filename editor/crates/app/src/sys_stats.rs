@@ -239,6 +239,14 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
         {
             let mut prev = imp::read_cpu_times();
             let mut pdh = imp::PdhMonitor::new();
+            // Seed RAM immediately and take a quick 200ms warm delta so CPU/GPU/SSD
+            // don't sit at 0% on startup.
+            let initial_ram = imp::read_ram_pct();
+            if let Ok(mut g) = bg.lock() {
+                g.ram_pct = initial_ram;
+                push_sample(&mut g.ram_hist, initial_ram / 100.0);
+            }
+            thread::sleep(Duration::from_millis(200));
 
             loop {
                 if !bg_active.load(Ordering::Relaxed) {

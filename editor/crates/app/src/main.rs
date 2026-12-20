@@ -903,6 +903,7 @@ impl AppState {
         }
         self.chat_input.clear();
         self.agent_task = question.clone();
+        self.agent_fresh = false;
         self.agent_status = AgentStatus::Working;
         self.plan_steps = self.backend.plan(&question);
 
@@ -2781,44 +2782,49 @@ impl eframe::App for AppState {
                                         .layout(Layout::left_to_right(Align::Center)),
                                 );
                                 bar_ui.spacing_mut().item_spacing.x = 4.0;
-                                let timer_lbl = if self.pomo_running {
-                                    format!("Focus  {mins:02}:{secs:02}  ||")
-                                } else {
-                                    format!("Focus  {mins:02}:{secs:02}  ▶")
-                                };
-                                if bar_ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(timer_lbl)
-                                                .font(theme::code_font(10.5))
-                                                .color(theme::TEXT_PRIMARY),
-                                        )
-                                        .fill(theme::FOCUS_BTN_GLASS)
-                                        .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT))
-                                        .corner_radius(CornerRadius::same(7)),
+                                let timer_lbl = format!("Focus  {mins:02}:{secs:02}");
+                                let timer_btn = bar_ui.add(
+                                    egui::Button::new(
+                                        RichText::new(format!("{timer_lbl}   "))
+                                            .font(theme::code_font(10.5))
+                                            .color(theme::TEXT_PRIMARY),
                                     )
-                                    .clicked()
-                                {
+                                    .fill(theme::FOCUS_BTN_GLASS)
+                                    .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT))
+                                    .corner_radius(CornerRadius::same(7)),
+                                );
+                                let ic_rect = Rect::from_center_size(
+                                    egui::pos2(timer_btn.rect.right() - 10.0, timer_btn.rect.center().y),
+                                    egui::vec2(10.0, 10.0),
+                                );
+                                icons::paint_icon(
+                                    bar_ui.painter(),
+                                    ic_rect,
+                                    if self.pomo_running {
+                                        Icon::Pause
+                                    } else {
+                                        Icon::Play
+                                    },
+                                    theme::TEXT_PRIMARY,
+                                );
+                                if timer_btn.clicked() {
                                     self.pomo_running = !self.pomo_running;
                                     self.pomo_last_tick = std::time::Instant::now();
                                 }
                                 if total_s != 1500
-                                    && bar_ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("↺")
-                                                    .font(theme::ui_font(11.0))
-                                                    .color(theme::TEXT_PRIMARY),
-                                            )
-                                            .fill(theme::FOCUS_BTN_GLASS)
-                                            .stroke(Stroke::new(
-                                                0.6_f32,
-                                                theme::GLASS_BORDER_BRIGHT,
-                                            ))
-                                            .corner_radius(CornerRadius::same(7)),
-                                        )
-                                        .on_hover_text("Reset timer")
-                                        .clicked()
+                                    && icon_button(
+                                        &mut bar_ui,
+                                        Icon::History,
+                                        22.0,
+                                        11.0,
+                                        theme::FOCUS_BTN_GLASS,
+                                        theme::GLASS_FILL_HOVER,
+                                        Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT),
+                                        theme::TEXT_PRIMARY,
+                                        7.0,
+                                    )
+                                    .on_hover_text("Reset timer")
+                                    .clicked()
                                 {
                                     self.pomo_running = false;
                                     self.pomo_remaining_s = 25.0 * 60.0;
@@ -3325,6 +3331,28 @@ impl eframe::App for AppState {
                                     .id_salt("agent_scroll")
                                     .max_height((ui.available_height() - 148.0).max(80.0))
                                     .show(ui, |ui| {
+                                        if self.agent_fresh {
+                                            ui.add_space(40.0);
+                                            ui.vertical_centered(|ui| {
+                                                draw_icon(ui, Icon::Sparkles, 24.0, theme::PURPLE);
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    RichText::new("What would you like to work on?")
+                                                        .font(theme::ui_font(14.0))
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Ask a question or pick a slash command below.",
+                                                    )
+                                                    .font(theme::ui_font(11.5))
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+                                            return;
+                                        }
                                         // Figma Make `.bubble` user prompt bubble
                                         egui::Frame::new()
                                             .fill(theme::BUBBLE_BG)

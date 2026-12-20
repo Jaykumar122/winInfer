@@ -417,19 +417,23 @@ pub fn paint_landscape_card(ctx: &egui::Context, painter: &egui::Painter, rect: 
             rgba(255, 255, 255, 185),
         );
     }
+    // Draw exact concave mountain silhouettes as vertical quads down to rect.bottom().
     let layer = |pts: &[(f32, f32)], col: Color32| {
-        let mut poly: Vec<egui::Pos2> = pts
-            .iter()
-            .map(|&(nx, ny)| {
-                egui::pos2(
-                    rect.left() + nx * rect.width(),
-                    rect.top() + (ny / 112.0) * rect.height(),
-                )
-            })
-            .collect();
-        poly.push(egui::pos2(rect.right(), rect.bottom()));
-        poly.push(egui::pos2(rect.left(), rect.bottom()));
-        p.add(egui::Shape::convex_polygon(poly, col, Stroke::NONE));
+        let mut mesh = egui::Mesh::default();
+        for w in pts.windows(2) {
+            let x0 = rect.left() + w[0].0 * rect.width();
+            let y0 = rect.top() + (w[0].1 / 112.0) * rect.height();
+            let x1 = rect.left() + w[1].0 * rect.width();
+            let y1 = rect.top() + (w[1].1 / 112.0) * rect.height();
+            let base = mesh.vertices.len() as u32;
+            mesh.colored_vertex(egui::pos2(x0, y0), col);
+            mesh.colored_vertex(egui::pos2(x1, y1), col);
+            mesh.colored_vertex(egui::pos2(x1, rect.bottom()), col);
+            mesh.colored_vertex(egui::pos2(x0, rect.bottom()), col);
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base, base + 2, base + 3);
+        }
+        p.add(egui::Shape::mesh(mesh));
     };
     layer(
         &[(0.0, 79.0), (0.19, 56.0), (0.32, 70.0), (0.55, 39.0), (0.78, 71.0), (1.0, 38.0)],
@@ -447,6 +451,34 @@ pub fn paint_landscape_card(ctx: &egui::Context, painter: &egui::Painter, rect: 
         &[(0.0, 63.0), (0.13, 77.0), (0.42, 94.0), (0.79, 88.0), (1.0, 68.0)],
         Color32::from_rgb(0x19, 0x19, 0x4B),
     );
+    // Crisp foreground pine-tree silhouette (`#111337`) matching Figma Make `<Landscape />`.
+    let pine_col = Color32::from_rgb(0x11, 0x13, 0x37);
+    let ridge_y = |nx: f32| -> f32 {
+        let segs: &[(f32, f32)] = &[(0.0, 63.0), (0.13, 77.0), (0.42, 94.0), (0.79, 88.0), (1.0, 68.0)];
+        for w in segs.windows(2) {
+            if nx >= w[0].0 && nx <= w[1].0 {
+                let t = (nx - w[0].0) / (w[1].0 - w[0].0).max(0.0001);
+                return w[0].1 + (w[1].1 - w[0].1) * t;
+            }
+        }
+        88.0
+    };
+    for i in 0..38 {
+        let nx = (i as f32 + 0.5) / 38.0;
+        let base_y = rect.top() + (ridge_y(nx) / 112.0) * rect.height();
+        let h = rect.height() * (0.09 + ((i * 37) % 10) as f32 * 0.012);
+        let hw = (rect.width() / 90.0).max(2.0);
+        let cx = rect.left() + nx * rect.width();
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx, base_y - h),
+                egui::pos2(cx + hw, base_y + 2.0),
+                egui::pos2(cx - hw, base_y + 2.0),
+            ],
+            pine_col,
+            Stroke::NONE,
+        ));
+    }
 }
 
 /// Paints the cached 128x80 atmospheric backdrop matching the selected Figma Make theme.
