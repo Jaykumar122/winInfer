@@ -272,7 +272,7 @@ pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
         HeaderStat {
             label: "CPU",
             value: format!("{:.0}%", snap.cpu_pct),
-            width: 110.0,
+            width: 118.0,
             hist: &snap.cpu_hist,
             color: theme::SPARK_CPU,
             tip: format!("CPU utilization: {:.1}%", snap.cpu_pct),
@@ -280,7 +280,7 @@ pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
         HeaderStat {
             label: "RAM",
             value: ram_label,
-            width: 156.0,
+            width: 174.0,
             hist: &snap.ram_hist,
             color: theme::SPARK_RAM,
             tip: format!(
@@ -291,7 +291,7 @@ pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
         HeaderStat {
             label: "GPU",
             value: gpu_label,
-            width: 116.0,
+            width: 122.0,
             hist: &snap.gpu_hist,
             color: theme::SPARK_GPU,
             tip: format!("GPU 3D utilization (all engines summed): {:.1}%", snap.gpu_pct),
@@ -405,7 +405,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
                     .layout(Layout::top_down(Align::Min)),
             );
             left_ui.spacing_mut().item_spacing.y = 9.0;
-            left_ui.add_space(4.0);
+            left_ui.add_space(10.0);
 
             // Line 1: Sparkles + "Agent Focus" + Status pill badge
             left_ui.horizontal(|ui| {
@@ -639,33 +639,99 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                         ui.add_space(8.0);
                                         egui::Frame::new()
                                             .fill(theme::DARK_CODE_BOX)
-                                            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
+                                            .stroke(Stroke::new(0.8_f32, app.theme_preset.border_color()))
                                             .corner_radius(CornerRadius::same(6))
                                             .inner_margin(Margin::symmetric(12, 8))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(&perm.command)
-                                                        .font(theme::code_font(12.5))
-                                                        .color(theme::TEXT_PRIMARY),
-                                                );
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    draw_icon(
+                                                        ui,
+                                                        Icon::ChevronRight,
+                                                        12.0,
+                                                        app.theme_preset.purple_color(),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&perm.command)
+                                                            .font(theme::code_font(12.5))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            let is_copied = app
+                                                                .copied_cmd_until
+                                                                .map(|t| {
+                                                                    std::time::Instant::now() < t
+                                                                })
+                                                                .unwrap_or(false);
+                                                            if icon_button(
+                                                                ui,
+                                                                if is_copied {
+                                                                    Icon::Check
+                                                                } else {
+                                                                    Icon::Copy
+                                                                },
+                                                                20.0,
+                                                                12.0,
+                                                                Color32::TRANSPARENT,
+                                                                theme::GLASS_FILL_HOVER,
+                                                                Stroke::NONE,
+                                                                if is_copied {
+                                                                    theme::SUCCESS
+                                                                } else {
+                                                                    theme::TEXT_MUTED
+                                                                },
+                                                                4.0,
+                                                            )
+                                                            .on_hover_text(if is_copied {
+                                                                "Copied!"
+                                                            } else {
+                                                                "Copy command"
+                                                            })
+                                                            .clicked()
+                                                            {
+                                                                ui.ctx().copy_text(
+                                                                    perm.command.clone(),
+                                                                );
+                                                                app.copied_cmd_until = Some(
+                                                                    std::time::Instant::now()
+                                                                        + std::time::Duration::from_millis(1500),
+                                                                );
+                                                                ui.ctx().request_repaint_after(
+                                                                    std::time::Duration::from_millis(1550),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
                                             });
                                         ui.add_space(10.0);
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Allow once")
-                                                            .font(theme::ui_font(12.0))
-                                                            .color(theme::ACCENT_PILL_TEXT),
-                                                    )
-                                                    .fill(app.theme_preset.accent_color())
-                                                    .stroke(Stroke::NONE)
-                                                    .corner_radius(CornerRadius::same(6)),
-                                                )
-                                                .clicked()
-                                            {
+                                            let (allow_r, allow_resp) = ui.allocate_exact_size(
+                                                egui::vec2(82.0, 28.0),
+                                                Sense::click(),
+                                            );
+                                            theme::paint_glow_pill(
+                                                ui.painter(),
+                                                allow_r,
+                                                6,
+                                                app.theme_preset,
+                                                allow_resp.hovered(),
+                                            );
+                                            ui.painter().text(
+                                                allow_r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "Allow once",
+                                                theme::ui_font(12.0),
+                                                theme::ACCENT_PILL_TEXT,
+                                            );
+                                            if allow_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            if allow_resp.clicked() {
                                                 decision = Some(PermissionDecision::AllowOnce);
                                             }
                                             if ui
@@ -676,8 +742,9 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                             .color(theme::TEXT_PRIMARY),
                                                     )
                                                     .fill(theme::GLASS_FILL_STRONG)
-                                                    .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
-                                                    .corner_radius(CornerRadius::same(6)),
+                                                    .stroke(Stroke::new(0.8_f32, app.theme_preset.border_color()))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .min_size(egui::vec2(64.0, 28.0)),
                                                 )
                                                 .clicked()
                                             {
@@ -691,8 +758,10 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                                 .font(theme::ui_font(12.0))
                                                                 .color(theme::REMOVED),
                                                         )
-                                                        .fill(Color32::TRANSPARENT)
-                                                        .stroke(Stroke::NONE),
+                                                        .fill(theme::GLASS_FILL_STRONG)
+                                                        .stroke(Stroke::new(0.8_f32, theme::FOCUS_DIFF_MINUS_BAR))
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .min_size(egui::vec2(58.0, 28.0)),
                                                     )
                                                     .clicked()
                                                 {
@@ -811,10 +880,10 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                         bottom: 16,
                     })
                     .show(ui, |ui| {
-                        // Composer (`.focused .composer`)
+                        // Composer (`.focused .composer` with crisp theme-matched gradient accent border)
                         egui::Frame::new()
                             .fill(theme::DARK_CODE_BOX)
-                            .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
+                            .stroke(Stroke::new(1.2_f32, app.theme_preset.purple_color()))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::symmetric(14, 10))
                             .show(ui, |ui| {
@@ -949,19 +1018,30 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                         });
 
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if icon_button(
-                                                ui,
+                                            let (send_r, send_resp) = ui.allocate_exact_size(
+                                                egui::vec2(32.0, 30.0),
+                                                Sense::click(),
+                                            );
+                                            theme::paint_glow_pill(
+                                                ui.painter(),
+                                                send_r,
+                                                8,
+                                                app.theme_preset,
+                                                send_resp.hovered(),
+                                            );
+                                            paint_icon(
+                                                ui.painter(),
+                                                Rect::from_center_size(
+                                                    send_r.center(),
+                                                    egui::vec2(15.0, 15.0),
+                                                ),
                                                 Icon::ArrowUp,
-                                                30.0,
-                                                15.0,
-                                                app.theme_preset.accent_color(),
-                                                app.theme_preset.purple_color(),
-                                                Stroke::NONE,
-                                                theme::TEXT_PRIMARY,
-                                                8.0,
-                                            )
-                                            .on_hover_text("Send")
-                                            .clicked()
+                                                theme::ACCENT_PILL_TEXT,
+                                            );
+                                            if send_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            if send_resp.on_hover_text("Send").clicked()
                                             {
                                                 app.send_chat();
                                             }
@@ -1020,16 +1100,16 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
             ui.set_width(panel_w);
             ui.set_height(total_h);
 
-            // Inspector tab bar (`focus.css` .inspect-tabs)
+            // Inspector tab bar (`focus.css` .inspect-tabs with vector icons)
             let (tb_rect, _) = ui.allocate_exact_size(egui::vec2(panel_w, tab_bar_h), Sense::hover());
             let files_label = format!("Files  {hunk_files}");
             let tabs = [
-                (FocusRightTab::LiveDiff, "Live diff"),
-                (FocusRightTab::Terminal, "Terminal"),
-                (FocusRightTab::Files, files_label.as_str()),
+                (FocusRightTab::LiveDiff, Icon::FileCode, "Live diff"),
+                (FocusRightTab::Terminal, Icon::ChevronRight, "Terminal"),
+                (FocusRightTab::Files, Icon::Files, files_label.as_str()),
             ];
             let mut x = tb_rect.left() + 20.0;
-            for (tab, label) in tabs {
+            for (tab, icon, label) in tabs {
                 let active = app.focus_right_tab == tab;
                 let text_col = if active {
                     app.theme_preset.purple_color()
@@ -1042,9 +1122,11 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                     text_col,
                 );
                 let tw = galley.size().x;
+                let icon_w = 18.0;
+                let item_w = icon_w + tw;
                 let hit_rect = Rect::from_min_size(
                     egui::pos2(x - 6.0, tb_rect.top()),
-                    egui::vec2(tw + 12.0, tab_bar_h),
+                    egui::vec2(item_w + 12.0, tab_bar_h),
                 );
                 let resp = ui.interact(hit_rect, ui.id().with(("insp_tab", label)), Sense::click());
                 if resp.hovered() {
@@ -1053,18 +1135,27 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                 if resp.clicked() {
                     app.focus_right_tab = tab;
                 }
+                paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        egui::pos2(x + 6.5, tb_rect.center().y),
+                        egui::vec2(13.0, 13.0),
+                    ),
+                    icon,
+                    text_col,
+                );
                 let ty = tb_rect.center().y - galley.size().y * 0.5;
-                ui.painter().galley(egui::pos2(x, ty), galley, text_col);
+                ui.painter().galley(egui::pos2(x + icon_w, ty), galley, text_col);
                 if active {
                     ui.painter().line_segment(
                         [
                             egui::pos2(x, tb_rect.bottom() - 1.5),
-                            egui::pos2(x + tw, tb_rect.bottom() - 1.5),
+                            egui::pos2(x + item_w, tb_rect.bottom() - 1.5),
                         ],
                         Stroke::new(2.0_f32, app.theme_preset.purple_color()),
                     );
                 }
-                x += tw + 24.0;
+                x += item_w + 24.0;
             }
             ui.painter().line_segment(
                 [egui::pos2(tb_rect.left(), tb_rect.bottom()), egui::pos2(tb_rect.right(), tb_rect.bottom())],

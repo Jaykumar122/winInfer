@@ -118,10 +118,12 @@ impl AgentBackend for MockAgentBackend {
                 state: StepState::Done,
             },
             PlanStep {
-                title: format!(
-                    "Apply edit for: {}",
-                    task.chars().take(28).collect::<String>()
-                ),
+                title: if task.to_ascii_lowercase().contains("guard") {
+                    "Add empty-model guard".to_string()
+                } else {
+                    let s: String = task.chars().take(36).collect();
+                    format!("Apply edit: {s}")
+                },
                 tool_detail: "edit lib.rs +4 -1".to_string(),
                 state: StepState::Done,
             },

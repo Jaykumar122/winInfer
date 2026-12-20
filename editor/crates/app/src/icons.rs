@@ -355,11 +355,24 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(-0.16, 0.14), p(0.16, 0.14)], thin);
         }
         Icon::Palette => {
-            painter.circle_stroke(c, s * 0.62, st);
-            painter.circle_filled(p(-0.24, -0.22), s * 0.10, color);
-            painter.circle_filled(p(0.14, -0.30), s * 0.10, color);
-            painter.circle_filled(p(0.32, 0.04), s * 0.10, color);
-            painter.circle_filled(p(-0.24, 0.18), s * 0.10, color);
+            // Clean artist palette ring with thumb hole at bottom-right.
+            let segs = 14usize;
+            let mut pts = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let a = (i as f32 / segs as f32) * TAU;
+                // Indent bottom-right lobe for classic palette silhouette
+                let r = if (0.3..1.4).contains(&a) {
+                    s * 0.48
+                } else {
+                    s * 0.72
+                };
+                pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+            }
+            painter.add(egui::Shape::closed_line(pts, st));
+            painter.circle_filled(p(-0.28, -0.22), s * 0.11, color);
+            painter.circle_filled(p(0.10, -0.34), s * 0.11, color);
+            painter.circle_filled(p(0.32, 0.02), s * 0.11, color);
+            painter.circle_stroke(p(-0.18, 0.24), s * 0.13, thin);
         }
     }
 }

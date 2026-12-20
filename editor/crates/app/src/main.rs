@@ -1345,14 +1345,23 @@ impl eframe::App for AppState {
             ctx.request_repaint_after(std::time::Duration::from_millis(1200));
         }
 
-        // Cached smooth gradient backdrop filling full window (no banding, no white edge sliver)
+        // Focus mode uses solid base color (exact Figma `.focused` look, zero corner notch);
+        // Normal IDE mode uses the cached smooth gradient backdrop.
         let full_rect = ctx.screen_rect();
-        theme::paint_backdrop_preset(
-            ctx,
-            &ctx.layer_painter(egui::LayerId::background()),
-            full_rect,
-            self.theme_preset,
-        );
+        if self.agent_focus_mode {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                full_rect,
+                CornerRadius::ZERO,
+                self.theme_preset.palette().0,
+            );
+        } else {
+            theme::paint_backdrop_preset(
+                ctx,
+                &ctx.layer_painter(egui::LayerId::background()),
+                full_rect,
+                self.theme_preset,
+            );
+        }
 
         // 1. Custom Frameless Title Bar (Focus Mode exact Image 3 header vs Normal Mode IDE header)
         if self.agent_focus_mode {
