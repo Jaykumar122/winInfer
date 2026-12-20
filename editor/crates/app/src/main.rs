@@ -3994,7 +3994,7 @@ impl eframe::App for AppState {
                                     .max_height((ui.available_height() - 148.0).max(80.0))
                                     .show(ui, |ui| {
                                         if self.agent_fresh {
-                                            ui.add_space(40.0);
+                                            ui.add_space(36.0);
                                             ui.vertical_centered(|ui| {
                                                 draw_icon(ui, Icon::Sparkles, 24.0, theme::PURPLE);
                                                 ui.add_space(8.0);
@@ -4012,6 +4012,50 @@ impl eframe::App for AppState {
                                                     .font(theme::ui_font(11.5))
                                                     .color(theme::TEXT_MUTED),
                                                 );
+                                                ui.add_space(12.0);
+                                                let st = self.hub.status.state.as_str();
+                                                let is_loading = matches!(st, "starting" | "loading") || self.hub.busy;
+                                                let is_ready = self.hub.status.reachable && matches!(st, "ready" | "generating");
+                                                if is_ready {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "LLM Ready · {}",
+                                                                if self.hub.status.mock {
+                                                                    "Mock"
+                                                                } else {
+                                                                    "Qwen4"
+                                                                }
+                                                            ))
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::SUCCESS),
+                                                        );
+                                                        if ui.small_button("Unload").clicked() {
+                                                            self.hub.post_control("/control/stop", serde_json::json!({}));
+                                                        }
+                                                    });
+                                                } else if is_loading {
+                                                    ui.label(
+                                                        RichText::new("Loading LLM...")
+                                                            .font(theme::ui_font(11.5))
+                                                            .color(theme::WARNING),
+                                                    );
+                                                } else {
+                                                    let btn = ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new("Load LLM")
+                                                                .font(theme::ui_font(12.0))
+                                                                .strong()
+                                                                .color(theme::ACCENT_PILL_TEXT),
+                                                        )
+                                                        .fill(self.theme_preset.accent_color())
+                                                        .corner_radius(CornerRadius::same(7))
+                                                        .min_size(egui::vec2(124.0, 30.0)),
+                                                    );
+                                                    if btn.clicked() {
+                                                        self.hub.quick_load_first(&mut self.selected_model);
+                                                    }
+                                                }
                                             });
                                             return;
                                         }
@@ -4589,6 +4633,23 @@ impl eframe::App for AppState {
                                                             self.hub.refresh_local_models();
                                                         }
                                                     });
+                                                if (!self.hub.status.reachable
+                                                    || matches!(self.hub.status.state.as_str(), "stopped" | "error"))
+                                                    && ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Load LLM")
+                                                                    .font(theme::ui_font(10.0))
+                                                                    .color(theme::ACCENT_PILL_TEXT),
+                                                            )
+                                                            .fill(self.theme_preset.accent_color())
+                                                            .min_size(egui::vec2(0.0, 22.0)),
+                                                        )
+                                                        .on_hover_text("Load local LLM (Qwen4)")
+                                                        .clicked()
+                                                {
+                                                    self.hub.quick_load_first(&mut self.selected_model);
+                                                }
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {

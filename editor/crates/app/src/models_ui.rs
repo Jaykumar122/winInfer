@@ -332,6 +332,23 @@ impl HubState {
         self.post_control("/control/load", payload);
     }
 
+    /// One-click helper to auto-start host and load the first compatible local model.
+    pub fn quick_load_first(&mut self, selected_model: &mut String) {
+        self.ensure_host_running();
+        let target = self
+            .local_models
+            .iter()
+            .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported")
+            .cloned();
+        if let Some(m) = target {
+            *selected_model = m.id.clone();
+            self.load_local(&m);
+        } else {
+            self.refresh_local_models();
+            self.show_models_tab = true;
+        }
+    }
+
     pub fn load_local(&mut self, model: &LocalModel) {
         self.ensure_host_running();
         self.busy = true;

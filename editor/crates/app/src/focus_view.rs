@@ -588,6 +588,38 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                             .font(theme::ui_font(12.0))
                                             .color(theme::TEXT_MUTED),
                                     );
+                                    ui.add_space(14.0);
+                                    let st = app.hub.status.state.as_str();
+                                    let is_loading = matches!(st, "starting" | "loading") || app.hub.busy;
+                                    let is_ready = app.hub.status.reachable && matches!(st, "ready" | "generating");
+                                    if is_ready {
+                                        ui.label(
+                                            RichText::new("LLM Ready")
+                                                .font(theme::ui_font(11.5))
+                                                .color(theme::SUCCESS),
+                                        );
+                                    } else if is_loading {
+                                        ui.label(
+                                            RichText::new("Loading LLM...")
+                                                .font(theme::ui_font(11.5))
+                                                .color(theme::WARNING),
+                                        );
+                                    } else if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Load LLM")
+                                                    .font(theme::ui_font(12.5))
+                                                    .strong()
+                                                    .color(theme::ACCENT_PILL_TEXT),
+                                            )
+                                            .fill(app.theme_preset.accent_color())
+                                            .corner_radius(CornerRadius::same(7))
+                                            .min_size(egui::vec2(132.0, 32.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.hub.quick_load_first(&mut app.selected_model);
+                                    }
                                 });
                             }
                             let step_count = app.plan_steps.len();
