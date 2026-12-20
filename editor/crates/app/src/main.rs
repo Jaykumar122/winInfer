@@ -1074,8 +1074,12 @@ impl AppState {
                 .unwrap_or_default();
             !fname.is_empty() && q_low.contains(&fname)
         });
+        let active_tab_small = self.active_tab.is_some_and(|idx| {
+            self.tabs[idx].buffer.len_bytes() <= 24_000
+        });
         let needs_file_ctx = self.attach_file_ctx
             || active_name_mentioned
+            || active_tab_small
             || question.starts_with("/fix")
             || question.starts_with("/test")
             || question.starts_with("/explain")
@@ -1089,6 +1093,11 @@ impl AppState {
             || q_low.contains("write ")
             || q_low.contains("implement")
             || q_low.contains("create ")
+            || q_low.contains("make ")
+            || q_low.contains("build ")
+            || q_low.contains("style")
+            || q_low.contains("css")
+            || q_low.contains("html")
             || q_low.contains("add ")
             || q_low.contains("edit ")
             || q_low.contains("modify")
@@ -1153,7 +1162,7 @@ impl AppState {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.root.display().to_string());
-        let edit_protocol = "CRITICAL: When you edit or create files, ALWAYS wrap your code in an <edit> block (do NOT reply with only a markdown code fence):\n<edit path=\"relative/path\">\n<<<<<<< SEARCH\nexact old lines from the file\n=======\nreplacement lines\n>>>>>>> REPLACE\n</edit>\nRules: path is relative to the open folder; SEARCH must match the existing file text verbatim (include enough context to be unique); leave SEARCH empty only when creating a new file; emit one block per change. Briefly explain the change after the blocks.";
+        let edit_protocol = "CRITICAL: Do NOT emit <read_file> or any tool-call tags (you have no read tool; the open file is already attached above when available). When you edit or create files, ALWAYS wrap your code in an <edit> block (do NOT reply with only a markdown code fence):\n<edit path=\"relative/path\">\n<<<<<<< SEARCH\nexact old lines from the file\n=======\nreplacement lines\n>>>>>>> REPLACE\n</edit>\nRules: path is relative to the open folder; SEARCH must match the existing file text verbatim (include enough context to be unique); leave SEARCH empty ONLY when creating a new file; emit one block per change. Briefly explain the change after the blocks.";
         let sys_prompt = if !self.has_folder {
             "You are WinInfer, a concise coding agent. No folder open.".to_string()
         } else if top_entries.is_empty() {
