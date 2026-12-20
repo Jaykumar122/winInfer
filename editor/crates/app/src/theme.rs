@@ -385,6 +385,14 @@ impl ThemePreset {
     pub fn end_color(self) -> Color32 {
         self.palette().2
     }
+
+    pub fn warn_color(self) -> Color32 {
+        match self {
+            Self::Twilight => Color32::from_rgb(0xF5, 0xBD, 0x6C),
+            Self::Lagoon => Color32::from_rgb(0xF0, 0xC6, 0x74),
+            Self::Rosewood => Color32::from_rgb(0xFF, 0xCE, 0x82),
+        }
+    }
 }
 
 /// Re-applies egui's theme visuals with the selected Figma Make preset tokens.

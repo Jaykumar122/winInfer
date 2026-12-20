@@ -6,6 +6,7 @@ mod dev_tools;
 mod extensions;
 mod focus_view;
 mod icons;
+mod models_ui;
 mod sys_stats;
 mod theme;
 mod win32_snap;
@@ -341,6 +342,8 @@ struct AppState {
     agent_fresh: bool,
     denied_perm: Option<PermissionRequest>,
     extensions: extensions::ExtensionsState,
+    hub: models_ui::HubState,
+    backend_badge_rect: Option<Rect>,
 }
 
 impl AppState {
@@ -369,6 +372,8 @@ impl AppState {
         } else {
             LeftTab::Files
         };
+        let hub_addr = host_addr.clone();
+        let hub_tok = token.clone();
         let mut app = Self {
             root,
             entries,
@@ -512,6 +517,12 @@ impl AppState {
             agent_fresh: false,
             denied_perm: None,
             extensions: extensions_state,
+            hub: models_ui::HubState::new(
+                hub_addr,
+                hub_tok,
+                cli_args.iter().any(|a| a == "--models"),
+            ),
+            backend_badge_rect: None,
         };
 
         if let Some(first) = app
@@ -1028,6 +1039,9 @@ impl AppState {
             temperature: 0.0,
             stream: true,
         };
+        if !self.hub.host_token.is_empty() {
+            self.bearer_token = self.hub.host_token.clone();
+        }
         let addr = self.host_addr.clone();
         let token = if self.bearer_token.is_empty() {
             None
@@ -1121,6 +1135,8 @@ impl AppState {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.run_menu_open {
                 self.run_menu_open = false;
+            } else if self.hub.show_backend_popover {
+                self.hub.show_backend_popover = false;
             } else if self.show_themes_modal {
                 self.show_themes_modal = false;
             } else if self.show_review_modal {
@@ -1137,6 +1153,8 @@ impl AppState {
                 self.dev_tools.open = false;
             } else if self.show_find {
                 self.show_find = false;
+            } else if self.hub.show_models_tab {
+                self.hub.show_models_tab = false;
             } else if self.extensions.selected_id.is_some() {
                 self.extensions.selected_id = None;
             } else if self.agent_focus_mode {
@@ -1352,6 +1370,7 @@ impl eframe::App for AppState {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chat();
         self.poll_command();
+        self.hub.poll();
         self.handle_shortcuts(ctx);
 
         if !self.snap_hook_installed {
@@ -1397,6 +1416,8 @@ impl eframe::App for AppState {
         if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
             // 120 FPS responsive streaming while LLM/command output is active.
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
+        } else if self.hub.is_active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else if show_gauges {
             ctx.request_repaint_after(std::time::Duration::from_millis(1200));
         }
@@ -2386,12 +2407,63 @@ impl eframe::App for AppState {
                             self.show_review_modal = !self.show_review_modal;
                         }
                         ui.add_space(6.0);
+                        let bk_label = if self.hub.status.tok_s_last > 0.0 && self.hub.status.reachable {
+                            format!("{} · {:.1} tok/s", self.hub.status.short_label(), self.hub.status.tok_s_last)
+                        } else {
+                            self.hub.status.short_label().to_string()
+                        };
+                        let bk_col = if !self.hub.status.reachable {
+                            theme::TEXT_MUTED
+                        } else if self.hub.status.state == "ready" {
+                            theme::SUCCESS
+                        } else if self.hub.status.state == "error" {
+                            theme::REMOVED
+                        } else {
+                            self.theme_preset.warn_color()
+                        };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(bk_label)
+                                        .font(theme::ui_font(10.5))
+                                        .color(bk_col),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Open Models Hub / Backend control")
+                            .clicked()
+                        {
+                            self.hub.show_models_tab = true;
+                            self.hub.refresh_local_models();
+                        }
+                        if let Some(ref dl) = self.hub.status.active_download {
+                            if !dl.done && dl.error.is_none() && dl.total_bytes > 0 {
+                                let pct = (dl.bytes_done as f64 / dl.total_bytes as f64 * 100.0) as u32;
+                                let mb = dl.speed_bps as f64 / (1024.0 * 1024.0);
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{pct}% · {mb:.1} MB/s"))
+                                                .font(theme::ui_font(10.5))
+                                                .color(self.theme_preset.purple_color()),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_text("View download in Models Hub")
+                                    .clicked()
+                                {
+                                    self.hub.show_models_tab = true;
+                                }
+                            }
+                        }
+                        ui.add_space(6.0);
                         if ui
                             .add(
                                 egui::Label::new(
                                     RichText::new("WinInfer")
                                         .font(theme::ui_font(10.5))
-                                        .color(theme::PURPLE),
+                                        .color(self.theme_preset.purple_color()),
                                 )
                                 .sense(Sense::click()),
                             )
@@ -3799,6 +3871,11 @@ impl eframe::App for AppState {
                                                     .strong()
                                                     .color(theme::TEXT_PRIMARY),
                                             );
+                                            self.backend_badge_rect = Some(models_ui::render_backend_badge(
+                                                &mut self.hub,
+                                                ui,
+                                                self.theme_preset,
+                                            ));
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
@@ -4216,28 +4293,67 @@ impl eframe::App for AppState {
                                                         if ui
                                                             .selectable_value(
                                                                 &mut self.selected_model,
-                                                                "qwen4-35b-a3b-q4km".to_string(),
-                                                                "Qwen4 Q4_K_M (21 tok/s)",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.model_tok_per_s = 21.0;
-                                                        }
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.selected_model,
                                                                 "mock-qwen4".to_string(),
-                                                                "Mock Local",
+                                                                "Mock Local (CI)",
                                                             )
                                                             .clicked()
                                                         {
-                                                            self.model_tok_per_s = 21.0;
+                                                            self.hub.start_mock();
+                                                        }
+                                                        let locals = self.hub.local_models.clone();
+                                                        for m in locals.iter().filter(|x| {
+                                                            (x.role == "model" || x.role == "shard")
+                                                                && x.compat != "unsupported"
+                                                        }) {
+                                                            let tag = format!("{} [{}]", truncate_chars(&m.id, 30), m.fit);
+                                                            if ui
+                                                                .selectable_value(
+                                                                    &mut self.selected_model,
+                                                                    m.id.clone(),
+                                                                    tag,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.hub.load_local(m);
+                                                            }
+                                                        }
+                                                        ui.separator();
+                                                        if ui.button("Browse Hugging Face…").clicked() {
+                                                            self.hub.show_models_tab = true;
+                                                            self.hub.refresh_local_models();
+                                                        }
+                                                        if ui.button("Manage models").clicked() {
+                                                            self.hub.show_models_tab = true;
+                                                            self.hub.refresh_local_models();
                                                         }
                                                     });
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
-                                                        if icon_button(
+                                                        if self.active_stream_rx.is_some() {
+                                                            if icon_button(
+                                                                ui,
+                                                                Icon::Close,
+                                                                24.0,
+                                                                12.0,
+                                                                theme::CLOSE_HOVER,
+                                                                theme::REMOVED_STRIPE,
+                                                                Stroke::NONE,
+                                                                theme::ACCENT_PILL_TEXT,
+                                                                12.0,
+                                                            )
+                                                            .on_hover_text("Stop generation")
+                                                            .clicked()
+                                                            {
+                                                                if let Some(ref rid) = self.active_req_id {
+                                                                    let bk = HostBackend::new(
+                                                                        self.host_addr.clone(),
+                                                                        (!self.bearer_token.is_empty()).then(|| self.bearer_token.clone()),
+                                                                    );
+                                                                    let _ = bk.cancel(rid);
+                                                                }
+                                                            }
+                                                        } else if icon_button(
                                                             ui,
                                                             Icon::ArrowUp,
                                                             24.0,
@@ -4559,6 +4675,56 @@ impl eframe::App for AppState {
                                         );
                                     }
                                 }
+                                // Docked Models Hub tab (mirrors Extensions details pattern)
+                                if self.hub.show_models_tab {
+                                    let fr = egui::Frame::new()
+                                        .fill(theme::GLASS_FILL_STRONG)
+                                        .corner_radius(CornerRadius {
+                                            nw: 5,
+                                            ne: 5,
+                                            sw: 0,
+                                            se: 0,
+                                        })
+                                        .inner_margin(Margin::symmetric(10, 5))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                draw_icon(
+                                                    ui,
+                                                    Icon::Cpu,
+                                                    11.0,
+                                                    self.theme_preset.purple_color(),
+                                                );
+                                                ui.label(
+                                                    RichText::new("Models")
+                                                        .font(theme::ui_font(12.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                if icon_button(
+                                                    ui,
+                                                    Icon::Close,
+                                                    16.0,
+                                                    10.0,
+                                                    egui::Color32::TRANSPARENT,
+                                                    theme::GLASS_FILL_ACTIVE,
+                                                    Stroke::NONE,
+                                                    theme::TEXT_MUTED,
+                                                    4.0,
+                                                )
+                                                .on_hover_text("Close Models tab")
+                                                .clicked()
+                                                {
+                                                    self.hub.show_models_tab = false;
+                                                }
+                                            });
+                                        });
+                                    let tr = fr.response.rect;
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(tr.min, egui::vec2(tr.width(), 2.0)),
+                                        CornerRadius::ZERO,
+                                        self.theme_preset.purple_color(),
+                                    );
+                                }
                                 // Docked VS Code Extension Details tab (updates in-place, never jumps!)
                                 if let Some(sel_id) = self.extensions.selected_id.clone() {
                                     let ext_title = self
@@ -4694,7 +4860,14 @@ impl eframe::App for AppState {
                         };
                     }
 
-                    if self.extensions.selected_id.is_some() {
+                    if self.hub.show_models_tab {
+                        models_ui::render_models_tab(
+                            &mut self.hub,
+                            ui,
+                            self.theme_preset,
+                            &mut self.selected_model,
+                        );
+                    } else if self.extensions.selected_id.is_some() {
                         let (ext_act, ext_msg, ext_cmd) =
                             extensions::render_extension_details_panel(
                                 &mut self.extensions,
@@ -6224,6 +6397,10 @@ impl eframe::App for AppState {
                 self.status_msg = "Rejected all hunks".to_string();
                 self.show_review_modal = false;
             }
+        }
+
+        if let Some(anchor) = self.backend_badge_rect {
+            models_ui::render_backend_popover(&mut self.hub, ctx, self.theme_preset, anchor);
         }
 
         let active_txt = self.active_tab.map(|i| self.tabs[i].text_shadow.as_str());

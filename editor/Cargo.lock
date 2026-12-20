@@ -175,6 +175,7 @@ dependencies = [
  "editor-core",
  "eframe",
  "llm",
+ "serde_json",
  "syntax",
  "workspace",
 ]
