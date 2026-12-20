@@ -46,6 +46,7 @@ pub enum Icon {
     SidebarLeft,
     PanelBottom,
     FolderPlus,
+    Palette,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -353,6 +354,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(0.0, -0.02), p(0.0, 0.30)], thin);
             painter.line_segment([p(-0.16, 0.14), p(0.16, 0.14)], thin);
         }
+        Icon::Palette => {
+            painter.circle_stroke(c, s * 0.62, st);
+            painter.circle_filled(p(-0.24, -0.22), s * 0.10, color);
+            painter.circle_filled(p(0.14, -0.30), s * 0.10, color);
+            painter.circle_filled(p(0.32, 0.04), s * 0.10, color);
+            painter.circle_filled(p(-0.24, 0.18), s * 0.10, color);
+        }
     }
 }
 
@@ -360,6 +368,26 @@ pub fn draw_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     paint_icon(ui.painter(), rect, icon, color);
     resp
+}
+
+/// Paints Figma Make's signature two-tone folded ribbon "W" WinInfer logo mark.
+pub fn paint_wininfer_logo(painter: &egui::Painter, rect: Rect, front: Color32, back: Color32) {
+    let px = |nx: f32, ny: f32| {
+        pos2(rect.left() + nx * rect.width(), rect.top() + ny * rect.height())
+    };
+    let quad = |a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), col: Color32| {
+        painter.add(egui::Shape::convex_polygon(
+            vec![px(a.0, a.1), px(b.0, b.1), px(c.0, c.1), px(d.0, d.1)],
+            col,
+            Stroke::NONE,
+        ));
+    };
+    // Back diagonal strokes (slightly deeper violet `#8061fb`)
+    quad((0.22, 0.94), (0.37, 0.94), (0.62, 0.06), (0.47, 0.06), back);
+    quad((0.63, 0.94), (0.78, 0.94), (0.98, 0.06), (0.83, 0.06), back);
+    // Front diagonal strokes (brighter lavender `#a78bff`)
+    quad((0.02, 0.06), (0.18, 0.06), (0.37, 0.94), (0.22, 0.94), front);
+    quad((0.44, 0.06), (0.59, 0.06), (0.78, 0.94), (0.63, 0.94), front);
 }
 
 #[allow(clippy::too_many_arguments)]

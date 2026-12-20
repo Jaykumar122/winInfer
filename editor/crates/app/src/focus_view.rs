@@ -21,11 +21,8 @@ pub(crate) fn render_agent_focus(app: &mut AppState, ui: &mut Ui) {
     let gap = theme::GAP;
     let is_wide = avail_w >= 860.0;
 
-    // ── Row 1: Hero Banner (~124px, layered alpine twilight mountains) ──────
-    if render_hero_banner(app, ui) {
-        app.agent_focus_mode = false;
-        return;
-    }
+    // ── Row 1: Hero Banner (~120px, unobstructed alpine twilight artwork) ──
+    render_hero_banner(app, ui);
 
     ui.add_space(gap);
 
@@ -145,7 +142,49 @@ pub(crate) fn paint_alpine_silhouette(p: &egui::Painter, rect: Rect) {
     );
 }
 
-/// Renders Figma Make's 4-column `.stats` area-sparkline card (used in Right Agent Panel).
+/// Draws a smooth vertical-gradient filled area sparkline matching Image 2 / Image 3.
+fn paint_gradient_sparkline(
+    p: &egui::Painter,
+    rect: Rect,
+    samples: &VecDeque<f32>,
+    color: Color32,
+) {
+    let n = samples.len();
+    let pts: Vec<egui::Pos2> = if n >= 2 {
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let x = rect.left() + (i as f32 / (n - 1) as f32) * rect.width();
+                // Keep subtle visual lift even near 0% so the glowing line & fill stay crisp.
+                let y = rect.bottom() - 2.0 - v.clamp(0.0, 1.0) * (rect.height() - 4.0);
+                egui::pos2(x, y)
+            })
+            .collect()
+    } else {
+        vec![
+            egui::pos2(rect.left(), rect.bottom() - 3.0),
+            egui::pos2(rect.right(), rect.bottom() - 3.0),
+        ]
+    };
+
+    let top_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 100);
+    let bot_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    for w in pts.windows(2) {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(w[0], top_col);
+        mesh.colored_vertex(w[1], top_col);
+        mesh.colored_vertex(egui::pos2(w[1].x, rect.bottom()), bot_col);
+        mesh.colored_vertex(egui::pos2(w[0].x, rect.bottom()), bot_col);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    p.add(egui::Shape::mesh(mesh));
+    p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
+}
+
+/// Renders Figma Make's 4-column `.stats` area-sparkline card (Image 2, Right Agent Panel).
 pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
     let snap = app.sys_stats.lock().unwrap();
     let ssd_str = if snap.ssd_mb_s >= 1000.0 {
@@ -160,17 +199,17 @@ pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
         ("CPU", &cpu_s, &snap.cpu_hist, theme::SPARK_CPU),
         ("RAM", &ram_s, &snap.ram_hist, theme::SPARK_RAM),
         ("GPU", &gpu_s, &snap.gpu_hist, theme::SPARK_GPU),
-        ("SSD", &ssd_str, &snap.ssd_hist, theme::SPARK_DISK),
+        ("Disk", &ssd_str, &snap.ssd_hist, theme::SPARK_DISK),
     ];
 
     egui::Frame::new()
         .fill(theme::DARK_CODE_BOX)
         .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(4, 8))
+        .inner_margin(Margin::symmetric(4, 10))
         .show(ui, |ui| {
             let w = ui.available_width();
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 42.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 46.0), Sense::hover());
             let col_w = w / 4.0;
             let p = ui.painter();
             for (ci, (lbl, val, samples, col)) in cols.iter().enumerate() {
@@ -180,106 +219,84 @@ pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
                 );
                 if ci > 0 {
                     p.line_segment(
-                        [egui::pos2(cr.left(), cr.top()), egui::pos2(cr.left(), cr.bottom())],
+                        [egui::pos2(cr.left(), cr.top() + 2.0), egui::pos2(cr.left(), cr.bottom() - 2.0)],
                         Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
                     );
                 }
                 p.text(
-                    egui::pos2(cr.left() + 8.0, cr.top() + 2.0),
+                    egui::pos2(cr.left() + 8.0, cr.top() + 1.0),
                     egui::Align2::LEFT_TOP,
                     lbl,
-                    theme::ui_font(10.0),
+                    theme::ui_font(10.5),
                     theme::TEXT_MUTED,
                 );
                 p.text(
-                    egui::pos2(cr.right() - 8.0, cr.top() + 2.0),
+                    egui::pos2(cr.right() - 8.0, cr.top() + 1.0),
                     egui::Align2::RIGHT_TOP,
                     val,
                     theme::code_font(10.5),
                     theme::TEXT_PRIMARY,
                 );
                 let sr = Rect::from_min_max(
-                    egui::pos2(cr.left() + 7.0, cr.top() + 17.0),
-                    egui::pos2(cr.right() - 7.0, cr.bottom() - 2.0),
+                    egui::pos2(cr.left() + 7.0, cr.top() + 19.0),
+                    egui::pos2(cr.right() - 7.0, cr.bottom() - 1.0),
                 );
-                if samples.len() >= 2 {
-                    let mut pts: Vec<egui::Pos2> = samples
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| {
-                            let x = sr.left() + (i as f32 / (samples.len() - 1) as f32) * sr.width();
-                            let y = sr.bottom() - 1.0 - v.clamp(0.0, 1.0) * (sr.height() - 2.0);
-                            egui::pos2(x, y)
-                        })
-                        .collect();
-                    p.add(egui::Shape::line(pts.clone(), Stroke::new(1.4_f32, *col)));
-                    let fill_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 34);
-                    pts.push(egui::pos2(sr.right(), sr.bottom()));
-                    pts.push(egui::pos2(sr.left(), sr.bottom()));
-                    p.add(egui::Shape::convex_polygon(pts, fill_col, Stroke::NONE));
-                } else {
-                    p.line_segment(
-                        [egui::pos2(sr.left(), sr.bottom() - 2.0), egui::pos2(sr.right(), sr.bottom() - 2.0)],
-                        Stroke::new(1.2_f32, *col),
-                    );
-                }
+                paint_gradient_sparkline(p, sr, samples, *col);
             }
         });
 }
 
-fn draw_area_sparkline(
-    ui: &mut Ui,
-    label: &str,
-    value_text: &str,
-    samples: &VecDeque<f32>,
-    color: Color32,
-) {
-    let (row_r, _) = ui.allocate_exact_size(egui::vec2(88.0, 26.0), Sense::hover());
-    let p = ui.painter();
-    p.text(
-        egui::pos2(row_r.left(), row_r.top() + 2.0),
-        egui::Align2::LEFT_TOP,
-        label,
-        theme::ui_font(10.0),
-        theme::TEXT_MUTED,
+/// Renders Figma Make's compact inline `CPU 8% ~~~ | RAM 57% ~~~ | GPU 3% ~~~` metrics
+/// inside the Agent Focus header bar (Image 3). Ordered left-to-right even inside a right-aligned bar.
+pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
+    let total_w = 108.0 * 3.0 + 14.0 * 2.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 22.0), Sense::hover());
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
     );
-    p.text(
-        egui::pos2(row_r.left(), row_r.bottom() - 1.0),
-        egui::Align2::LEFT_BOTTOM,
-        value_text,
-        theme::code_font(11.0),
-        theme::TEXT_PRIMARY,
-    );
-    let r = Rect::from_min_max(
-        egui::pos2(row_r.left() + 36.0, row_r.top() + 3.0),
-        egui::pos2(row_r.right(), row_r.bottom() - 2.0),
-    );
-    if samples.len() >= 2 {
-        let mut pts: Vec<egui::Pos2> = samples
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let x = r.left() + (i as f32 / (samples.len() - 1) as f32) * r.width();
-                let y = r.bottom() - 1.0 - v.clamp(0.0, 1.0) * (r.height() - 2.0);
-                egui::pos2(x, y)
-            })
-            .collect();
-        p.add(egui::Shape::line(pts.clone(), Stroke::new(1.5_f32, color)));
-        let fill_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30);
-        pts.push(egui::pos2(r.right(), r.bottom()));
-        pts.push(egui::pos2(r.left(), r.bottom()));
-        p.add(egui::Shape::convex_polygon(pts, fill_col, Stroke::NONE));
-    } else {
-        p.line_segment(
-            [egui::pos2(r.left(), r.bottom() - 2.0), egui::pos2(r.right(), r.bottom() - 2.0)],
-            Stroke::new(1.3_f32, color),
+    row_ui.spacing_mut().item_spacing.x = 0.0;
+    let snap = app.sys_stats.lock().unwrap();
+    let items: [(&str, String, &VecDeque<f32>, Color32); 3] = [
+        ("CPU", format!("{:.0}%", snap.cpu_pct), &snap.cpu_hist, theme::SPARK_CPU),
+        ("RAM", format!("{:.0}%", snap.ram_pct), &snap.ram_hist, theme::SPARK_RAM),
+        ("GPU", format!("{:.0}%", snap.gpu_pct), &snap.gpu_hist, theme::SPARK_GPU),
+    ];
+    for (idx, (lbl, val, hist, col)) in items.iter().enumerate() {
+        if idx > 0 {
+            let (dr, _) = row_ui.allocate_exact_size(egui::vec2(14.0, 20.0), Sense::hover());
+            row_ui.painter().line_segment(
+                [egui::pos2(dr.center().x, dr.top()), egui::pos2(dr.center().x, dr.bottom())],
+                Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+            );
+        }
+        let (sr, _) = row_ui.allocate_exact_size(egui::vec2(108.0, 22.0), Sense::hover());
+        let p = row_ui.painter();
+        p.text(
+            egui::pos2(sr.left(), sr.center().y),
+            egui::Align2::LEFT_CENTER,
+            lbl,
+            theme::ui_font(10.5),
+            theme::TEXT_MUTED,
         );
+        p.text(
+            egui::pos2(sr.left() + 26.0, sr.center().y),
+            egui::Align2::LEFT_CENTER,
+            val,
+            theme::code_font(10.5),
+            theme::TEXT_PRIMARY,
+        );
+        let graph_r = Rect::from_min_max(
+            egui::pos2(sr.left() + 58.0, sr.top() + 1.0),
+            egui::pos2(sr.right(), sr.bottom() - 1.0),
+        );
+        paint_gradient_sparkline(p, graph_r, hist, *col);
     }
 }
 
-/// Renders Figma Make's `.focus-banner` hero header card; returns `true` when Exit Focus is clicked.
-fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
-    let mut exit_clicked = false;
+/// Renders Figma Make's unobstructed `.focus-banner` hero header card (Image 3).
+fn render_hero_banner(app: &AppState, ui: &mut Ui) {
     let done_steps = app
         .plan_steps
         .iter()
@@ -324,15 +341,17 @@ fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
             let card_h = 84.0_f32;
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
-            // Lush atmospheric twilight alpine hero artwork + evergreens clipped to hero card
+            // Unobstructed twilight alpine mountain hero banner artwork clipped to rounded card
             let card_bg = row_rect.expand2(egui::vec2(24.0, 18.0));
-            theme::paint_alpine_hero(ui.ctx(), &ui.painter().with_clip_rect(card_bg), card_bg, app.theme_preset);
+            theme::paint_alpine_hero(
+                ui.ctx(),
+                &ui.painter().with_clip_rect(card_bg),
+                card_bg,
+                app.theme_preset,
+            );
 
-            // Right zone: inline sparkline stats + Exit Focus button
-            let exit_w = 122.0_f32;
-            let stats_w = if full_w >= 960.0 { 292.0 } else { 0.0 };
-            let right_total = exit_w + stats_w + if stats_w > 0.0 { 20.0 } else { 0.0 };
-            let left_w = (full_w - right_total - 20.0).max(200.0);
+            // Text zone on left third only (leaving the moon, peaks, and pines completely clear).
+            let left_w = (full_w * 0.44).clamp(300.0, 560.0);
 
             let left_rect = Rect::from_min_size(row_rect.min, egui::vec2(left_w, card_h));
             let mut left_ui = ui.new_child(
@@ -407,113 +426,8 @@ fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
                         .color(theme::TEXT_MUTED),
                 );
             });
-
-            // Inline Stats sparklines inside a crisp dark glass pill on banner right side
-            if stats_w > 0.0 {
-                let stats_rect = Rect::from_center_size(
-                    egui::pos2(row_rect.right() - exit_w - 22.0 - stats_w * 0.5, row_rect.center().y),
-                    egui::vec2(stats_w, 30.0),
-                );
-                let pill_rect = stats_rect.expand2(egui::vec2(10.0, 9.0));
-                ui.painter().rect_filled(
-                    pill_rect,
-                    CornerRadius::same(10),
-                    theme::DARK_RESOURCE_BG,
-                );
-                ui.painter().rect_stroke(
-                    pill_rect,
-                    CornerRadius::same(10),
-                    Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
-                    egui::StrokeKind::Inside,
-                );
-                let mut s_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(stats_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                s_ui.spacing_mut().item_spacing.x = 14.0;
-                let snap = app.sys_stats.lock().unwrap();
-                draw_area_sparkline(
-                    &mut s_ui,
-                    "CPU",
-                    &format!("{:.0}%", snap.cpu_pct),
-                    &snap.cpu_hist,
-                    theme::SPARK_CPU,
-                );
-                draw_area_sparkline(
-                    &mut s_ui,
-                    "RAM",
-                    &format!("{:.0}%", snap.ram_pct),
-                    &snap.ram_hist,
-                    theme::SPARK_RAM,
-                );
-                draw_area_sparkline(
-                    &mut s_ui,
-                    "GPU",
-                    &format!("{:.0}%", snap.gpu_pct),
-                    &snap.gpu_hist,
-                    theme::SPARK_GPU,
-                );
-                drop(snap);
-            }
-
-            // Exit Focus button (`focus.css` .exit-focus)
-            let exit_rect = Rect::from_center_size(
-                egui::pos2(row_rect.right() - exit_w * 0.5, row_rect.center().y),
-                egui::vec2(exit_w, 32.0),
-            );
-            let exit_resp = ui.interact(exit_rect, ui.id().with("exit_focus_btn"), Sense::click());
-            let bg = if exit_resp.hovered() {
-                theme::GLASS_FILL_SELECTED
-            } else {
-                theme::DARK_RESOURCE_BG
-            };
-            ui.painter()
-                .rect_filled(exit_rect, CornerRadius::same(7), bg);
-            ui.painter().rect_stroke(
-                exit_rect,
-                CornerRadius::same(7),
-                Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
-                egui::StrokeKind::Inside,
-            );
-            paint_icon(
-                ui.painter(),
-                Rect::from_center_size(
-                    egui::pos2(exit_rect.left() + 14.0, exit_rect.center().y),
-                    egui::vec2(13.0, 13.0),
-                ),
-                Icon::ArrowsMinimize,
-                theme::TEXT_PRIMARY,
-            );
-            ui.painter().text(
-                egui::pos2(exit_rect.left() + 26.0, exit_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                "Exit Focus",
-                theme::ui_font(12.0),
-                theme::TEXT_PRIMARY,
-            );
-            let esc_rect = Rect::from_center_size(
-                egui::pos2(exit_rect.right() - 18.0, exit_rect.center().y),
-                egui::vec2(26.0, 18.0),
-            );
-            ui.painter()
-                .rect_filled(esc_rect, CornerRadius::same(4), theme::KEY_BADGE_BG);
-            ui.painter().text(
-                esc_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Esc",
-                theme::ui_font(10.0),
-                theme::TEXT_MUTED,
-            );
-            if exit_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if exit_resp.clicked() {
-                exit_clicked = true;
-            }
         });
     let _ = fr;
-    exit_clicked
 }
 
 /// Renders Figma Make's left `.agent` card (`Agent activity` heading, vertical timeline line,

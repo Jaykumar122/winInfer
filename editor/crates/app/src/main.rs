@@ -1325,7 +1325,150 @@ impl eframe::App for AppState {
             self.theme_preset,
         );
 
-        // 1. Custom Frameless Title Bar (34px)
+        // 1. Custom Frameless Title Bar (Focus Mode exact Image 3 header vs Normal Mode IDE header)
+        if self.agent_focus_mode {
+            egui::TopBottomPanel::top("focus_title_bar")
+                .exact_height(50.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().inner_margin(Margin::symmetric(20, 4)))
+                .show(ctx, |ui| {
+                    let bar_rect = ui.max_rect();
+                    let header_full = Rect::from_min_max(
+                        full_rect.left_top(),
+                        egui::pos2(full_rect.right(), bar_rect.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(header_full, CornerRadius::ZERO, self.theme_preset.palette().0);
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(full_rect.left(), bar_rect.bottom()),
+                            egui::pos2(full_rect.right(), bar_rect.bottom()),
+                        ],
+                        Stroke::new(1.0_f32, self.theme_preset.border_color()),
+                    );
+                    let drag_resp = ui.interact(
+                        bar_rect,
+                        ui.id().with("focus_title_drag"),
+                        Sense::click_and_drag(),
+                    );
+                    if drag_resp.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if drag_resp.double_clicked() {
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                    }
+
+                    ui.horizontal_centered(|ui| {
+                        // Left: exact Image 1 ribbon "W" logo + WinInfer | git-branch main
+                        let (lr, _) =
+                            ui.allocate_exact_size(egui::vec2(26.0, 20.0), Sense::hover());
+                        icons::paint_wininfer_logo(
+                            ui.painter(),
+                            lr,
+                            self.theme_preset.purple_color(),
+                            self.theme_preset.accent_color(),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("WinInfer")
+                                .font(theme::ui_font(15.5))
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.add_space(6.0);
+                        let (dv, _) =
+                            ui.allocate_exact_size(egui::vec2(1.0, 18.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [dv.center_top(), dv.center_bottom()],
+                            Stroke::new(1.0_f32, self.theme_preset.border_color()),
+                        );
+                        ui.add_space(6.0);
+                        draw_icon(ui, Icon::GitBranch, 13.0, theme::TEXT_MUTED);
+                        ui.label(
+                            RichText::new("main")
+                                .font(theme::code_font(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+
+                        // Right: inline CPU/RAM/GPU sparklines + Palette icon + Exit Focus [Esc]
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let (exit_r, exit_resp) =
+                                ui.allocate_exact_size(egui::vec2(126.0, 32.0), Sense::click());
+                            let bg = if exit_resp.hovered() {
+                                theme::GLASS_FILL_SELECTED
+                            } else {
+                                theme::DARK_RESOURCE_BG
+                            };
+                            ui.painter().rect_filled(exit_r, CornerRadius::same(7), bg);
+                            ui.painter().rect_stroke(
+                                exit_r,
+                                CornerRadius::same(7),
+                                Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
+                                egui::StrokeKind::Inside,
+                            );
+                            icons::paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    egui::pos2(exit_r.left() + 14.0, exit_r.center().y),
+                                    egui::vec2(13.0, 13.0),
+                                ),
+                                Icon::ArrowsMinimize,
+                                theme::TEXT_PRIMARY,
+                            );
+                            ui.painter().text(
+                                egui::pos2(exit_r.left() + 26.0, exit_r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "Exit Focus",
+                                theme::ui_font(12.0),
+                                theme::TEXT_PRIMARY,
+                            );
+                            let esc_r = Rect::from_center_size(
+                                egui::pos2(exit_r.right() - 18.0, exit_r.center().y),
+                                egui::vec2(26.0, 18.0),
+                            );
+                            ui.painter().rect_filled(
+                                esc_r,
+                                CornerRadius::same(4),
+                                theme::KEY_BADGE_BG,
+                            );
+                            ui.painter().text(
+                                esc_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Esc",
+                                theme::ui_font(10.0),
+                                theme::TEXT_MUTED,
+                            );
+                            if exit_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if exit_resp.clicked() {
+                                self.agent_focus_mode = false;
+                            }
+
+                            if icon_button(
+                                ui,
+                                Icon::Palette,
+                                28.0,
+                                15.0,
+                                egui::Color32::TRANSPARENT,
+                                theme::WIN_CTRL_HOVER,
+                                Stroke::NONE,
+                                self.theme_preset.purple_color(),
+                                6.0,
+                            )
+                            .on_hover_text("Color Theme")
+                            .clicked()
+                            {
+                                self.show_themes_modal = !self.show_themes_modal;
+                            }
+
+                            focus_view::render_focus_header_stats(self, ui);
+                        });
+                    });
+                });
+        } else {
         egui::TopBottomPanel::top("title_bar")
             .exact_height(theme::TITLE_BAR_H)
             .show_separator_line(false)
@@ -1358,17 +1501,18 @@ impl eframe::App for AppState {
                 }
 
                 ui.horizontal_centered(|ui| {
-                    // Left logo + WinInfer
-                    egui::Frame::new()
-                        .fill(theme::ACCENT_PILL_BG)
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(4, 3))
-                        .show(ui, |ui| {
-                            draw_icon(ui, Icon::Sparkles, 13.0, theme::ACCENT_PILL_TEXT);
-                        });
+                    // Left exact two-tone folded ribbon "W" logo + WinInfer (Image 1)
+                    let (lr, _) = ui.allocate_exact_size(egui::vec2(24.0, 19.0), Sense::hover());
+                    icons::paint_wininfer_logo(
+                        ui.painter(),
+                        lr,
+                        self.theme_preset.purple_color(),
+                        self.theme_preset.accent_color(),
+                    );
+                    ui.add_space(2.0);
                     ui.label(
                         RichText::new("WinInfer")
-                            .font(theme::ui_font(13.5))
+                            .font(theme::ui_font(14.5))
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
@@ -1981,6 +2125,7 @@ impl eframe::App for AppState {
                     });
                 });
             });
+        }
 
         // 9. Status Bar (20px)
         let (hunk_files, hunk_add, hunk_rem) = hunk_totals(&self.pending_hunks);
@@ -3207,37 +3352,48 @@ impl eframe::App for AppState {
                 .show(ctx, |ui| {
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
-                        // Header: sparkles + "Agent" | status chip
-                        ui.horizontal(|ui| {
-                            draw_icon(ui, Icon::Sparkles, 15.0, theme::WARNING);
-                            ui.label(
-                                RichText::new("Agent")
-                                    .font(theme::ui_font(13.5))
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(
-                                    ui,
-                                    Icon::Scan,
-                                    22.0,
-                                    12.0,
-                                    egui::Color32::TRANSPARENT,
-                                    theme::WIN_CTRL_HOVER,
-                                    Stroke::NONE,
-                                    theme::TEXT_MUTED,
-                                    5.0,
-                                )
-                                .on_hover_text("Agent Focus Mode (Ctrl+Shift+Space)")
-                                .clicked()
-                                {
-                                    self.agent_focus_mode = true;
+                        // Exact Image 2 single-row header: Sparkles | Agent Context Checkpoints   + History
+                        let hdr_resp = ui.horizontal(|ui| {
+                            ui.set_height(30.0);
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            draw_icon(ui, Icon::Sparkles, 15.0, self.theme_preset.purple_color());
+                            let mut active_tab_rect: Option<Rect> = None;
+                            for (lbl, t) in [
+                                ("Agent", RightTab::Agent),
+                                ("Context", RightTab::Context),
+                                ("Checkpoints", RightTab::Checkpoints),
+                            ] {
+                                let act = self.right_tab == t;
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(lbl)
+                                            .font(theme::ui_font(12.0))
+                                            .strong()
+                                            .color(if act {
+                                                self.theme_preset.purple_color()
+                                            } else {
+                                                theme::TEXT_MUTED
+                                            }),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if act {
+                                    active_tab_rect = Some(resp.rect);
                                 }
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    self.right_tab = t;
+                                }
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 if icon_button(
                                     ui,
                                     Icon::History,
                                     22.0,
-                                    12.0,
+                                    13.0,
                                     egui::Color32::TRANSPARENT,
                                     theme::WIN_CTRL_HOVER,
                                     Stroke::NONE,
@@ -3254,7 +3410,7 @@ impl eframe::App for AppState {
                                     ui,
                                     Icon::Plus,
                                     22.0,
-                                    12.0,
+                                    13.0,
                                     egui::Color32::TRANSPARENT,
                                     theme::WIN_CTRL_HOVER,
                                     Stroke::NONE,
@@ -3268,69 +3424,27 @@ impl eframe::App for AppState {
                                     self.chat_history.clear();
                                     self.right_tab = RightTab::Agent;
                                 }
-                                let dot_col = match self.agent_status {
-                                    AgentStatus::Done => theme::SUCCESS,
-                                    AgentStatus::Waiting | AgentStatus::Working => theme::WARNING,
-                                    AgentStatus::Paused | AgentStatus::Fixing => theme::REMOVED,
-                                };
-                                theme::pill_frame(theme::GLASS_FILL_STRONG).show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (dr, _) = ui.allocate_exact_size(
-                                            egui::vec2(7.0, 7.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dr.center(), 3.2, dot_col);
-                                        ui.label(
-                                            RichText::new(self.agent_status.label())
-                                                .font(theme::ui_font(11.0))
-                                                .color(theme::TEXT_PRIMARY),
-                                        );
-                                    });
-                                });
                             });
+                            active_tab_rect
                         });
-                        ui.add_space(6.0);
-
-                        // 3 visible underline tabs: Agent | Context | Checkpoints
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            for (lbl, t) in [
-                                ("Agent", RightTab::Agent),
-                                ("Context", RightTab::Context),
-                                ("Checkpoints", RightTab::Checkpoints),
-                            ] {
-                                let act = self.right_tab == t;
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(lbl)
-                                            .font(theme::ui_font(11.5))
-                                            .strong()
-                                            .color(if act {
-                                                theme::TEXT_PRIMARY
-                                            } else {
-                                                theme::TEXT_DIM
-                                            }),
-                                    )
-                                    .sense(Sense::click()),
-                                );
-                                if act {
-                                    ui.painter().line_segment(
-                                        [
-                                            egui::pos2(resp.rect.left(), resp.rect.bottom() + 2.0),
-                                            egui::pos2(resp.rect.right(), resp.rect.bottom() + 2.0),
-                                        ],
-                                        Stroke::new(1.5_f32, theme::TEXT_PRIMARY),
-                                    );
-                                }
-                                if resp.hovered() {
-                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if resp.clicked() {
-                                    self.right_tab = t;
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
+                        let hdr_y = hdr_resp.response.rect.bottom() + 4.0;
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(hdr_resp.response.rect.left() - 6.0, hdr_y),
+                                egui::pos2(hdr_resp.response.rect.right() + 6.0, hdr_y),
+                            ],
+                            Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                        );
+                        if let Some(ar) = hdr_resp.inner {
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(ar.left(), hdr_y),
+                                    egui::pos2(ar.right(), hdr_y),
+                                ],
+                                Stroke::new(2.0_f32, self.theme_preset.purple_color()),
+                            );
+                        }
+                        ui.add_space(12.0);
 
                         match self.right_tab {
                             RightTab::Agent => {

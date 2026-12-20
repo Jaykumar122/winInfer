@@ -569,181 +569,13 @@ pub fn paint_bar_wash(painter: &egui::Painter, rect: Rect, preset: ThemePreset) 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-static ALPINE_HERO_TEX: Mutex<Option<(ThemePreset, egui::TextureHandle)>> = Mutex::new(None);
+static ALPINE_HERO_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
+const ALPINE_W: usize = 960;
+const ALPINE_H: usize = 320;
+const ALPINE_RGB: &[u8] = include_bytes!("../assets/alpine_hero.rgb");
 
-fn build_alpine_hero(w: usize, h: usize, preset: ThemePreset) -> ColorImage {
-    let mut pixels = vec![Color32::BLACK; w * h];
-    let (base, accent, end) = preset.palette();
-    let panel = preset.panel_color();
-    let purple = preset.purple_color();
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let smooth = |e0: f32, e1: f32, x: f32| {
-        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    let hash = |n: usize| -> f32 {
-        let x = ((n as f32 * 127.1 + 311.7).sin() * 43_758.547).fract();
-        x.abs()
-    };
-
-    // Ridge height helpers (normalized 0 = top, 1 = bottom)
-    let ridge_far = |nx: f32| -> f32 {
-        let peaks = [
-            (0.62, 0.30, 0.14),
-            (0.76, 0.18, 0.12),
-            (0.89, 0.28, 0.13),
-            (1.01, 0.22, 0.16),
-        ];
-        let mut hgt = 0.88_f32;
-        for (px, ph, pw) in peaks {
-            let d = (nx - px).abs();
-            let ridge = ph + (d / pw) * 0.72 + ((nx * 29.0 + px * 7.0).sin() * 0.025);
-            hgt = hgt.min(ridge);
-        }
-        hgt.clamp(0.16, 0.94)
-    };
-    let ridge_mid = |nx: f32| -> f32 {
-        let peaks = [(0.54, 0.44, 0.15), (0.70, 0.34, 0.13), (0.85, 0.40, 0.15), (0.98, 0.32, 0.14)];
-        let mut hgt = 0.96_f32;
-        for (px, ph, pw) in peaks {
-            let d = (nx - px).abs();
-            let ridge = ph + (d / pw) * 0.65 + ((nx * 41.0 + px * 5.0).cos() * 0.02);
-            hgt = hgt.min(ridge);
-        }
-        hgt.clamp(0.30, 0.98)
-    };
-    let ridge_near = |nx: f32| -> f32 {
-        0.78 + 0.10 * (nx * 4.5 + 1.2).sin() + 0.03 * (nx * 19.0).cos()
-    };
-
-    // Sky dusk palette driven by ThemePreset
-    let sky_top = (
-        lerp(panel.r() as f32, 24.0, 0.45),
-        lerp(panel.g() as f32, 22.0, 0.45),
-        lerp(panel.b() as f32, 68.0, 0.55),
-    );
-    let sky_mid = (
-        lerp(accent.r() as f32, 128.0, 0.35),
-        lerp(accent.g() as f32, 92.0, 0.30),
-        lerp(accent.b() as f32, 210.0, 0.45),
-    );
-    let sky_hor = match preset {
-        ThemePreset::Twilight => (228.0, 154.0, 202.0), // pink-lavender horizon
-        ThemePreset::Lagoon => (126.0, 220.0, 224.0),   // glacial cyan horizon
-        ThemePreset::Rosewood => (246.0, 166.0, 148.0), // warm rose-peach horizon
-    };
-    let moon_x = 0.61_f32;
-    let moon_y = 0.28_f32;
-    let aspect = w as f32 / h as f32;
-
-    for y in 0..h {
-        let ny = y as f32 / (h - 1) as f32;
-        for x in 0..w {
-            let nx = x as f32 / (w - 1) as f32;
-            // Sky gradient
-            let mut r;
-            let mut g;
-            let mut b;
-            if ny < 0.48 {
-                let t = ny / 0.48;
-                r = lerp(sky_top.0, sky_mid.0, t);
-                g = lerp(sky_top.1, sky_mid.1, t);
-                b = lerp(sky_top.2, sky_mid.2, t);
-            } else {
-                let t = ((ny - 0.48) / 0.42).min(1.0);
-                r = lerp(sky_mid.0, sky_hor.0, t);
-                g = lerp(sky_mid.1, sky_hor.1, t);
-                b = lerp(sky_mid.2, sky_hor.2, t);
-            }
-
-            // Soft aurora clouds & luminous moon glow
-            let dx = (nx - moon_x) * aspect;
-            let dy = ny - moon_y;
-            let md = (dx * dx + dy * dy).sqrt();
-            let halo = (-md * md * 2.2).exp() * 0.62;
-            r = lerp(r, 255.0, halo);
-            g = lerp(g, 232.0, halo);
-            b = lerp(b, 250.0, halo);
-
-            // Crisp glowing moon disc
-            if md < 0.145 {
-                let edge = 1.0 - smooth(0.115, 0.145, md);
-                r = lerp(r, 255.0, edge * 0.96);
-                g = lerp(g, 246.0, edge * 0.96);
-                b = lerp(b, 255.0, edge * 0.96);
-            }
-
-            // Layered alpine peaks (far snow-lit -> mid shadow -> foreground misty ridge)
-            let yf = ridge_far(nx);
-            if ny >= yf {
-                let d_edge = ny - yf;
-                let snow = (1.0 - smooth(0.0, 0.16, d_edge)) * 0.65;
-                let shade = smooth(0.0, 0.55, d_edge);
-                let mr = lerp(purple.r() as f32 * 0.55, 42.0, shade);
-                let mg = lerp(purple.g() as f32 * 0.55, 38.0, shade);
-                let mb = lerp(end.b() as f32 * 0.72, 92.0, shade);
-                // Highlight right-facing crest facing moon
-                let slope = ridge_far(nx + 0.004) - ridge_far(nx - 0.004);
-                let lit = (if slope < 0.0 { (-slope * 28.0).min(1.0) } else { 0.0 }) * snow;
-                r = lerp(mr, 236.0, lit);
-                g = lerp(mg, 214.0, lit);
-                b = lerp(mb, 255.0, lit);
-            }
-
-            let ym = ridge_mid(nx);
-            if ny >= ym {
-                let d_edge = ny - ym;
-                let mist = (-((ny - 0.78) * 5.0).powi(2)).exp() * 0.25;
-                let mr = lerp(46.0, base.r() as f32, smooth(0.0, 0.45, d_edge));
-                let mg = lerp(40.0, base.g() as f32, smooth(0.0, 0.45, d_edge));
-                let mb = lerp(88.0, base.b() as f32, smooth(0.0, 0.45, d_edge));
-                let slope = ridge_mid(nx + 0.004) - ridge_mid(nx - 0.004);
-                let rim = if d_edge < 0.028 && slope < 0.0 { 0.35 } else { 0.0 };
-                r = lerp(mr, purple.r() as f32, rim + mist * 0.45);
-                g = lerp(mg, purple.g() as f32, rim + mist * 0.38);
-                b = lerp(mb, end.b() as f32, rim + mist * 0.55);
-            }
-
-            let yn = ridge_near(nx);
-            if ny >= yn {
-                r = lerp(22.0, base.r() as f32, 0.55);
-                g = lerp(22.0, base.g() as f32, 0.55);
-                b = lerp(48.0, base.b() as f32, 0.55);
-            }
-
-            // Smooth horizontal fade into left solid dark panel (`#16172f`)
-            let fade = smooth(0.18, 0.72, nx);
-            let fr = lerp(panel.r() as f32, r, fade);
-            let fg = lerp(panel.g() as f32, g, fade);
-            let fb = lerp(panel.b() as f32, b, fade);
-            pixels[y * w + x] = Color32::from_rgb(
-                fr.clamp(0.0, 255.0) as u8,
-                fg.clamp(0.0, 255.0) as u8,
-                fb.clamp(0.0, 255.0) as u8,
-            );
-        }
-    }
-
-    // Add tiny twinkling stars on upper sky
-    for i in 0..46 {
-        let sx = 0.40 + hash(i * 3) * 0.59;
-        let sy = hash(i * 7 + 1) * 0.46;
-        if sy < ridge_far(sx) - 0.04 {
-            let px = (sx * (w - 1) as f32) as usize;
-            let py = (sy * (h - 1) as f32) as usize;
-            if px < w && py < h {
-                pixels[py * w + px] = Color32::from_rgb(245, 240, 255);
-            }
-        }
-    }
-
-    ColorImage {
-        size: [w, h],
-        pixels,
-    }
-}
-
-/// Paints Figma Make's lush twilight alpine hero banner artwork + evergreen pines.
+/// Paints Figma Make's photorealistic twilight alpine hero banner (`alpine_hero.rgb`, zero extra crates)
+/// with aspect-preserving right-anchored framing and a silky left fade into `preset.panel_color()`.
 pub fn paint_alpine_hero(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -752,45 +584,67 @@ pub fn paint_alpine_hero(
 ) {
     let p = painter.with_clip_rect(rect);
     let mut guard = ALPINE_HERO_TEX.lock().unwrap();
-    if guard.as_ref().map(|(pr, _)| *pr) != Some(preset) {
-        let img = build_alpine_hero(512, 128, preset);
-        let tex = ctx.load_texture("wininfer_alpine_hero", img, egui::TextureOptions::LINEAR);
-        *guard = Some((preset, tex));
+    if guard.is_none() {
+        let img = ColorImage::from_rgb([ALPINE_W, ALPINE_H], ALPINE_RGB);
+        *guard = Some(ctx.load_texture("wininfer_alpine_hero", img, egui::TextureOptions::LINEAR));
     }
-    if let Some((_, ref tex)) = *guard {
-        p.image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
+    let panel = preset.panel_color();
+    p.rect_filled(rect, CornerRadius::same(RADIUS_FOCUS_CARD), panel);
+    if let Some(ref tex) = *guard {
+        // True object-fit: cover UV cropping anchored to right so the moon stays a PERFECT circle.
+        let src_ar = ALPINE_W as f32 / ALPINE_H as f32; // 3.0
+        let draw_w = (rect.width() * 0.72).max(rect.height() * src_ar);
+        let img_rect = Rect::from_min_max(
+            egui::pos2(rect.right() - draw_w, rect.top()),
+            rect.right_bottom(),
         );
+        let dst_ar = img_rect.width() / img_rect.height().max(1.0);
+        let (uv_rect, _) = if dst_ar > src_ar {
+            // Destination wider than 3:1 -> slice vertically around the moon & alpine peaks (0.04..0.72).
+            let vh = (src_ar / dst_ar).clamp(0.32, 1.0);
+            let v0 = (0.36 - vh * 0.5).clamp(0.0, 1.0 - vh);
+            (Rect::from_min_max(egui::pos2(0.0, v0), egui::pos2(1.0, v0 + vh)), 0.0)
+        } else {
+            let uw = (dst_ar / src_ar).clamp(0.3, 1.0);
+            (Rect::from_min_max(egui::pos2(1.0 - uw, 0.0), egui::pos2(1.0, 1.0)), 0.0)
+        };
+        let tint = match preset {
+            ThemePreset::Twilight => Color32::WHITE,
+            ThemePreset::Lagoon => Color32::from_rgb(0xB8, 0xF2, 0xF0),
+            ThemePreset::Rosewood => Color32::from_rgb(0xFF, 0xCC, 0xDE),
+        };
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        mesh.add_rect_with_uv(img_rect, uv_rect, tint);
+        p.add(egui::Shape::mesh(mesh));
+
+        // Smooth left-side horizontal fade into panel_color() so white UI text has crisp contrast.
+        let fade_end = (img_rect.left() + draw_w * 0.42).min(rect.right());
+        let fade_start = rect.left().max(img_rect.left() - 2.0);
+        let solid = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 255);
+        let clear = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 0);
+        let mut fmesh = egui::Mesh::default();
+        fmesh.colored_vertex(egui::pos2(rect.left(), rect.top()), solid);
+        fmesh.colored_vertex(egui::pos2(fade_start, rect.top()), solid);
+        fmesh.colored_vertex(egui::pos2(fade_start, rect.bottom()), solid);
+        fmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), solid);
+        fmesh.add_triangle(0, 1, 2);
+        fmesh.add_triangle(0, 2, 3);
+        let b = fmesh.vertices.len() as u32;
+        fmesh.colored_vertex(egui::pos2(fade_start, rect.top()), solid);
+        fmesh.colored_vertex(egui::pos2(fade_end, rect.top()), clear);
+        fmesh.colored_vertex(egui::pos2(fade_end, rect.bottom()), clear);
+        fmesh.colored_vertex(egui::pos2(fade_start, rect.bottom()), solid);
+        fmesh.add_triangle(b, b + 1, b + 2);
+        fmesh.add_triangle(b, b + 2, b + 3);
+        p.add(egui::Shape::mesh(fmesh));
     }
-    // Crisp foreground evergreen pine trees on the right slope
-    let pine_col = Color32::from_rgb(0x10, 0x12, 0x26);
-    for i in 0..22 {
-        let nx = 0.56 + (i as f32 / 21.0) * 0.44;
-        let base_y = rect.top()
-            + rect.height() * (0.80 + 0.10 * (nx * 4.5 + 1.2).sin() + 0.02 * (nx * 19.0).cos());
-        let h = rect.height() * (0.20 + ((i * 29) % 11) as f32 * 0.022);
-        let cx = rect.left() + nx * rect.width();
-        let hw = (rect.height() * 0.055).max(5.0);
-        // Three stacked evergreen tiers for authentic pine silhouette
-        for tier in 0..3 {
-            let tf = tier as f32 / 3.0;
-            let ty = base_y - h * (0.35 + tf * 0.42);
-            let th = h * (0.48 - tf * 0.08);
-            let tw = hw * (1.15 - tf * 0.28);
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(cx, ty - th),
-                    egui::pos2(cx + tw, ty + 2.0),
-                    egui::pos2(cx - tw, ty + 2.0),
-                ],
-                pine_col,
-                Stroke::NONE,
-            ));
-        }
-    }
+    // Re-stroke rounded frame border cleanly inside corners.
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_FOCUS_CARD),
+        Stroke::new(1.0_f32, preset.border_color()),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Paints Figma Make's 31x23 gradient theme swatch (`--glow`) with rounded corners.
