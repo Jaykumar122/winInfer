@@ -325,11 +325,22 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if cfg.enable_cuda {
-        cmd.env("WININFER_GPU_DENSE_V2_C056", "1");
-        cmd.env_remove("WININFER_GPU_DELTANET_C064");
+        cmd.env_remove("WININFER_GPU_DENSE_V2_C056");
+        cmd.env("WININFER_GPU_LMHEAD_C057", "1");
+        cmd.env("WININFER_GPU_SHARED_C062", "1");
+        cmd.env("WININFER_GPU_DELTANET_C064", "1");
+        cmd.env("WININFER_DN_GRAPHS_C065", "1");
+        cmd.env("WININFER_DN_KICK_C065", "1");
+        cmd.env("WININFER_PREFETCH_V3_C058", "off");
+        cmd.env("WININFER_Q8_PREFETCH_C058", "nta256");
+        cmd.env("WININFER_HC_PREFETCH_C059", "nta256");
     } else {
         cmd.env_remove("WININFER_GPU_DENSE_V2_C056");
+        cmd.env_remove("WININFER_GPU_LMHEAD_C057");
+        cmd.env_remove("WININFER_GPU_SHARED_C062");
         cmd.env_remove("WININFER_GPU_DELTANET_C064");
+        cmd.env_remove("WININFER_DN_GRAPHS_C065");
+        cmd.env_remove("WININFER_DN_KICK_C065");
     }
     if let Some(tk) = cfg.moe_topk {
         cmd.env("WININFER_MOE_TOPK_C058", tk.to_string());

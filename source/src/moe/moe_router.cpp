@@ -2515,7 +2515,7 @@ Status run_moe_layer_batch(
     const bool use_single_barrier = (U >= 12u && num_threads > 1u);
     const bool use_moe_split_exact = !is_moe_split_exact_disabled() && !is_moe_split_enabled();
     const bool use_moe_split =
-        use_single_barrier &&
+        (U >= 1u && num_threads > 1u) &&
         (use_moe_split_exact || is_moe_split_enabled()) &&
         use_q4k_in &&
         use_q4k_down &&
@@ -3345,7 +3345,7 @@ Status run_moe_layer_batch(
         (sh_inter % 32u == 0u) && (sh_inter % 2u == 0u) &&
         (weights.shared_out_gate_data == nullptr || weights.shared_out_gate_type == cpu::kGGMLTypeF32);
 
-    if (shared_gpu_launched && use_moe_split) {
+    if (shared_gpu_launched) {
         Status fst = ws.cuda_backend->shared_expert_batch_finish(ws.shared_gpu_out.data(), batch_m, static_cast<u32>(hidden));
         if (!fst.is_ok()) {
             return fst;
@@ -3363,18 +3363,39 @@ Status run_moe_layer_batch(
             }
         }
         // Final reduction combining GPU shared output + routed outputs
-        pool.parallel_for_range(0, static_cast<u64>(batch_m) * hidden, [&](u64 beg, u64 end) {
-            for (u64 idx = beg; idx < end; ++idx) {
-                const u32 m = static_cast<u32>(idx / hidden);
-                const u32 r = static_cast<u32>(idx % hidden);
-                f32 ts = ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
-                const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
-                for (u32 i = 0; i < top_k; ++i) {
-                    ts += ws.batch_assign_out[static_cast<u64>(pos_ptr[i]) * hidden + r];
+        const u64 total_out = static_cast<u64>(batch_m) * hidden;
+        if (use_moe_split) {
+            pool.parallel_for_range(0, total_out, [&](u64 beg, u64 end) {
+                for (u64 idx = beg; idx < end; ++idx) {
+                    const u32 m = static_cast<u32>(idx / hidden);
+                    const u32 r = static_cast<u32>(idx % hidden);
+                    f32 ts = ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
+                    const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+                    for (u32 i = 0; i < top_k; ++i) {
+                        ts += ws.batch_assign_out[static_cast<u64>(pos_ptr[i]) * hidden + r];
+                    }
+                    output_batch[idx] = ts;
                 }
-                output_batch[idx] = ts;
-            }
-        });
+            });
+        } else if (use_single_barrier) {
+            pool.parallel_for_range(0, total_out, [&](u64 beg, u64 end) {
+                for (u64 idx = beg; idx < end; ++idx) {
+                    const u32 m = static_cast<u32>(idx / hidden);
+                    f32 ts = ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
+                    for (u32 t = 0; t < num_threads; ++t) {
+                        ts += ws.tl_batch_out[t][idx];
+                    }
+                    output_batch[idx] = ts;
+                }
+            });
+        } else {
+            pool.parallel_for_range(0, total_out, [&](u64 beg, u64 end) {
+                for (u64 idx = beg; idx < end; ++idx) {
+                    const u32 m = static_cast<u32>(idx / hidden);
+                    output_batch[idx] += ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
+                }
+            });
+        }
     } else if (can_use_fused_shared) {
         const u64 sh_row_bytes = (hidden / 32u) * sizeof(cpu::BlockQ8_0);
         const u64 dn_row_bytes = (sh_inter / 32u) * sizeof(cpu::BlockQ8_0);

@@ -4,9 +4,22 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
+
+#ifdef WININFER_ENABLE_CUDA
+namespace {
+inline bool cuda_kick_c065_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_DN_KICK_C065");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+}  // namespace
+#endif
 
 #ifdef WININFER_ENABLE_CUDA
 #include <cuda_runtime.h>
@@ -775,7 +788,11 @@ Status CudaBackend::gemv_resident_async(const VramAllocation& weight_vram,
     if (!st.is_ok()) {
         return st;
     }
-    return copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(static_cast<cudaStream_t>(stream_));
+    }
+    return st_d2h;
 #else
     (void)weight_vram;
     (void)ggml_type_id;
@@ -1090,7 +1107,11 @@ Status CudaBackend::shared_expert_async(const VramAllocation& gate_vram, u32 gat
     if (!st.is_ok()) return st;
     st = cuda_status(launch_mv(down_vram, down_type, d_gate, d_out, hs, sh_inter), "shared_down");
     if (!st.is_ok()) return st;
-    return copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    return st_d2h;
 #else
     (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
     (void)down_vram; (void)down_type; (void)host_input; (void)hs; (void)sh_inter;
@@ -1168,7 +1189,11 @@ Status CudaBackend::shared_expert_batch_async(const VramAllocation& gate_vram, u
         static_cast<const BlockQ8_0*>(down_vram.ptr), d_gate, d_out, batch_m, hs, sh_inter, stream),
         "shared_batch_down");
     if (!st.is_ok()) return st;
-    return copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    return st_d2h;
 #else
     (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
     (void)down_vram; (void)down_type; (void)host_input_batch;

@@ -810,11 +810,37 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
                 }
             }
         }
+        const char* c066_hc_env = std::getenv("WININFER_GPU_HC_C066");
+        const bool c066_hc = (c066_hc_env && c066_hc_env[0] == '1');
+        const char* c066_attn_env = std::getenv("WININFER_GPU_ATTN_C066");
+        const bool c066_attn = (c066_attn_env && c066_attn_env[0] == '1');
+        if (c066_hc) {
+            for (auto& lr : layer_refs_) {
+                try_upload(lr.hc_attn_down);
+                try_upload(lr.hc_attn_up);
+            }
+            for (auto& lr : layer_refs_) {
+                try_upload(lr.hc_ffn_down);
+                try_upload(lr.hc_ffn_up);
+            }
+            try_upload(output_hc_down_ref_);
+            try_upload(output_hc_up_ref_);
+        }
+        if (c066_attn) {
+            for (auto& lr : layer_refs_) {
+                try_upload(lr.attn_q);
+                try_upload(lr.attn_output);
+                try_upload(lr.attn_k);
+                try_upload(lr.attn_v);
+            }
+        }
+        std::string mode = c062_shared ? "C062_LMHEAD_SHARED" : "C057_LMHEAD_ONLY";
+        if (c066_hc) mode += "+C066_HC";
+        if (c066_attn) mode += "+C066_ATTN";
         diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
             "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
             std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
-            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=" +
-            std::string(c062_shared ? "C062_LMHEAD_SHARED" : "C057_LMHEAD_ONLY") + ")");
+            std::to_string(cuda_->vram_budget_bytes() / (1024ULL * 1024ULL)) + " MiB, mode=" + mode + ")");
         return;
     }
     // Priority 2: DeltaNet attn_qkv_gate (30 x 25.5 MiB = 765 MiB Q8_0)

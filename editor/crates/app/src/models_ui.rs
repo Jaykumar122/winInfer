@@ -132,7 +132,7 @@ pub struct HubState {
     pub cfg_threads: u32,
     pub cfg_max_seq: u32,
     pub cfg_cuda: bool,
-    pub cfg_speed: u8, // 0=Exact(top-8), 1=Balanced(0-3:8,4-35:6,36-39:8), 2=Turbo(0-3:8,4-35:5,36-39:8)
+    pub cfg_speed: u8, // 0=Exact(top-8), 1=Bal(top-6), 2=Turbo(top-5), 3=Ultra(top-4)
     pub busy: bool,
     tx: Sender<HubMsg>,
     rx: Receiver<HubMsg>,
@@ -172,9 +172,9 @@ impl HubState {
             show_models_tab: open_tab,
             show_backend_popover: false,
             cfg_threads: 6,
-            cfg_max_seq: 4096,
+            cfg_max_seq: 16384,
             cfg_cuda: true,
-            cfg_speed: 2, // Default Turbo (0-3:8,4-35:5,36-39:8): ~34% fewer expert reads & faster TTFT
+            cfg_speed: 2, // Default Turbo (uniform top-5): ~18.3 tok/s code, ~14.2 tok/s prose @ 16k ctx
             busy: false,
             tx,
             rx,
@@ -352,10 +352,11 @@ impl HubState {
     pub fn load_local(&mut self, model: &LocalModel) {
         self.ensure_host_running();
         self.busy = true;
-        let profile = match self.cfg_speed {
-            1 => Some("0-3:8,4-35:6,36-39:8"),
-            2 => Some("0-3:8,4-35:5,36-39:8"),
-            _ => None,
+        let moe_topk = match self.cfg_speed {
+            1 => Value::from(6u32),
+            2 => Value::from(5u32),
+            3 => Value::from(4u32),
+            _ => Value::Null,
         };
         let payload = json!({
             "mock": false,
@@ -364,8 +365,8 @@ impl HubState {
             "threads": self.cfg_threads,
             "max_seq": self.cfg_max_seq,
             "enable_cuda": self.cfg_cuda,
-            "moe_topk": Value::Null,
-            "moe_topk_profile": profile,
+            "moe_topk": moe_topk,
+            "moe_topk_profile": Value::Null,
         });
         self.post_control("/control/load", payload);
     }
@@ -834,7 +835,7 @@ pub fn render_backend_popover(hub: &mut HubState, ctx: &egui::Context, preset: T
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("MoE:").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED));
-                        for (idx, lbl) in [(0u8, "Exact"), (1u8, "Bal"), (2u8, "Turbo")] {
+                        for (idx, lbl) in [(0u8, "Exact"), (1u8, "Bal"), (2u8, "Turbo"), (3u8, "Ultra")] {
                             if ui.selectable_label(hub.cfg_speed == idx, lbl).clicked() {
                                 hub.cfg_speed = idx;
                             }
