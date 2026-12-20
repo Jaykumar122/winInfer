@@ -1332,6 +1332,11 @@ impl eframe::App for AppState {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 4)))
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
+                let header_full = Rect::from_min_max(
+                    full_rect.left_top(),
+                    egui::pos2(full_rect.right(), bar_rect.bottom()),
+                );
+                theme::paint_bar_wash(ui.painter(), header_full, self.theme_preset);
                 ui.painter().line_segment(
                     [
                         egui::pos2(full_rect.left(), bar_rect.bottom()),
@@ -1867,10 +1872,12 @@ impl eframe::App for AppState {
                         });
                         let (run_r, run_resp) =
                             ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
-                        ui.painter().rect_filled(
+                        theme::paint_glow_pill(
+                            ui.painter(),
                             run_r,
-                            CornerRadius::same(7),
-                            theme::RUN_BG,
+                            7,
+                            self.theme_preset,
+                            run_resp.hovered(),
                         );
                         paint_icon(
                             ui.painter(),
@@ -1983,6 +1990,11 @@ impl eframe::App for AppState {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(12, 2)))
             .show(ctx, |ui| {
                 let sb_rect = ui.max_rect();
+                let sb_full = Rect::from_min_max(
+                    egui::pos2(full_rect.left(), sb_rect.top()),
+                    full_rect.right_bottom(),
+                );
+                theme::paint_bar_wash(ui.painter(), sb_full, self.theme_preset);
                 ui.painter().line_segment(
                     [
                         egui::pos2(full_rect.left(), sb_rect.top()),
@@ -5439,6 +5451,7 @@ fn main() -> eframe::Result<()> {
         "WinInfer Agent IDE",
         native_options,
         Box::new(move |cc| {
+            theme::install_fonts(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx);
             Ok(Box::new(AppState::new(root, host_addr, token)))
         }),

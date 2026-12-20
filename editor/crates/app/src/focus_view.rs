@@ -74,6 +74,7 @@ pub(crate) fn render_agent_focus(app: &mut AppState, ui: &mut Ui) {
 }
 
 /// Paints a subtle 3-layer twilight alpine mountain silhouette + tiny stars inside `rect`.
+#[allow(dead_code)]
 pub(crate) fn paint_alpine_silhouette(p: &egui::Painter, rect: Rect) {
     // Twinkling star dots on the upper-right sky
     let stars = [
@@ -314,7 +315,7 @@ fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
     };
 
     let fr = egui::Frame::new()
-        .fill(theme::DARK_PANEL_SOLID)
+        .fill(app.theme_preset.panel_color())
         .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
         .corner_radius(CornerRadius::same(theme::RADIUS_FOCUS_CARD))
         .inner_margin(Margin::symmetric(24, 18))
@@ -323,9 +324,9 @@ fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
             let card_h = 84.0_f32;
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
-            // Alpine mountain silhouette + stars clipped to hero card
+            // Lush atmospheric twilight alpine hero artwork + evergreens clipped to hero card
             let card_bg = row_rect.expand2(egui::vec2(24.0, 18.0));
-            paint_alpine_silhouette(&ui.painter().with_clip_rect(card_bg), card_bg);
+            theme::paint_alpine_hero(ui.ctx(), &ui.painter().with_clip_rect(card_bg), card_bg, app.theme_preset);
 
             // Right zone: inline sparkline stats + Exit Focus button
             let exit_w = 122.0_f32;
@@ -407,11 +408,23 @@ fn render_hero_banner(app: &mut AppState, ui: &mut Ui) -> bool {
                 );
             });
 
-            // Inline Stats sparklines inside banner right side
+            // Inline Stats sparklines inside a crisp dark glass pill on banner right side
             if stats_w > 0.0 {
                 let stats_rect = Rect::from_center_size(
-                    egui::pos2(row_rect.right() - exit_w - 20.0 - stats_w * 0.5, row_rect.center().y),
+                    egui::pos2(row_rect.right() - exit_w - 22.0 - stats_w * 0.5, row_rect.center().y),
                     egui::vec2(stats_w, 30.0),
+                );
+                let pill_rect = stats_rect.expand2(egui::vec2(10.0, 9.0));
+                ui.painter().rect_filled(
+                    pill_rect,
+                    CornerRadius::same(10),
+                    theme::DARK_RESOURCE_BG,
+                );
+                ui.painter().rect_stroke(
+                    pill_rect,
+                    CornerRadius::same(10),
+                    Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
+                    egui::StrokeKind::Inside,
                 );
                 let mut s_ui = ui.new_child(
                     egui::UiBuilder::new()
