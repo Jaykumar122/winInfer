@@ -818,10 +818,11 @@ fn render_ext_row(
     (fr.clicked() && matches!(btn, RowBtn::None), btn)
 }
 
-/// Renders the VS Code-style Extension Details modal window when an extension is selected.
-pub fn render_extension_details_modal(
+/// Renders the VS Code-style Extension Details view **docked inside the Center Editor pane**
+/// (zero floating window jump, zero overlap over tabs or the Agent panel).
+pub fn render_extension_details_panel(
     state: &mut ExtensionsState,
-    ctx: &egui::Context,
+    ui: &mut Ui,
     preset: ThemePreset,
 ) -> (ExtAction, Option<String>, Option<String>) {
     let mut action = ExtAction::None;
@@ -839,21 +840,21 @@ pub fn render_extension_details_modal(
     let installed = state.is_installed(&ext.id);
     let enabled = state.is_enabled(&ext.id);
     let badge_col = ext_badge_color(ext.category, preset);
-    let mut open = true;
     let mut do_install = false;
     let mut do_uninstall = false;
     let mut do_toggle = false;
 
-    egui::Window::new(format!("Extension: {}", ext.name))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_size([480.0, 340.0])
-        .show(ctx, |ui| {
-            // Header
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let (ir, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
+    egui::Frame::new()
+        .fill(theme::DARK_CODE_BOX)
+        .inner_margin(Margin::symmetric(24, 20))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
+
+            // Header row: large icon badge + title + crisp non-wrapping metadata badges + action buttons
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());
                 let badge_bg = egui::Color32::from_rgba_unmultiplied(
                     badge_col.r(),
                     badge_col.g(),
@@ -861,29 +862,50 @@ pub fn render_extension_details_modal(
                     42,
                 );
                 ui.painter()
-                    .rect_filled(ir, CornerRadius::same(10), badge_bg);
+                    .rect_filled(ir, CornerRadius::same(12), badge_bg);
                 paint_icon(
                     ui.painter(),
-                    Rect::from_center_size(ir.center(), egui::vec2(26.0, 26.0)),
+                    Rect::from_center_size(ir.center(), egui::vec2(32.0, 32.0)),
                     ext.icon,
                     badge_col,
                 );
+
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
                     ui.label(
                         RichText::new(&ext.name)
-                            .font(theme::ui_font(16.0))
+                            .font(theme::ui_font(19.0))
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  ·  {}  ·  v{}  ·  {} installs  ·  {}*",
-                            ext.publisher, ext.id, ext.version, ext.downloads, ext.rating
-                        ))
-                        .font(theme::code_font(10.0))
-                        .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
+                    // Clean wrapped metadata pills (never splits mid-badge)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        for chip in [
+                            ext.publisher.clone(),
+                            ext.id.clone(),
+                            format!("v{}", ext.version),
+                            if ext.downloads == "built-in" {
+                                "Built-in".to_string()
+                            } else {
+                                format!("{} installs", ext.downloads)
+                            },
+                            format!("Rating {}", ext.rating),
+                        ] {
+                            egui::Frame::new()
+                                .fill(theme::GLASS_FILL_HOVER)
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(chip)
+                                            .font(theme::code_font(10.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                        }
+                    });
+                    ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if !installed {
@@ -891,9 +913,11 @@ pub fn render_extension_details_modal(
                                 .add(
                                     egui::Button::new(
                                         RichText::new("Install")
+                                            .font(theme::ui_font(11.5))
                                             .color(theme::ACCENT_PILL_TEXT),
                                     )
                                     .fill(preset.accent_color())
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(5)),
                                 )
                                 .clicked()
@@ -903,9 +927,14 @@ pub fn render_extension_details_modal(
                         } else {
                             if ui
                                 .add(
-                                    egui::Button::new(if enabled { "Disable" } else { "Enable" })
-                                        .fill(theme::GLASS_FILL_STRONG)
-                                        .corner_radius(CornerRadius::same(5)),
+                                    egui::Button::new(
+                                        RichText::new(if enabled { "Disable" } else { "Enable" })
+                                            .font(theme::ui_font(11.5))
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::GLASS_FILL_STRONG)
+                                    .stroke(Stroke::new(0.8_f32, preset.border_color()))
+                                    .corner_radius(CornerRadius::same(5)),
                                 )
                                 .clicked()
                             {
@@ -915,9 +944,12 @@ pub fn render_extension_details_modal(
                                 && ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("Uninstall").color(theme::REMOVED),
+                                            RichText::new("Uninstall")
+                                                .font(theme::ui_font(11.5))
+                                                .color(theme::REMOVED),
                                         )
                                         .fill(theme::GLASS_FILL_STRONG)
+                                        .stroke(Stroke::new(0.8_f32, preset.border_color()))
                                         .corner_radius(CornerRadius::same(5)),
                                     )
                                     .clicked()
@@ -931,9 +963,11 @@ pub fn render_extension_details_modal(
                                     .add(
                                         egui::Button::new(
                                             RichText::new("Open / Apply")
+                                                .font(theme::ui_font(11.5))
                                                 .color(theme::ACCENT_PILL_TEXT),
                                         )
                                         .fill(preset.accent_color())
+                                        .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(5)),
                                     )
                                     .clicked()
@@ -950,9 +984,11 @@ pub fn render_extension_details_modal(
                 });
             });
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
+            ui.add_space(16.0);
+            // Underline tabs: Details | Features | Changelog
+            let tab_row = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let mut active_r: Option<Rect> = None;
                 for (lbl, t) in [
                     ("Details", ExtDetailTab::Details),
                     ("Features", ExtDetailTab::Features),
@@ -962,7 +998,7 @@ pub fn render_extension_details_modal(
                     let r = ui.add(
                         egui::Label::new(
                             RichText::new(lbl)
-                                .font(theme::ui_font(12.0))
+                                .font(theme::ui_font(12.5))
                                 .strong()
                                 .color(if act {
                                     preset.purple_color()
@@ -973,54 +1009,73 @@ pub fn render_extension_details_modal(
                         .sense(Sense::click()),
                     );
                     if act {
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(r.rect.left(), r.rect.bottom() + 2.0),
-                                egui::pos2(r.rect.right(), r.rect.bottom() + 2.0),
-                            ],
-                            Stroke::new(2.0_f32, preset.purple_color()),
-                        );
+                        active_r = Some(r.rect);
+                    }
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if r.clicked() {
                         state.detail_tab = t;
                     }
                 }
+                active_r
             });
-            ui.separator();
+            let ly = tab_row.response.rect.bottom() + 6.0;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(tab_row.response.rect.left(), ly),
+                    egui::pos2(tab_row.response.rect.right(), ly),
+                ],
+                Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+            );
+            if let Some(ar) = tab_row.inner {
+                ui.painter().line_segment(
+                    [egui::pos2(ar.left(), ly), egui::pos2(ar.right(), ly)],
+                    Stroke::new(2.0_f32, preset.purple_color()),
+                );
+            }
+            ui.add_space(14.0);
 
-            ScrollArea::vertical().show(ui, |ui| match state.detail_tab {
-                ExtDetailTab::Details => {
-                    ui.label(
-                        RichText::new(&ext.long_desc)
-                            .font(theme::ui_font(12.0))
-                            .color(theme::TEXT_BODY),
-                    );
-                }
-                ExtDetailTab::Features => {
-                    for f in &ext.features {
-                        ui.horizontal(|ui| {
-                            draw_icon(ui, Icon::Check, 12.0, theme::SUCCESS);
-                            ui.label(
-                                RichText::new(f)
-                                    .font(theme::ui_font(11.5))
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                        });
+            ScrollArea::vertical()
+                .id_salt("ext_details_scroll")
+                .show(ui, |ui| match state.detail_tab {
+                    ExtDetailTab::Details => {
+                        ui.label(
+                            RichText::new(&ext.long_desc)
+                                .font(theme::ui_font(13.0))
+                                .color(theme::TEXT_BODY),
+                        );
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("Category: {}", ext.category.label()))
+                                .font(theme::ui_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
                     }
-                }
-                ExtDetailTab::Changelog => {
-                    ui.label(
-                        RichText::new(&ext.changelog)
-                            .font(theme::code_font(11.0))
-                            .color(theme::TEXT_BODY),
-                    );
-                }
-            });
+                    ExtDetailTab::Features => {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for f in &ext.features {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                draw_icon(ui, Icon::Check, 13.0, theme::SUCCESS);
+                                ui.label(
+                                    RichText::new(f)
+                                        .font(theme::ui_font(12.5))
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                            });
+                        }
+                    }
+                    ExtDetailTab::Changelog => {
+                        ui.label(
+                            RichText::new(&ext.changelog)
+                                .font(theme::code_font(12.0))
+                                .color(theme::TEXT_BODY),
+                        );
+                    }
+                });
         });
 
-    if !open {
-        state.selected_id = None;
-    }
     if do_install {
         state.install(&ext.id);
         let eff = state.side_effect_for(&ext.id, true);

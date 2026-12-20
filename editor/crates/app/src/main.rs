@@ -360,8 +360,14 @@ impl AppState {
         let cp_guard = backend.checkpoint("After guard edit", &pending_hunks, AgentStatus::Waiting);
 
         let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
-        let extensions_state = extensions::ExtensionsState::new(&root);
-        let init_left_tab = if std::env::args().any(|a| a == "--extensions") {
+        let mut extensions_state = extensions::ExtensionsState::new(&root);
+        let cli_args: Vec<String> = std::env::args().collect();
+        for w in cli_args.windows(2) {
+            if w[0] == "--select-ext" {
+                extensions_state.selected_id = Some(w[1].clone());
+            }
+        }
+        let init_left_tab = if cli_args.iter().any(|a| a == "--extensions") {
             LeftTab::Extensions
         } else {
             LeftTab::Files
@@ -4244,7 +4250,8 @@ impl eframe::App for AppState {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for (i, tab) in self.tabs.iter().enumerate() {
-                                    let active = self.active_tab == Some(i);
+                                    let active = self.extensions.selected_id.is_none()
+                                        && self.active_tab == Some(i);
                                     let short = tab
                                         .rel_path
                                         .rsplit('/')
@@ -4291,6 +4298,7 @@ impl eframe::App for AppState {
                                                 );
                                                 if lbl.clicked() {
                                                     self.active_tab = Some(i);
+                                                    self.extensions.selected_id = None;
                                                 }
                                                 if active
                                                     && icon_button(
@@ -4319,9 +4327,66 @@ impl eframe::App for AppState {
                                                 egui::vec2(tr.width(), 2.0),
                                             ),
                                             CornerRadius::ZERO,
-                                            theme::PURPLE,
+                                            self.theme_preset.purple_color(),
                                         );
                                     }
+                                }
+                                // Docked VS Code Extension Details tab (updates in-place, never jumps!)
+                                if let Some(sel_id) = self.extensions.selected_id.clone() {
+                                    let ext_title = self
+                                        .extensions
+                                        .catalog
+                                        .iter()
+                                        .find(|e| e.id == sel_id)
+                                        .map(|e| e.name.clone())
+                                        .unwrap_or_else(|| "Extension".to_string());
+                                    let fr = egui::Frame::new()
+                                        .fill(theme::GLASS_FILL_STRONG)
+                                        .corner_radius(CornerRadius {
+                                            nw: 5,
+                                            ne: 5,
+                                            sw: 0,
+                                            se: 0,
+                                        })
+                                        .inner_margin(Margin::symmetric(10, 5))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                draw_icon(
+                                                    ui,
+                                                    Icon::Blocks,
+                                                    11.0,
+                                                    self.theme_preset.purple_color(),
+                                                );
+                                                ui.label(
+                                                    RichText::new(ext_title)
+                                                        .font(theme::ui_font(12.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                if icon_button(
+                                                    ui,
+                                                    Icon::Close,
+                                                    16.0,
+                                                    10.0,
+                                                    egui::Color32::TRANSPARENT,
+                                                    theme::GLASS_FILL_ACTIVE,
+                                                    Stroke::NONE,
+                                                    theme::TEXT_MUTED,
+                                                    4.0,
+                                                )
+                                                .on_hover_text("Close extension tab")
+                                                .clicked()
+                                                {
+                                                    self.extensions.selected_id = None;
+                                                }
+                                            });
+                                        });
+                                    let tr = fr.response.rect;
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(tr.min, egui::vec2(tr.width(), 2.0)),
+                                        CornerRadius::ZERO,
+                                        self.theme_preset.purple_color(),
+                                    );
                                 }
                                 // Right tab-bar actions: Split editor + Editor actions menu
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4401,6 +4466,15 @@ impl eframe::App for AppState {
                         };
                     }
 
+                    if self.extensions.selected_id.is_some() {
+                        let (ext_act, ext_msg, ext_cmd) =
+                            extensions::render_extension_details_panel(
+                                &mut self.extensions,
+                                ui,
+                                self.theme_preset,
+                            );
+                        self.apply_extension_action(ctx, ext_act, ext_msg, ext_cmd);
+                    } else {
                     // Figma Make dedicated Breadcrumbs bar directly below tabs
                     if let Some(idx) = self.active_tab {
                         egui::Frame::new()
@@ -4908,6 +4982,7 @@ impl eframe::App for AppState {
                                     });
                                 });
                             });
+                    }
                     }
                 });
                 }
@@ -5621,13 +5696,6 @@ impl eframe::App for AppState {
                 self.show_review_modal = false;
             }
         }
-
-        let (ext_act, ext_msg, ext_cmd) = extensions::render_extension_details_modal(
-            &mut self.extensions,
-            ctx,
-            self.theme_preset,
-        );
-        self.apply_extension_action(ctx, ext_act, ext_msg, ext_cmd);
 
         let active_txt = self.active_tab.map(|i| self.tabs[i].text_shadow.as_str());
         self.dev_tools.show(ctx, active_txt);
