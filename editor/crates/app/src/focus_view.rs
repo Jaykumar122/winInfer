@@ -106,6 +106,26 @@ fn render_header(app: &mut AppState, ui: &mut Ui, show_gauge_labels: bool) -> bo
             let card_h = if show_gauge_labels { 62.0 } else { 48.0 };
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
+            // Subtle Figma Make alpine twilight mountain ridge silhouette along banner bottom
+            let bp = ui.painter();
+            let b = row_rect.expand2(egui::vec2(10.0, 8.0));
+            let ridge_pts = [
+                egui::pos2(b.left(), b.bottom()),
+                egui::pos2(b.left() + b.width() * 0.14, b.bottom() - b.height() * 0.42),
+                egui::pos2(b.left() + b.width() * 0.28, b.bottom() - b.height() * 0.18),
+                egui::pos2(b.left() + b.width() * 0.46, b.bottom() - b.height() * 0.52),
+                egui::pos2(b.left() + b.width() * 0.62, b.bottom() - b.height() * 0.22),
+                egui::pos2(b.left() + b.width() * 0.78, b.bottom() - b.height() * 0.46),
+                egui::pos2(b.left() + b.width() * 0.91, b.bottom() - b.height() * 0.20),
+                egui::pos2(b.right(), b.bottom() - b.height() * 0.34),
+                egui::pos2(b.right(), b.bottom()),
+            ];
+            bp.add(egui::Shape::convex_polygon(
+                ridge_pts.to_vec(),
+                theme::GLASS_FILL_HOVER,
+                Stroke::NONE,
+            ));
+
             // Measure fixed right + middle sections so left flexes cleanly and never clips
             let exit_w = 132.0_f32;
             let res_w = if show_gauge_labels { 164.0_f32 } else { 148.0_f32 };

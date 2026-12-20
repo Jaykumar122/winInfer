@@ -1527,6 +1527,36 @@ impl eframe::App for AppState {
                         );
 
                         ui.menu_button(
+                            RichText::new("Edit")
+                                .font(theme::ui_font(12.0))
+                                .color(theme::TEXT_BODY),
+                            |ui| {
+                                if ui.button("Find & Replace           Ctrl+F").clicked() {
+                                    ui.close_menu();
+                                    self.show_find = !self.show_find;
+                                }
+                                if ui.button("Search in Project  Ctrl+Shift+F").clicked() {
+                                    ui.close_menu();
+                                    self.left_panel_open = true;
+                                    self.left_tab = LeftTab::Search;
+                                }
+                                if ui.button("Go to Line               Ctrl+G").clicked() {
+                                    ui.close_menu();
+                                    self.show_goto_line = true;
+                                }
+                                ui.separator();
+                                if ui.button("Format Active File").clicked() {
+                                    ui.close_menu();
+                                    self.format_active_file();
+                                }
+                                if ui.button("Trim Trailing Whitespace").clicked() {
+                                    ui.close_menu();
+                                    self.trim_trailing_whitespace();
+                                }
+                            },
+                        );
+
+                        ui.menu_button(
                             RichText::new("View")
                                 .font(theme::ui_font(12.0))
                                 .color(theme::TEXT_BODY),
@@ -1581,6 +1611,35 @@ impl eframe::App for AppState {
                                     for t in &mut self.tabs {
                                         t.cached_galley = None;
                                     }
+                                }
+                            },
+                        );
+
+                        ui.menu_button(
+                            RichText::new("Terminal")
+                                .font(theme::ui_font(12.0))
+                                .color(theme::TEXT_BODY),
+                            |ui| {
+                                if ui.button("Toggle Terminal          Ctrl+J").clicked() {
+                                    ui.close_menu();
+                                    self.bottom_panel_open = !self.bottom_panel_open;
+                                }
+                                if ui.button("Open External Terminal").clicked() {
+                                    ui.close_menu();
+                                    self.open_external_terminal();
+                                }
+                                ui.separator();
+                                if ui.button("Test llm").clicked() {
+                                    ui.close_menu();
+                                    self.start_command("cargo test -p llm".to_string());
+                                }
+                                if ui.button("Test workspace").clicked() {
+                                    ui.close_menu();
+                                    self.start_command("cargo test --workspace".to_string());
+                                }
+                                if ui.button("Check llm").clicked() {
+                                    ui.close_menu();
+                                    self.start_command("cargo check -p llm".to_string());
                                 }
                             },
                         );
@@ -1937,6 +1996,24 @@ impl eframe::App for AppState {
                             RichText::new("UTF-8")
                                 .font(theme::ui_font(11.0))
                                 .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("LF")
+                                .font(theme::ui_font(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Spaces: 4")
+                                .font(theme::ui_font(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Rust Analyzer")
+                                .font(theme::ui_font(10.5))
+                                .color(theme::SUCCESS),
                         );
                         ui.add_space(8.0);
                         let wrap_lbl = if self.word_wrap { "Wrap: ON" } else { "Wrap: OFF" };
@@ -3437,10 +3514,15 @@ impl eframe::App for AppState {
                                     } else {
                                         egui::Color32::TRANSPARENT
                                     };
-                                    egui::Frame::new()
+                                    let fr = egui::Frame::new()
                                         .fill(tab_bg)
-                                        .corner_radius(CornerRadius::same(7))
-                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .corner_radius(CornerRadius {
+                                            nw: 5,
+                                            ne: 5,
+                                            sw: 0,
+                                            se: 0,
+                                        })
+                                        .inner_margin(Margin::symmetric(10, 5))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 if tab.buffer.is_dirty() {
@@ -3487,17 +3569,18 @@ impl eframe::App for AppState {
                                                 }
                                             });
                                         });
-                                }
-                                if let Some(idx) = self.active_tab {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(
-                                                self.tabs[idx].rel_path.replace('/', " / "),
-                                            )
-                                            .font(theme::ui_font(11.0))
-                                            .color(theme::TEXT_MUTED),
+                                    // Figma Make 2px top purple indicator on active tab
+                                    if active {
+                                        let tr = fr.response.rect;
+                                        ui.painter().rect_filled(
+                                            Rect::from_min_size(
+                                                tr.min,
+                                                egui::vec2(tr.width(), 2.0),
+                                            ),
+                                            CornerRadius::ZERO,
+                                            theme::PURPLE,
                                         );
-                                    });
+                                    }
                                 }
                             });
                         });
@@ -3508,6 +3591,29 @@ impl eframe::App for AppState {
                         } else {
                             Some(ci.min(self.tabs.len() - 1))
                         };
+                    }
+
+                    // Figma Make dedicated Breadcrumbs bar directly below tabs
+                    if let Some(idx) = self.active_tab {
+                        egui::Frame::new()
+                            .fill(theme::DARK_CODE_BOX)
+                            .inner_margin(Margin::symmetric(12, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    draw_icon(
+                                        ui,
+                                        file_icon(&self.tabs[idx].rel_path),
+                                        11.0,
+                                        theme::SYN_FUNCTION,
+                                    );
+                                    ui.label(
+                                        RichText::new(self.tabs[idx].rel_path.replace('/', " › "))
+                                            .font(theme::ui_font(11.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                            });
                     }
 
                     // Inline diff + code body + minimap
