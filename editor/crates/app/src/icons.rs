@@ -434,3 +434,80 @@ pub fn icon_button(
     }
     resp
 }
+
+/// Generates the 64x64 RGBA window/taskbar icon matching the two-tone folded purple "W" logo.
+pub fn app_icon_data() -> egui::IconData {
+    const N: usize = 64;
+    let mut rgba = vec![0u8; N * N * 4];
+
+    let in_quad = |px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)| -> bool {
+        let cross = |u: (f32, f32), v: (f32, f32)| -> f32 {
+            (v.0 - u.0) * (py - u.1) - (v.1 - u.1) * (px - u.0)
+        };
+        let c1 = cross(a, b);
+        let c2 = cross(b, c);
+        let c3 = cross(c, d);
+        let c4 = cross(d, a);
+        (c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0 && c4 >= 0.0)
+            || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0 && c4 <= 0.0)
+    };
+    let in_rounded_rect = |px: f32, py: f32, r: f32| -> bool {
+        let dx = (px - 0.5).abs() - (0.48 - r);
+        let dy = (py - 0.5).abs() - (0.48 - r);
+        let ox = dx.max(0.0);
+        let oy = dy.max(0.0);
+        ox * ox + oy * oy <= r * r
+    };
+
+    for y in 0..N {
+        for x in 0..N {
+            let mut acc = [0.0f32; 4];
+            // 4x4 supersampling for crisp anti-aliased edges on Windows taskbar.
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let px = (x as f32 + (sx as f32 + 0.5) * 0.25) / N as f32;
+                    let py = (y as f32 + (sy as f32 + 0.5) * 0.25) / N as f32;
+                    if !in_rounded_rect(px, py, 0.22) {
+                        continue;
+                    }
+                    // Map logo into centered inner box [0.16..0.84, 0.20..0.80]
+                    let lx = (px - 0.14) / 0.72;
+                    let ly = (py - 0.20) / 0.60;
+                    let col: [f32; 3] = if in_quad(lx, ly, (0.02, 0.06), (0.18, 0.06), (0.37, 0.94), (0.22, 0.94))
+                        || in_quad(lx, ly, (0.44, 0.06), (0.59, 0.06), (0.78, 0.94), (0.63, 0.94))
+                    {
+                        [0xA7 as f32, 0x8B as f32, 0xFF as f32] // bright lavender front
+                    } else if in_quad(lx, ly, (0.22, 0.94), (0.37, 0.94), (0.62, 0.06), (0.47, 0.06))
+                        || in_quad(lx, ly, (0.63, 0.94), (0.78, 0.94), (0.98, 0.06), (0.83, 0.06))
+                    {
+                        [0x76 as f32, 0x52 as f32, 0xF5 as f32] // deep violet back
+                    } else {
+                        // Subtle twilight gradient badge background
+                        let t = py.clamp(0.0, 1.0);
+                        [20.0 + 14.0 * (1.0 - t), 22.0 + 10.0 * (1.0 - t), 44.0 + 22.0 * (1.0 - t)]
+                    };
+                    acc[0] += col[0];
+                    acc[1] += col[1];
+                    acc[2] += col[2];
+                    acc[3] += 255.0;
+                }
+            }
+            let idx = (y * N + x) * 4;
+            let samples = 16.0f32;
+            let a = (acc[3] / samples).round().clamp(0.0, 255.0);
+            if a > 0.0 {
+                let w = acc[3] / 255.0;
+                rgba[idx] = (acc[0] / w).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 1] = (acc[1] / w).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 2] = (acc[2] / w).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 3] = a as u8;
+            }
+        }
+    }
+
+    egui::IconData {
+        rgba,
+        width: N as u32,
+        height: N as u32,
+    }
+}

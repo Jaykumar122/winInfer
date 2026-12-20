@@ -351,31 +351,40 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
         .count();
     let total_steps = app.plan_steps.len().max(1);
 
-    let (status_text, status_dot, badge_bg, badge_border) = match app.agent_status {
-        AgentStatus::Waiting => (
-            "Waiting for approval",
-            theme::WARNING,
-            theme::FOCUS_WAIT_BG,
-            theme::FOCUS_WAIT_BORDER,
-        ),
-        AgentStatus::Working => (
-            "Running",
-            theme::WARNING,
-            theme::FOCUS_WAIT_BG,
-            theme::FOCUS_WAIT_BORDER,
-        ),
-        AgentStatus::Done => (
-            "Completed",
+    let (status_text, status_dot, badge_bg, badge_border) = if app.agent_fresh && app.chat_history.is_empty() {
+        (
+            "Ready",
             theme::SUCCESS,
             theme::FOCUS_BADGE_DONE_BG,
             theme::FOCUS_BADGE_DONE_BORDER,
-        ),
-        AgentStatus::Paused | AgentStatus::Fixing => (
-            "Stopped",
-            theme::REMOVED,
-            theme::REMOVED_LINE_BG,
-            theme::REMOVED_STRIPE,
-        ),
+        )
+    } else {
+        match app.agent_status {
+            AgentStatus::Waiting => (
+                "Waiting for approval",
+                theme::WARNING,
+                theme::FOCUS_WAIT_BG,
+                theme::FOCUS_WAIT_BORDER,
+            ),
+            AgentStatus::Working => (
+                "Running",
+                theme::WARNING,
+                theme::FOCUS_WAIT_BG,
+                theme::FOCUS_WAIT_BORDER,
+            ),
+            AgentStatus::Done => (
+                "Completed",
+                theme::SUCCESS,
+                theme::FOCUS_BADGE_DONE_BG,
+                theme::FOCUS_BADGE_DONE_BORDER,
+            ),
+            AgentStatus::Paused | AgentStatus::Fixing => (
+                "Stopped",
+                theme::REMOVED,
+                theme::REMOVED_LINE_BG,
+                theme::REMOVED_STRIPE,
+            ),
+        }
     };
 
     let fr = egui::Frame::new()
@@ -440,8 +449,18 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
             });
 
             // Line 2: Task description
+            let task_line = if app.agent_task.is_empty() {
+                let name = app
+                    .root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| app.root.display().to_string());
+                format!("Ready to help with {name}")
+            } else {
+                truncate_chars(&app.agent_task, 110)
+            };
             left_ui.label(
-                RichText::new(truncate_chars(&app.agent_task, 110))
+                RichText::new(task_line)
                     .font(theme::ui_font(14.0))
                     .color(theme::TEXT_BODY),
             );
@@ -552,6 +571,25 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                         .max_height(scroll_h)
                         .stick_to_bottom(app.focus_autoscroll && app.agent_status == AgentStatus::Working)
                         .show(ui, |ui| {
+                            if app.agent_fresh && app.plan_steps.is_empty() && app.chat_history.is_empty() {
+                                ui.add_space(48.0);
+                                ui.vertical_centered(|ui| {
+                                    draw_icon(ui, Icon::Sparkles, 28.0, app.theme_preset.purple_color());
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("What would you like to build?")
+                                            .font(theme::ui_font(15.0))
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("Ask about this folder, code, or pick a slash command below.")
+                                            .font(theme::ui_font(12.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                            }
                             let step_count = app.plan_steps.len();
                             for (idx, step) in app.plan_steps.iter().enumerate() {
                                 let is_last = idx + 1 == step_count;

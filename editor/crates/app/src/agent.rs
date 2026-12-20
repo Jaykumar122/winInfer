@@ -97,15 +97,18 @@ pub struct ProblemItem {
 /// TODO(real-backend): wire to `wininfer-host` tool-calling & git worktree/snapshot ops.
 pub trait AgentBackend {
     fn plan(&self, task: &str) -> Vec<PlanStep>;
+    #[allow(dead_code)]
     fn apply_edit(&self, file_rel: &str, hunks: &mut Vec<PendingHunk>);
     #[allow(dead_code)]
     fn run_command(&self, cmd: &str) -> String;
+    #[allow(dead_code)]
     fn checkpoint(&self, label: &str, hunks: &[PendingHunk], status: AgentStatus) -> Checkpoint;
     fn restore(&self, cp: &Checkpoint) -> (Vec<PendingHunk>, AgentStatus);
 }
 
 #[derive(Default)]
 pub struct MockAgentBackend {
+    #[allow(dead_code)]
     next_cp_id: std::cell::Cell<usize>,
 }
 

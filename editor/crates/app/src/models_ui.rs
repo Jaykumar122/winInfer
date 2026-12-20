@@ -762,10 +762,31 @@ pub fn render_backend_popover(hub: &mut HubState, ctx: &egui::Context, preset: T
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        let first_runnable = hub
+                            .local_models
+                            .iter()
+                            .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported")
+                            .cloned();
+                        if let Some(ref m) = first_runnable {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Load Model")
+                                            .font(theme::ui_font(10.5))
+                                            .color(theme::ACCENT_PILL_TEXT),
+                                    )
+                                    .fill(preset.accent_color()),
+                                )
+                                .on_hover_text(format!("Load {}", m.display_name))
+                                .clicked()
+                            {
+                                hub.load_local(m);
+                            }
+                        }
                         if ui.button("Start Mock").clicked() {
                             hub.start_mock();
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button(if matches!(hub.status.state.as_str(), "ready" | "generating") { "Unload" } else { "Stop" }).clicked() {
                             hub.post_control("/control/stop", json!({}));
                         }
                         if ui.button("Restart").clicked() {
@@ -826,6 +847,7 @@ pub fn render_models_tab(
     selected_model: &mut String,
 ) {
     let mut load_target: Option<LocalModel> = None;
+    let mut unload_clicked = false;
     let mut inspect_repo: Option<String> = None;
     let mut dl_req: Option<(String, String)> = None;
 
@@ -857,7 +879,27 @@ pub fn render_models_tab(
                             if ui.button("Start Mock").clicked() {
                                 hub.start_mock();
                             }
-                        } else if ui.button("Stop").clicked() {
+                            if let Some(m) = hub
+                                .local_models
+                                .iter()
+                                .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported")
+                                .cloned()
+                            {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Load Model")
+                                                .font(theme::ui_font(10.5))
+                                                .color(theme::ACCENT_PILL_TEXT),
+                                        )
+                                        .fill(preset.accent_color()),
+                                    )
+                                    .clicked()
+                                {
+                                    load_target = Some(m);
+                                }
+                            }
+                        } else if ui.button("Unload").clicked() {
                             hub.post_control("/control/stop", json!({}));
                         }
                     });
@@ -947,25 +989,46 @@ pub fn render_models_tab(
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if m.role == "model" || m.role == "shard" {
                                             let supported = m.compat != "unsupported";
-                                            let btn = egui::Button::new(
-                                                RichText::new(if supported { "Load" } else { "Unsupported" })
-                                                    .font(theme::ui_font(10.5))
-                                                    .color(if supported {
-                                                        theme::ACCENT_PILL_TEXT
-                                                    } else {
-                                                        theme::TEXT_DIM
-                                                    }),
-                                            )
-                                            .fill(if supported {
-                                                preset.accent_color()
+                                            let is_loaded = matches!(hub.status.state.as_str(), "ready" | "generating")
+                                                && !hub.status.mock
+                                                && !hub.status.model.is_empty()
+                                                && m.shards.first().is_some_and(|s| s.ends_with(&hub.status.model));
+                                            if is_loaded {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Unload")
+                                                                .font(theme::ui_font(10.5))
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        )
+                                                        .fill(theme::GLASS_FILL_STRONG),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    unload_clicked = true;
+                                                }
+                                                chip(ui, "Loaded", theme::SUCCESS);
                                             } else {
-                                                theme::GLASS_FILL
-                                            });
-                                            let resp = ui.add_enabled(supported, btn);
-                                            if supported && resp.clicked() {
-                                                load_target = Some(m.clone());
-                                            } else if !supported {
-                                                resp.on_hover_text(format!("Unsupported architecture: {}", m.arch));
+                                                let btn = egui::Button::new(
+                                                    RichText::new(if supported { "Load" } else { "Unsupported" })
+                                                        .font(theme::ui_font(10.5))
+                                                        .color(if supported {
+                                                            theme::ACCENT_PILL_TEXT
+                                                        } else {
+                                                            theme::TEXT_DIM
+                                                        }),
+                                                )
+                                                .fill(if supported {
+                                                    preset.accent_color()
+                                                } else {
+                                                    theme::GLASS_FILL
+                                                });
+                                                let resp = ui.add_enabled(supported, btn);
+                                                if supported && resp.clicked() {
+                                                    load_target = Some(m.clone());
+                                                } else if !supported {
+                                                    resp.on_hover_text(format!("Unsupported architecture: {}", m.arch));
+                                                }
                                             }
                                         }
                                     });
@@ -1117,6 +1180,9 @@ pub fn render_models_tab(
             });
     });
 
+    if unload_clicked {
+        hub.post_control("/control/stop", json!({}));
+    }
     if let Some(m) = load_target {
         *selected_model = m.id.clone();
         hub.load_local(&m);

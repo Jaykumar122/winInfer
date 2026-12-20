@@ -356,12 +356,9 @@ impl AppState {
         let entries = scan_workspace(&root, &git_map).unwrap_or_default();
         let backend = MockAgentBackend::default();
 
-        let initial_task = "Add an empty-model guard to load and cover it with a test".to_string();
-        let plan_steps = backend.plan(&initial_task);
-        let mut pending_hunks = Vec::new();
-        let cp_start = backend.checkpoint("Task start", &pending_hunks, AgentStatus::Working);
-        backend.apply_edit("crates/llm/src/lib.rs", &mut pending_hunks);
-        let cp_guard = backend.checkpoint("After guard edit", &pending_hunks, AgentStatus::Waiting);
+        let initial_task = String::new();
+        let plan_steps = Vec::new();
+        let pending_hunks = Vec::new();
 
         let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
         let mut extensions_state = extensions::ExtensionsState::new(&root);
@@ -378,6 +375,7 @@ impl AppState {
         };
         let hub_addr = host_addr.clone();
         let hub_tok = token.clone();
+        let open_log = format!("[wininfer-ide] opened {}\n", root.display());
         let mut app = Self {
             root,
             entries,
@@ -422,44 +420,26 @@ impl AppState {
 
             commit_message: String::new(),
 
-            run_cmd_input: "cargo test --workspace".to_string(),
-            terminal_lines: "$ cargo check -p llm\nFinished dev in 1.2s\ntest load_ok ... ok\ntest load_empty ... running\n".to_string(),
+            run_cmd_input: String::new(),
+            terminal_lines: String::new(),
             run_exit_code: None,
             active_cmd_rx: None,
             active_cmd_child: Arc::new(Mutex::new(None)),
-            problems: vec![ProblemItem {
-                file_rel: "crates/llm/src/lib.rs".to_string(),
-                line: 6,
-                message: "consider handling empty model guard before logging".to_string(),
-            }],
-            output_log: "[wininfer-ide] wgpu low-power adapter active\n[host] ready (21 tok/s baseline)\n[ctx] prefix cache initialized (4k budget)\n".to_string(),
+            problems: Vec::new(),
+            output_log: open_log,
 
             backend,
             agent_mode: AgentMode::Act,
-            agent_status: AgentStatus::Waiting,
+            agent_status: AgentStatus::Done,
             agent_task: initial_task,
             plan_steps,
             pending_hunks,
-            permission: Some(PermissionRequest {
-                command: "cargo test -p llm".to_string(),
-                reason: "Verify guard edit passes unit tests".to_string(),
-            }),
+            permission: None,
             allowed_commands: HashSet::new(),
-            checkpoints: vec![cp_guard, cp_start],
-            sessions: vec![
-                AgentSession {
-                    name: "agent-guard".to_string(),
-                    worktree: "wt/empty-guard".to_string(),
-                    status: AgentStatus::Waiting,
-                },
-                AgentSession {
-                    name: "agent-docs".to_string(),
-                    worktree: "wt/docs".to_string(),
-                    status: AgentStatus::Paused,
-                },
-            ],
+            checkpoints: Vec::new(),
+            sessions: Vec::new(),
             selected_model: "qwen4-35b-a3b-q4km".to_string(),
-            model_tok_per_s: 21.0,
+            model_tok_per_s: 0.0,
 
             context_budget: 4_000,
             context_items: Vec::new(),
@@ -522,7 +502,7 @@ impl AppState {
             collapsed_diffs: HashSet::new(),
             cmd_history: vec!["cargo check -p llm".to_string(), "cargo test --workspace".to_string()],
             cmd_hist_idx: None,
-            agent_fresh: false,
+            agent_fresh: true,
             denied_perm: None,
             extensions: extensions_state,
             hub: models_ui::HubState::new(
@@ -592,8 +572,20 @@ impl AppState {
         self.collapsed_dirs.clear();
         self.context_items.clear();
         self.git_diff_preview.clear();
+        self.chat_history.clear();
+        self.pending_hunks.clear();
+        self.plan_steps.clear();
+        self.permission = None;
+        self.denied_perm = None;
+        self.perm_decision_note = None;
+        self.problems.clear();
+        self.terminal_lines.clear();
+        self.agent_task.clear();
+        self.agent_fresh = true;
+        self.agent_status = AgentStatus::Done;
         self.new_entry_kind = None;
         self.new_entry_name.clear();
+        self.output_log = format!("[wininfer-ide] opened {}\n", self.root.display());
         self.refresh_workspace();
         if let Some(first) = self
             .entries
@@ -4624,11 +4616,16 @@ impl eframe::App for AppState {
                                 } else {
                                     self.model_tok_per_s
                                 };
-                                let est_s = self.context_budget as f64 / eff_tok_s.max(1.0);
+                                let est_label = if eff_tok_s > 0.0 {
+                                    format!(
+                                        "KV cache ~{kv_gb:.2} GB FP32 ({tier}) · full prefill ~{:.0} s",
+                                        self.context_budget as f64 / eff_tok_s
+                                    )
+                                } else {
+                                    format!("KV cache ~{kv_gb:.2} GB FP32 ({tier}) · prefill ETA after first run")
+                                };
                                 ui.label(
-                                    RichText::new(format!(
-                                        "KV cache ~{kv_gb:.2} GB FP32 ({tier}) · full prefill ~{est_s:.0} s"
-                                    ))
+                                    RichText::new(est_label)
                                     .font(theme::ui_font(10.5))
                                     .color(theme::TEXT_MUTED),
                                 );
@@ -6648,6 +6645,7 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([860.0, 560.0])
             .with_decorations(false)
             .with_transparent(false)
+            .with_icon(Arc::new(icons::app_icon_data()))
             .with_title("WinInfer Agent IDE"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
