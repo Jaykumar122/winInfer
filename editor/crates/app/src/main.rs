@@ -778,16 +778,27 @@ impl AppState {
     }
 
     fn run_project_search(&mut self) {
+        if self.project_search_query.trim().is_empty() {
+            self.project_search_hits.clear();
+            self.project_search_status.clear();
+            return;
+        }
+        let scan_limit = if self.project_search_case && !self.project_search_regex {
+            2000
+        } else {
+            200
+        };
         match search_workspace(
             &self.entries,
             &self.project_search_query,
             self.project_search_regex,
-            200,
+            scan_limit,
         ) {
             Ok(mut hits) => {
                 if self.project_search_case && !self.project_search_regex {
                     let q = self.project_search_query.clone();
                     hits.retain(|h| h.snippet.contains(&q));
+                    hits.truncate(200);
                 }
                 self.project_search_status = format!("{} hit(s)", hits.len());
                 self.project_search_hits = hits;
@@ -2466,9 +2477,10 @@ impl eframe::App for AppState {
             });
 
         // 2a. Figma Make Vertical Activity Bar (`rail`, 50px wide)
+        let mut rail_right = full_rect.left();
         if !self.focus_mode && !self.agent_focus_mode {
             let dirty_count = self.git_map.len() + hunk_files;
-            egui::SidePanel::left("activity_rail")
+            let rail_resp = egui::SidePanel::left("activity_rail")
                 .exact_width(theme::RAIL_W)
                 .show_separator_line(false)
                 .frame(
@@ -2577,13 +2589,15 @@ impl eframe::App for AppState {
                         });
                     });
                 });
+            rail_right = rail_resp.response.rect.right();
         }
 
         // 2b. Left Glass Panel (Explorer / Search / Git / Agents / Outline)
         if show_left {
             let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
-            egui::SidePanel::left("left_panel")
+            let left_resp = egui::SidePanel::left("left_panel")
                 .exact_width(self.left_panel_w)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().inner_margin(Margin {
                     left: 6,
                     right: 4,
@@ -2591,30 +2605,6 @@ impl eframe::App for AppState {
                     bottom: 6,
                 }))
                 .show(ctx, |ui| {
-                    let pr = ui.max_rect();
-                    let div_r = Rect::from_min_max(
-                        egui::pos2(pr.right() - 2.0, pr.top()),
-                        egui::pos2(pr.right() + 4.0, pr.bottom()),
-                    );
-                    let d_resp =
-                        ui.interact(div_r, ui.id().with("left_resize"), Sense::click_and_drag());
-                    if d_resp.hovered() || d_resp.dragged() {
-                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        ui.painter().line_segment(
-                            [div_r.center_top(), div_r.center_bottom()],
-                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
-                        );
-                    }
-                    if d_resp.dragged() {
-                        let right_reserve = if show_right { self.right_panel_w } else { 0.0 };
-                        let max_w = (ctx.screen_rect().width() - theme::RAIL_W - right_reserve - MIN_CENTER_W)
-                            .max(180.0);
-                        self.left_panel_w = (self.left_panel_w + d_resp.drag_delta().x)
-                            .clamp(180.0, max_w);
-                    }
-                    if d_resp.double_clicked() {
-                        self.left_panel_w = theme::LEFT_PANEL_W;
-                    }
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
 
@@ -3188,21 +3178,43 @@ impl eframe::App for AppState {
                                 }
                             }
                             LeftTab::Search => {
-                                ui.add(
+                                let sr = ui.add(
                                     TextEdit::singleline(&mut self.project_search_query)
+                                        .desired_width(f32::INFINITY)
                                         .text_color(theme::TEXT_PRIMARY)
                                         .hint_text(
                                             RichText::new("Search files...")
                                                 .color(theme::TEXT_MUTED),
                                         ),
                                 );
+                                let enter_pressed =
+                                    sr.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                let query_changed = sr.changed();
+                                let mut run_now = enter_pressed;
+                                if query_changed
+                                    && (self.project_search_query.is_empty()
+                                        || self.project_search_query.len() >= 2)
+                                {
+                                    run_now = true;
+                                }
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut self.project_search_case, "Aa");
-                                    ui.checkbox(&mut self.project_search_regex, ".*");
+                                    if ui.checkbox(&mut self.project_search_case, "Aa").changed()
+                                        && !self.project_search_query.is_empty()
+                                    {
+                                        run_now = true;
+                                    }
+                                    if ui.checkbox(&mut self.project_search_regex, ".*").changed()
+                                        && !self.project_search_query.is_empty()
+                                    {
+                                        run_now = true;
+                                    }
                                     if ui.small_button("Go").clicked() {
-                                        self.run_project_search();
+                                        run_now = true;
                                     }
                                 });
+                                if run_now {
+                                    self.run_project_search();
+                                }
                                 if !self.project_search_status.is_empty() {
                                     ui.label(
                                         RichText::new(&self.project_search_status)
@@ -3555,12 +3567,45 @@ impl eframe::App for AppState {
                         }
                     });
                 });
+            let edge_x = left_resp.response.rect.right();
+            let top_y = full_rect.top() + theme::TITLE_BAR_H;
+            let bot_y = full_rect.bottom() - theme::STATUS_BAR_H;
+            let h = (bot_y - top_y).max(40.0);
+            egui::Area::new(egui::Id::new("left_panel_resize_handle"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(edge_x - 6.0, top_y))
+                .show(ctx, |ui| {
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(12.0, h), Sense::click_and_drag());
+                    if resp.hovered() || resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.center().x, r.top()),
+                                egui::pos2(r.center().x, r.bottom()),
+                            ],
+                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
+                        );
+                    }
+                    if resp.dragged() {
+                        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                            let right_reserve = if show_right { self.right_panel_w } else { 0.0 };
+                            let max_w = (full_rect.width() - theme::RAIL_W - right_reserve - MIN_CENTER_W)
+                                .max(180.0);
+                            self.left_panel_w = (pos.x - rail_right).clamp(180.0, max_w);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        self.left_panel_w = theme::LEFT_PANEL_W;
+                    }
+                });
         }
 
         // 7. Right Glass Agent Panel
         if show_right {
-            egui::SidePanel::right("right_panel")
+            let right_resp = egui::SidePanel::right("right_panel")
                 .exact_width(self.right_panel_w)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().inner_margin(Margin {
                     left: (theme::GAP / 2.0) as i8,
                     right: theme::GAP as i8,
@@ -3568,30 +3613,6 @@ impl eframe::App for AppState {
                     bottom: 4,
                 }))
                 .show(ctx, |ui| {
-                    let pr = ui.max_rect();
-                    let div_r = Rect::from_min_max(
-                        egui::pos2(pr.left() - 5.0, pr.top()),
-                        egui::pos2(pr.left() + 1.0, pr.bottom()),
-                    );
-                    let d_resp =
-                        ui.interact(div_r, ui.id().with("right_resize"), Sense::click_and_drag());
-                    if d_resp.hovered() || d_resp.dragged() {
-                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        ui.painter().line_segment(
-                            [div_r.center_top(), div_r.center_bottom()],
-                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
-                        );
-                    }
-                    if d_resp.dragged() {
-                        let left_reserve = if show_left { self.left_panel_w } else { 0.0 };
-                        let max_w = (ctx.screen_rect().width() - theme::RAIL_W - left_reserve - MIN_CENTER_W)
-                            .max(280.0);
-                        self.right_panel_w = (self.right_panel_w - d_resp.drag_delta().x)
-                            .clamp(280.0, max_w);
-                    }
-                    if d_resp.double_clicked() {
-                        self.right_panel_w = theme::RIGHT_PANEL_W;
-                    }
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
                         // Exact Image 2 single-row header: Sparkles | Agent Context Checkpoints   + History
@@ -4371,6 +4392,38 @@ impl eframe::App for AppState {
                             }
                         }
                     });
+                });
+            let edge_x = right_resp.response.rect.left();
+            let top_y = full_rect.top() + theme::TITLE_BAR_H;
+            let bot_y = full_rect.bottom() - theme::STATUS_BAR_H;
+            let h = (bot_y - top_y).max(40.0);
+            egui::Area::new(egui::Id::new("right_panel_resize_handle"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(edge_x - 6.0, top_y))
+                .show(ctx, |ui| {
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(12.0, h), Sense::click_and_drag());
+                    if resp.hovered() || resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.center().x, r.top()),
+                                egui::pos2(r.center().x, r.bottom()),
+                            ],
+                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
+                        );
+                    }
+                    if resp.dragged() {
+                        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                            let left_reserve = if show_left { self.left_panel_w } else { 0.0 };
+                            let max_w = (full_rect.width() - theme::RAIL_W - left_reserve - MIN_CENTER_W)
+                                .max(280.0);
+                            self.right_panel_w = (full_rect.right() - pos.x).clamp(280.0, max_w);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        self.right_panel_w = theme::RIGHT_PANEL_W;
+                    }
                 });
         }
 
@@ -5300,9 +5353,11 @@ impl eframe::App for AppState {
                             );
                         }
                         if d_resp.dragged() {
-                            let max_h = (total_h - 200.0).max(115.0);
-                            self.bottom_panel_h = (self.bottom_panel_h - d_resp.drag_delta().y)
-                                .clamp(115.0, max_h);
+                            if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                                let bot_edge = full_rect.bottom() - theme::STATUS_BAR_H;
+                                let max_h = (total_h - 200.0).max(115.0);
+                                self.bottom_panel_h = (bot_edge - pos.y).clamp(115.0, max_h);
+                            }
                         }
                         if d_resp.double_clicked() {
                             self.bottom_panel_h = 155.0;
