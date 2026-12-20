@@ -615,7 +615,7 @@ pub fn paint_bar_wash(painter: &egui::Painter, rect: Rect, preset: ThemePreset) 
 
 static ALPINE_HERO_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
 const ALPINE_W: usize = 1280;
-const ALPINE_H: usize = 200;
+const ALPINE_H: usize = 220;
 const ALPINE_RGB: &[u8] = include_bytes!("../assets/alpine_hero.rgb");
 
 /// Paints a crisp quarter-circle corner cutout so rectangular textures respect rounded card corners.
@@ -651,7 +651,7 @@ pub fn paint_alpine_hero(
     let mut guard = ALPINE_HERO_TEX.lock().unwrap();
     if guard.is_none() {
         let img = ColorImage::from_rgb([ALPINE_W, ALPINE_H], ALPINE_RGB);
-        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v6", img, egui::TextureOptions::LINEAR));
+        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v7", img, egui::TextureOptions::LINEAR));
     }
     let panel = preset.panel_color();
     let window_bg = preset.palette().0;
@@ -686,8 +686,8 @@ pub fn paint_alpine_hero(
         mesh.add_rect_with_uv(img_rect, uv_rect, tint);
         p.add(egui::Shape::mesh(mesh));
 
-        // Gentle left-text fade ONLY (0%..34% of banner), leaving the entire alpine panorama bright & unobstructed!
-        let fade_end = rect.left() + rect.width() * 0.34;
+        // Keep full 40% left clean in the active theme's panel color (Lagoon/Rosewood/Twilight).
+        let fade_end = rect.left() + rect.width() * 0.42;
         let solid = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 255);
         let clear = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 0);
         let mut fmesh = egui::Mesh::default();
@@ -735,48 +735,9 @@ pub fn paint_theme_swatch(painter: &egui::Painter, rect: Rect, preset: ThemePres
     );
 }
 
-static LANDSCAPE_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
-
-fn build_landscape_sky(w: usize, h: usize) -> ColorImage {
-    let mut pixels = vec![Color32::BLACK; w * h];
-    let c0 = (0x21 as f32, 0x1C as f32, 0x51 as f32); // #211c51
-    let c1 = (0x76 as f32, 0x59 as f32, 0xD8 as f32); // #7659d8
-    let c2 = (0xFF as f32, 0x9E as f32, 0xBF as f32); // #ff9ebf
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    for y in 0..h {
-        let ny = y as f32 / (h - 1) as f32;
-        let (sr, sg, sb) = if ny < 0.52 {
-            let t = ny / 0.52;
-            (lerp(c0.0, c1.0, t), lerp(c0.1, c1.1, t), lerp(c0.2, c1.2, t))
-        } else {
-            let t = ((ny - 0.52) / 0.36).min(1.0);
-            (lerp(c1.0, c2.0, t), lerp(c1.1, c2.1, t), lerp(c1.2, c2.2, t))
-        };
-        for x in 0..w {
-            let nx = x as f32 / (w - 1) as f32;
-            // Broad soft radial moon halo matching Figma `<Landscape />`
-            let dx = nx - 0.77;
-            let dy = (ny - 0.38) * (h as f32 / w as f32) * 1.45;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let halo = (-dist * dist * 11.0).exp() * 0.72;
-            let r = lerp(sr, 255.0, halo);
-            let g = lerp(sg, 232.0, halo);
-            let b = lerp(sb, 248.0, halo);
-            pixels[y * w + x] = Color32::from_rgb(
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-            );
-        }
-    }
-    ColorImage {
-        size: [w, h],
-        pixels,
-    }
-}
-
-/// Paints Figma Make's exact `<Landscape />` sunset-twilight mountain card backdrop
-/// with crisp rounded corners masked against `preset.panel_color()`.
+/// Paints the Explorer Focus 25:00 card using the exact same photorealistic alpine moonlit
+/// texture (`alpine_hero.rgb` / `ALPINE_HERO_TEX`) as the Agent Focus hero banner, with zero
+/// extra texture memory, theme-matched tinting, bottom vignette, and crisp rounded corners.
 pub fn paint_landscape_card(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -784,97 +745,64 @@ pub fn paint_landscape_card(
     preset: ThemePreset,
 ) {
     let p = painter.with_clip_rect(rect);
-    let mut guard = LANDSCAPE_TEX.lock().unwrap();
+    let mut guard = ALPINE_HERO_TEX.lock().unwrap();
     if guard.is_none() {
-        let img = build_landscape_sky(128, 60);
-        *guard = Some(ctx.load_texture("wininfer_landscape", img, egui::TextureOptions::LINEAR));
+        let img = ColorImage::from_rgb([ALPINE_W, ALPINE_H], ALPINE_RGB);
+        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v7", img, egui::TextureOptions::LINEAR));
     }
+    let panel = preset.panel_color();
+    p.rect_filled(rect, CornerRadius::same(10), panel);
     if let Some(ref tex) = *guard {
-        p.image(
-            tex.id(),
+        // Compute a cover UV crop centered on the shooting star + moon + misty peaks + pines.
+        let focus_u0 = 0.62_f32;
+        let focus_u1 = 0.995_f32;
+        let crop_ar = ((focus_u1 - focus_u0) * ALPINE_W as f32) / ALPINE_H as f32;
+        let dst_ar = rect.width() / rect.height().max(1.0);
+        let (u0, u1) = if dst_ar < crop_ar {
+            // Narrower card (default 190x116): trim evenly around the moon center (u=0.815).
+            let span = (dst_ar * ALPINE_H as f32 / ALPINE_W as f32).clamp(0.18, 0.99);
+            let center = 0.815_f32;
+            let start = (center - span * 0.5).clamp(0.0, 1.0 - span);
+            (start, start + span)
+        } else {
+            // Wider card (when Explorer is widened): expand leftward smoothly to reveal valley.
+            let span = (dst_ar * ALPINE_H as f32 / ALPINE_W as f32).clamp(0.28, 1.0);
+            let start = (0.995 - span).clamp(0.0, 1.0 - span);
+            (start, start + span)
+        };
+        let tint = match preset {
+            ThemePreset::Twilight => Color32::WHITE,
+            ThemePreset::Lagoon => Color32::from_rgb(0xB8, 0xF2, 0xF0),
+            ThemePreset::Rosewood => Color32::from_rgb(0xFF, 0xC8, 0xDC),
+        };
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        mesh.add_rect_with_uv(
             rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
+            Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0)),
+            tint,
         );
-    }
-    // Crisp moon (`#fff2e7`) + delicate twinkling stars
-    p.circle_filled(
-        egui::pos2(rect.left() + rect.width() * 0.77, rect.top() + rect.height() * 0.38),
-        (rect.height() * 0.13).max(9.0),
-        Color32::from_rgb(0xFF, 0xF2, 0xE7),
-    );
-    for i in 0..42 {
-        let sx = ((i * 53 + 17) % 240) as f32 / 240.0;
-        let sy = ((i * i * 19 + 7) % 58) as f32 / 112.0;
-        p.circle_filled(
-            egui::pos2(rect.left() + sx * rect.width(), rect.top() + sy * rect.height()),
-            if i % 5 == 0 { 0.85 } else { 0.55 },
-            rgba(255, 255, 255, 210),
-        );
-    }
-    // Draw exact concave mountain silhouettes as vertical quads down to rect.bottom().
-    let layer = |pts: &[(f32, f32)], col: Color32| {
-        let mut mesh = egui::Mesh::default();
-        for w in pts.windows(2) {
-            let x0 = rect.left() + w[0].0 * rect.width();
-            let y0 = rect.top() + (w[0].1 / 112.0) * rect.height();
-            let x1 = rect.left() + w[1].0 * rect.width();
-            let y1 = rect.top() + (w[1].1 / 112.0) * rect.height();
-            let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(egui::pos2(x0, y0), col);
-            mesh.colored_vertex(egui::pos2(x1, y1), col);
-            mesh.colored_vertex(egui::pos2(x1, rect.bottom()), col);
-            mesh.colored_vertex(egui::pos2(x0, rect.bottom()), col);
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
-        }
         p.add(egui::Shape::mesh(mesh));
-    };
-    layer(
-        &[(0.0, 79.0), (0.19, 56.0), (0.32, 70.0), (0.55, 39.0), (0.78, 71.0), (1.0, 38.0)],
-        Color32::from_rgb(0x99, 0x85, 0xEE),
-    );
-    layer(
-        &[(0.0, 76.0), (0.26, 45.0), (0.44, 76.0), (0.55, 62.0), (0.71, 79.0), (0.84, 58.0), (1.0, 43.0)],
-        Color32::from_rgb(0x58, 0x46, 0xAE),
-    );
-    layer(
-        &[(0.0, 45.0), (0.20, 70.0), (0.53, 95.0), (0.77, 73.0), (1.0, 55.0)],
-        Color32::from_rgb(0x34, 0x2D, 0x83),
-    );
-    layer(
-        &[(0.0, 63.0), (0.13, 77.0), (0.42, 94.0), (0.79, 88.0), (1.0, 68.0)],
-        Color32::from_rgb(0x19, 0x19, 0x4B),
-    );
-    // Crisp foreground pine-tree silhouette (`#111337`) matching Figma Make `<Landscape />`.
-    let pine_col = Color32::from_rgb(0x11, 0x13, 0x37);
-    let ridge_y = |nx: f32| -> f32 {
-        let segs: &[(f32, f32)] = &[(0.0, 63.0), (0.13, 77.0), (0.42, 94.0), (0.79, 88.0), (1.0, 68.0)];
-        for w in segs.windows(2) {
-            if nx >= w[0].0 && nx <= w[1].0 {
-                let t = (nx - w[0].0) / (w[1].0 - w[0].0).max(0.0001);
-                return w[0].1 + (w[1].1 - w[0].1) * t;
-            }
-        }
-        88.0
-    };
-    for i in 0..44 {
-        let nx = (i as f32 + 0.5) / 44.0;
-        let base_y = rect.top() + (ridge_y(nx) / 112.0) * rect.height();
-        let h = rect.height() * (0.08 + ((i * 37) % 10) as f32 * 0.011);
-        let hw = (rect.width() / 72.0).max(2.2);
-        let cx = rect.left() + nx * rect.width();
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(cx, base_y - h),
-                egui::pos2(cx + hw, base_y + 4.0),
-                egui::pos2(cx - hw, base_y + 4.0),
-            ],
-            pine_col,
-            Stroke::NONE,
-        ));
+
+        // Subtle bottom vignette so the frosted Focus 25:00 pill integrates seamlessly.
+        let fade_top = rect.top() + rect.height() * 0.55;
+        let clear = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 0);
+        let dark = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 175);
+        let mut vmesh = egui::Mesh::default();
+        vmesh.colored_vertex(egui::pos2(rect.left(), fade_top), clear);
+        vmesh.colored_vertex(egui::pos2(rect.right(), fade_top), clear);
+        vmesh.colored_vertex(egui::pos2(rect.right(), rect.bottom()), dark);
+        vmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), dark);
+        vmesh.add_triangle(0, 1, 2);
+        vmesh.add_triangle(0, 2, 3);
+        p.add(egui::Shape::mesh(vmesh));
     }
-    paint_corner_cutout(&p, rect, 10.0, preset.panel_color());
+    paint_corner_cutout(&p, rect, 10.0, panel);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, preset.border_color()),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Paints the cached 128x80 atmospheric backdrop matching the selected Figma Make theme.

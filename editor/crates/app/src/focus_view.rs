@@ -385,7 +385,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
         .inner_margin(Margin::symmetric(24, 18))
         .show(ui, |ui| {
             let full_w = ui.available_width();
-            let card_h = 98.0_f32;
+            let card_h = 108.0_f32;
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
             // Unobstructed twilight alpine mountain hero banner artwork clipped to rounded card
@@ -407,7 +407,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
                     .layout(Layout::top_down(Align::Min)),
             );
             left_ui.spacing_mut().item_spacing.y = 9.0;
-            left_ui.add_space(10.0);
+            left_ui.add_space(14.0);
 
             // Line 1: Sparkles + "Agent Focus" + Status pill badge
             left_ui.horizontal(|ui| {
