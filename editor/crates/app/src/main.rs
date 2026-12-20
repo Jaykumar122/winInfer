@@ -983,12 +983,19 @@ impl AppState {
         self.agent_status = AgentStatus::Working;
         self.plan_steps = self.backend.plan(&question);
 
-        let needs_code_ctx = self.attach_file_ctx
+        let q_low = question.to_ascii_lowercase();
+        let needs_file_ctx = self.attach_file_ctx
             || question.starts_with("/fix")
             || question.starts_with("/test")
             || question.starts_with("/explain")
-            || question.starts_with("/commit");
-        let current_file = if needs_code_ctx {
+            || question.starts_with("/commit")
+            || q_low.contains("this file")
+            || q_low.contains("current file")
+            || q_low.contains("open file")
+            || q_low.contains("line ")
+            || q_low.contains("bug")
+            || q_low.contains("fix ");
+        let current_file = if needs_file_ctx {
             self.active_tab.map(|idx| {
                 let tab = &self.tabs[idx];
                 FileSnippet {
@@ -1007,18 +1014,53 @@ impl AppState {
                 content: c.content.clone(),
             })
             .collect();
-        let repo_map: Vec<String> = if needs_code_ctx {
-            self.entries
+        // Always supply a compact listing of the opened project folder so questions like
+        // "what is in this folder?" work accurately without bloating prompt prefill.
+        let mut top_entries: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| !e.rel_path.contains('/') && !e.rel_path.contains('\\'))
+            .take(24)
+            .map(|e| {
+                if e.is_dir {
+                    format!("{}/", e.rel_path)
+                } else {
+                    e.rel_path.clone()
+                }
+            })
+            .collect();
+        if top_entries.is_empty() {
+            top_entries = self
+                .entries
                 .iter()
-                .filter(|e| !e.is_dir)
-                .take(120)
+                .take(24)
                 .map(|e| e.rel_path.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
+                .collect();
+        }
+        let repo_map: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .take(if needs_file_ctx { 80 } else { 24 })
+            .map(|e| e.rel_path.clone())
+            .collect();
+        let proj_name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.root.display().to_string());
+        let sys_prompt = format!(
+            "You are WinInfer, a concise local coding agent. Opened project folder: {} ({}). Top-level items: {}.",
+            proj_name,
+            self.root.display(),
+            if top_entries.is_empty() {
+                "none".to_string()
+            } else {
+                top_entries.join(", ")
+            }
+        );
         let packed = pack_context(&PackInput {
-            system_prompt: "You are WinInfer, a concise local coding agent.".to_string(),
+            system_prompt: sys_prompt,
             repo_map,
             pinned_files: Vec::new(),
             history,
@@ -4535,12 +4577,15 @@ impl eframe::App for AppState {
                                 );
                                 ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     for (lbl, val) in [
                                         ("2k", 2_000),
                                         ("4k", 4_000),
                                         ("8k", 8_000),
                                         ("16k", 16_000),
+                                        ("32k", 32_000),
+                                        ("64k", 64_000),
+                                        ("128k", 128_000),
                                     ] {
                                         let sel = self.context_budget == val;
                                         if ui
@@ -4563,14 +4608,26 @@ impl eframe::App for AppState {
                                             .clicked()
                                         {
                                             self.context_budget = val;
+                                            self.hub.cfg_max_seq = val as u32;
                                         }
                                     }
                                 });
-                                let est_s = self.context_budget as f64 / self.model_tok_per_s;
+                                let kv_gb = (self.context_budget as f64 * 40_960.0)
+                                    / (1024.0 * 1024.0 * 1024.0);
+                                let tier = if self.context_budget <= 32_000 {
+                                    "RAM"
+                                } else {
+                                    "SSD KV overflow"
+                                };
+                                let eff_tok_s = if self.last_tok_s > 0.0 {
+                                    self.last_tok_s
+                                } else {
+                                    self.model_tok_per_s
+                                };
+                                let est_s = self.context_budget as f64 / eff_tok_s.max(1.0);
                                 ui.label(
                                     RichText::new(format!(
-                                        "est. full prefill ~{est_s:.0} s ({:.0} tok/s)",
-                                        self.model_tok_per_s
+                                        "KV cache ~{kv_gb:.2} GB FP32 ({tier}) · full prefill ~{est_s:.0} s"
                                     ))
                                     .font(theme::ui_font(10.5))
                                     .color(theme::TEXT_MUTED),

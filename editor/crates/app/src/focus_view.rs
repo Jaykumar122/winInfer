@@ -473,6 +473,32 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
                         .font(theme::ui_font(11.5))
                         .color(theme::TEXT_MUTED),
                 );
+                let live_tok = if let (Some(t0), cnt) = (app.stream_first_tok_at, app.stream_tok_count) {
+                    let dt = t0.elapsed().as_secs_f64();
+                    if dt > 0.05 && cnt > 0 { cnt as f64 / dt } else { 0.0 }
+                } else {
+                    0.0
+                };
+                if app.active_stream_rx.is_some() && app.stream_tok_count > 0 {
+                    ui.label(
+                        RichText::new(format!("· {live_tok:.1} tok/s ({} tok)", app.stream_tok_count))
+                            .font(theme::code_font(11.0))
+                            .color(theme::WARNING),
+                    );
+                } else if app.active_stream_rx.is_some() {
+                    let wait_s = app.stream_started_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                    ui.label(
+                        RichText::new(format!("· prefill {wait_s:.1}s"))
+                            .font(theme::code_font(11.0))
+                            .color(theme::WARNING),
+                    );
+                } else if app.last_tok_s > 0.0 {
+                    ui.label(
+                        RichText::new(format!("· {:.1} tok/s", app.last_tok_s))
+                            .font(theme::code_font(11.0))
+                            .color(theme::SUCCESS),
+                    );
+                }
             });
         });
     let _ = fr;
@@ -830,9 +856,38 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                 });
                             }
 
-                            for entry in &app.chat_history {
+                            if let Some((done, total, tok_s, eta_s)) = app.prefill_progress {
+                                ui.add_space(6.0);
+                                let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                                ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Prefill {done}/{total} · {tok_s:.1} tok/s · ETA {eta_s:.0} s"
+                                    ))
+                                    .font(theme::code_font(10.5))
+                                    .color(theme::TEXT_MUTED),
+                                );
+                            }
+
+                            let chat_len = app.chat_history.len();
+                            let is_streaming_now = app.active_stream_rx.is_some();
+                            let live_tok_s = if let (Some(t0), cnt) =
+                                (app.stream_first_tok_at, app.stream_tok_count)
+                            {
+                                let dt = t0.elapsed().as_secs_f64();
+                                if dt > 0.05 && cnt > 0 {
+                                    cnt as f64 / dt
+                                } else {
+                                    0.0
+                                }
+                            } else {
+                                0.0
+                            };
+                            for (ci, entry) in app.chat_history.iter().enumerate() {
                                 ui.add_space(8.0);
                                 let is_user = entry.role == "user";
+                                let is_last_assistant =
+                                    !is_user && ci + 1 == chat_len && is_streaming_now;
                                 let fill = if is_user {
                                     theme::GLASS_FILL_SELECTED
                                 } else {
@@ -840,21 +895,78 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                 };
                                 theme::pill_frame(fill).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new(if is_user { "You" } else { "WinInfer" })
-                                            .font(theme::ui_font(10.0))
-                                            .strong()
-                                            .color(if is_user {
-                                                app.theme_preset.purple_color()
-                                            } else {
-                                                theme::SUCCESS
-                                            }),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(if is_user { "You" } else { "WinInfer" })
+                                                .font(theme::ui_font(10.0))
+                                                .strong()
+                                                .color(if is_user {
+                                                    app.theme_preset.purple_color()
+                                                } else {
+                                                    theme::SUCCESS
+                                                }),
+                                        );
+                                        if !is_user {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if let Some(ref st) = entry.stats {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{:.1} tok/s",
+                                                                st.decode_tok_s
+                                                            ))
+                                                            .font(theme::code_font(10.0))
+                                                            .strong()
+                                                            .color(theme::SUCCESS),
+                                                        );
+                                                    } else if is_last_assistant
+                                                        && app.stream_tok_count > 0
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{live_tok_s:.1} tok/s · {} tok",
+                                                                app.stream_tok_count
+                                                            ))
+                                                            .font(theme::code_font(10.0))
+                                                            .color(theme::WARNING),
+                                                        );
+                                                    } else if is_last_assistant {
+                                                        let wait_s = app
+                                                            .stream_started_at
+                                                            .map(|t| t.elapsed().as_secs_f64())
+                                                            .unwrap_or(0.0);
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "prefill {wait_s:.1}s"
+                                                            ))
+                                                            .font(theme::code_font(10.0))
+                                                            .color(theme::WARNING),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
                                     ui.label(
                                         RichText::new(&entry.content)
                                             .font(theme::ui_font(12.5))
                                             .color(theme::TEXT_PRIMARY),
                                     );
+                                    if let Some(ref st) = entry.stats {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
+                                                st.decode_tok_s,
+                                                st.ttft_ms,
+                                                st.completion_tokens,
+                                                st.reused_tokens
+                                            ))
+                                            .font(theme::code_font(9.5))
+                                            .color(theme::TEXT_MUTED),
+                                        );
+                                    }
                                 });
                             }
                         });

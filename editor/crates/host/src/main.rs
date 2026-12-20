@@ -324,6 +324,13 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if cfg.enable_cuda {
+        cmd.env("WININFER_GPU_DENSE_V2_C056", "1");
+        cmd.env_remove("WININFER_GPU_DELTANET_C064");
+    } else {
+        cmd.env_remove("WININFER_GPU_DENSE_V2_C056");
+        cmd.env_remove("WININFER_GPU_DELTANET_C064");
+    }
     if let Some(tk) = cfg.moe_topk {
         cmd.env("WININFER_MOE_TOPK_C058", tk.to_string());
     } else {
@@ -697,7 +704,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             cfg.threads = t.clamp(1, 32) as u32;
         }
         if let Some(ms) = val.get("max_seq").and_then(|v| v.as_u64()) {
-            cfg.max_seq = ms.clamp(256, 32768) as u32;
+            cfg.max_seq = ms.clamp(256, 131072) as u32;
         }
         if let Some(cu) = val.get("enable_cuda").and_then(|v| v.as_bool()) {
             cfg.enable_cuda = cu;

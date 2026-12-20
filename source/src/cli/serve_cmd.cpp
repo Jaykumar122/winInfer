@@ -774,6 +774,7 @@ int cmd_serve(int argc, char** argv) {
     cfg.num_threads = 6;
     cfg.max_seq_len = 16384;
     cfg.enable_cuda = true;
+    cfg.raw_prompt = true; // Host already formats Qwen ChatML messages; avoid double-wrapping.
 
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -934,7 +935,7 @@ int cmd_caps(int argc, char** argv) {
         << "\"mtp_draft\":[\"Q4_0\",\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
         << "\"norm\":[\"F32\"]"
         << "},"
-        << "\"max_context\":16384,"
+        << "\"max_context\":131072,"
         << "\"vram_tier_mib\":2560,"
         << "\"kv_bytes_per_token_fp32\":40960,"
         << "\"features\":["
