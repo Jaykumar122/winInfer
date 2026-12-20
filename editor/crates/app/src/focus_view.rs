@@ -737,16 +737,18 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                     app.agent_status = st;
                                     app.permission = None;
                                     if run {
+                                        app.denied_perm = None;
                                         app.perm_decision_note =
                                             Some(("Allowed, running".to_string(), true));
                                         app.focus_right_tab = FocusRightTab::Terminal;
                                         pending_perm_cmd = Some(perm.command);
                                     } else {
+                                        app.denied_perm = Some(perm);
                                         app.perm_decision_note =
                                             Some(("Denied, agent paused".to_string(), false));
                                     }
                                 }
-                            } else if let Some((ref note, ok)) = app.perm_decision_note {
+                            } else if let Some((note, ok)) = app.perm_decision_note.clone() {
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     draw_icon(
@@ -760,6 +762,27 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                             .font(theme::ui_font(12.0))
                                             .color(if ok { theme::SUCCESS } else { theme::REMOVED }),
                                     );
+                                    if !ok {
+                                        if let Some(denied) = app.denied_perm.clone() {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Review command")
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    )
+                                                    .fill(theme::GLASS_FILL_STRONG)
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                app.permission = Some(denied);
+                                                app.denied_perm = None;
+                                                app.perm_decision_note = None;
+                                                app.agent_status = AgentStatus::Waiting;
+                                            }
+                                        }
+                                    }
                                 });
                             }
 

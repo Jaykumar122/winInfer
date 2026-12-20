@@ -37,6 +37,15 @@ pub enum Icon {
     CircleDot,
     History,
     ArrowsMinimize,
+    Plus,
+    Trash,
+    Columns,
+    Bell,
+    BugPlay,
+    Blocks,
+    SidebarLeft,
+    PanelBottom,
+    FolderPlus,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -271,6 +280,78 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(-0.62, 0.62), p(-0.16, 0.16)], st);
             painter.line_segment([p(-0.16, 0.52), p(-0.16, 0.16)], st);
             painter.line_segment([p(-0.52, 0.16), p(-0.16, 0.16)], st);
+        }
+        Icon::Plus => {
+            painter.line_segment([p(-0.52, 0.0), p(0.52, 0.0)], st);
+            painter.line_segment([p(0.0, -0.52), p(0.0, 0.52)], st);
+        }
+        Icon::Trash => {
+            painter.line_segment([p(-0.58, -0.34), p(0.58, -0.34)], st);
+            painter.line_segment([p(-0.22, -0.56), p(0.22, -0.56)], thin);
+            let r = Rect::from_min_max(p(-0.42, -0.34), p(0.42, 0.60));
+            painter.rect_stroke(r, 1.5, thin, egui::StrokeKind::Middle);
+            painter.line_segment([p(-0.14, -0.10), p(-0.14, 0.36)], thin);
+            painter.line_segment([p(0.14, -0.10), p(0.14, 0.36)], thin);
+        }
+        Icon::Columns => {
+            let r = Rect::from_center_size(c, vec2(s * 1.45, s * 1.25));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            painter.line_segment([pos2(c.x, r.top()), pos2(c.x, r.bottom())], st);
+        }
+        Icon::Bell => {
+            let pts = vec![
+                p(-0.50, 0.34),
+                p(-0.40, -0.18),
+                p(-0.20, -0.52),
+                p(0.20, -0.52),
+                p(0.40, -0.18),
+                p(0.50, 0.34),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
+            painter.line_segment([p(-0.14, 0.52), p(0.14, 0.52)], st);
+        }
+        Icon::BugPlay => {
+            let r = Rect::from_center_size(p(0.0, 0.12), vec2(s * 0.86, s * 0.96));
+            painter.rect_stroke(r, 3.5, st, egui::StrokeKind::Middle);
+            painter.line_segment([p(-0.62, 0.08), p(-0.42, 0.08)], thin);
+            painter.line_segment([p(0.42, 0.08), p(0.62, 0.08)], thin);
+            painter.line_segment([p(-0.52, -0.34), p(-0.28, -0.22)], thin);
+            painter.line_segment([p(0.52, -0.34), p(0.28, -0.22)], thin);
+        }
+        Icon::Blocks => {
+            let b1 = Rect::from_min_max(p(-0.62, -0.62), p(-0.08, -0.08));
+            let b2 = Rect::from_min_max(p(0.08, -0.62), p(0.62, -0.08));
+            let b3 = Rect::from_min_max(p(-0.62, 0.08), p(-0.08, 0.62));
+            let b4 = Rect::from_min_max(p(0.08, 0.08), p(0.62, 0.62));
+            painter.rect_stroke(b1, 1.5, thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(b2, 1.5, thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(b3, 1.5, thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(b4, 1.5, thin, egui::StrokeKind::Middle);
+        }
+        Icon::SidebarLeft => {
+            let r = Rect::from_center_size(c, vec2(s * 1.45, s * 1.25));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            let x = r.left() + r.width() * 0.35;
+            painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], st);
+        }
+        Icon::PanelBottom => {
+            let r = Rect::from_center_size(c, vec2(s * 1.45, s * 1.25));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            let y = r.bottom() - r.height() * 0.35;
+            painter.line_segment([pos2(r.left(), y), pos2(r.right(), y)], st);
+        }
+        Icon::FolderPlus => {
+            let pts = vec![
+                p(-0.68, -0.44),
+                p(-0.16, -0.44),
+                p(-0.02, -0.24),
+                p(0.68, -0.24),
+                p(0.68, 0.50),
+                p(-0.68, 0.50),
+            ];
+            painter.add(egui::Shape::closed_line(pts, thin));
+            painter.line_segment([p(0.0, -0.02), p(0.0, 0.30)], thin);
+            painter.line_segment([p(-0.16, 0.14), p(0.16, 0.14)], thin);
         }
     }
 }

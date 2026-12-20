@@ -42,6 +42,8 @@ enum LeftTab {
     Files,
     Search,
     Git,
+    RunDebug,
+    Extensions,
     Agents,
     Outline,
 }
@@ -51,6 +53,7 @@ enum BottomTab {
     Terminal,
     Problems,
     Output,
+    DebugConsole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +329,11 @@ struct AppState {
     pomo_running: bool,
     pomo_last_tick: std::time::Instant,
     explorer_section: &'static str,
+    split_tab: Option<usize>,
+    terminal_max: bool,
+    show_review_modal: bool,
+    agent_fresh: bool,
+    denied_perm: Option<PermissionRequest>,
 }
 
 impl AppState {
@@ -457,6 +465,11 @@ impl AppState {
             pomo_running: false,
             pomo_last_tick: std::time::Instant::now(),
             explorer_section: "",
+            split_tab: None,
+            terminal_max: false,
+            show_review_modal: false,
+            agent_fresh: false,
+            denied_perm: None,
         };
 
         if let Some(first) = app
@@ -745,13 +758,47 @@ impl AppState {
     }
 
     fn start_command(&mut self, cmd_text: String) {
-        if self.active_cmd_rx.is_some() || cmd_text.trim().is_empty() {
+        let trimmed = cmd_text.trim();
+        if self.active_cmd_rx.is_some() || trimmed.is_empty() {
             return;
         }
         self.bottom_panel_open = true;
         self.bottom_tab = BottomTab::Terminal;
         self.run_cmd_input = cmd_text.clone();
         self.run_exit_code = None;
+        if trimmed == "clear" {
+            self.terminal_lines.clear();
+            self.run_cmd_input.clear();
+            return;
+        }
+        if trimmed == "pwd" {
+            self.terminal_lines
+                .push_str(&format!("\n$ pwd\n{}\n", self.root.display()));
+            return;
+        }
+        if trimmed == "ls" {
+            let mut top: Vec<String> = self
+                .entries
+                .iter()
+                .filter_map(|e| e.rel_path.split('/').next().map(str::to_string))
+                .collect();
+            top.sort();
+            top.dedup();
+            self.terminal_lines
+                .push_str(&format!("\n$ ls\n{}\n", top.join("   ")));
+            return;
+        }
+        if trimmed == "help" {
+            self.terminal_lines.push_str(
+                "\n$ help\nBuilt-in: pwd, ls, clear, help, echo <text>, or any shell command (e.g. cargo test -p llm)\n",
+            );
+            return;
+        }
+        if let Some(msg) = trimmed.strip_prefix("echo ") {
+            self.terminal_lines
+                .push_str(&format!("\n$ {cmd_text}\n{msg}\n"));
+            return;
+        }
         self.terminal_lines.push_str(&format!("\n$ {cmd_text}\n"));
 
         let (tx, rx) = mpsc::channel();
@@ -1439,6 +1486,10 @@ impl eframe::App for AppState {
                                     ui.close_menu();
                                     self.show_palette = true;
                                 }
+                                if ui.button("Review Agent Edits").clicked() {
+                                    ui.close_menu();
+                                    self.show_review_modal = true;
+                                }
                                 ui.separator();
                                 ui.menu_button("Color Theme", |ui| {
                                     for preset in [
@@ -1719,10 +1770,10 @@ impl eframe::App for AppState {
                         }
                         if icon_button(
                             ui,
-                            Icon::Scan,
+                            Icon::PanelBottom,
                             26.0,
-                            13.0,
-                            if self.focus_mode || self.agent_focus_mode {
+                            14.0,
+                            if self.bottom_panel_open {
                                 theme::WIN_CTRL_ACTIVE
                             } else {
                                 egui::Color32::TRANSPARENT
@@ -1732,18 +1783,31 @@ impl eframe::App for AppState {
                             theme::TEXT_PRIMARY,
                             6.0,
                         )
-                        .on_hover_text(if self.agent_focus_mode {
-                            "Exit Agent Focus (Esc)"
-                        } else {
-                            "Agent Focus Mode (Ctrl+Shift+M)"
-                        })
+                        .on_hover_text("Toggle Terminal Panel (Ctrl+J)")
                         .clicked()
                         {
-                            if self.agent_focus_mode {
-                                self.agent_focus_mode = false;
+                            self.bottom_panel_open = !self.bottom_panel_open;
+                            self.terminal_max = false;
+                        }
+                        if icon_button(
+                            ui,
+                            Icon::SidebarLeft,
+                            26.0,
+                            14.0,
+                            if show_left {
+                                theme::WIN_CTRL_ACTIVE
                             } else {
-                                self.focus_mode = !self.focus_mode;
-                            }
+                                egui::Color32::TRANSPARENT
+                            },
+                            theme::WIN_CTRL_HOVER,
+                            none_st,
+                            theme::TEXT_PRIMARY,
+                            6.0,
+                        )
+                        .on_hover_text("Toggle Primary Sidebar (Ctrl+B)")
+                        .clicked()
+                        {
+                            self.left_panel_open = !self.left_panel_open;
                         }
 
                         // Thin vertical divider
@@ -1757,9 +1821,35 @@ impl eframe::App for AppState {
                             Stroke::new(1.0_f32, theme::GLASS_BORDER),
                         );
 
-                        // Figma Make purple Run button (`#7453e6`, white text, WCAG AA > 4.5:1)
+                        // Figma Make split Run ▾ button (`#7453e6`)
+                        ui.scope(|ui| {
+                            let v = ui.visuals_mut();
+                            v.widgets.inactive.weak_bg_fill = theme::RUN_BG;
+                            v.widgets.inactive.bg_fill = theme::RUN_BG;
+                            v.widgets.hovered.weak_bg_fill = theme::FOCUS_ACCEPT_BG;
+                            v.widgets.open.weak_bg_fill = theme::FOCUS_ACCEPT_BG;
+                            ui.menu_button(
+                                RichText::new("v")
+                                    .font(theme::ui_font(10.0))
+                                    .color(theme::TEXT_PRIMARY),
+                                |ui| {
+                                    if ui.button("Test llm (cargo test -p llm)").clicked() {
+                                        ui.close_menu();
+                                        self.start_command("cargo test -p llm".to_string());
+                                    }
+                                    if ui.button("Test workspace").clicked() {
+                                        ui.close_menu();
+                                        self.start_command("cargo test --workspace".to_string());
+                                    }
+                                    if ui.button("Check llm (cargo check -p llm)").clicked() {
+                                        ui.close_menu();
+                                        self.start_command("cargo check -p llm".to_string());
+                                    }
+                                },
+                            );
+                        });
                         let (run_r, run_resp) =
-                            ui.allocate_exact_size(egui::vec2(64.0, 28.0), Sense::click());
+                            ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
                         ui.painter().rect_filled(
                             run_r,
                             CornerRadius::same(7),
@@ -1888,12 +1978,46 @@ impl eframe::App for AppState {
                     Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
                 );
                 ui.horizontal_centered(|ui| {
-                    draw_icon(ui, Icon::GitBranch, 12.0, theme::TEXT_MUTED);
-                    ui.label(
-                        RichText::new("main")
-                            .font(theme::ui_font(11.0))
-                            .color(theme::TEXT_MUTED),
-                    );
+                    draw_icon(ui, Icon::GitBranch, 12.0, theme::PURPLE);
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(if !self.git_map.is_empty() || hunk_files > 0 {
+                                    "main*"
+                                } else {
+                                    "main"
+                                })
+                                .font(theme::ui_font(11.0))
+                                .color(theme::PURPLE),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Open Source Control")
+                        .clicked()
+                    {
+                        self.left_panel_open = true;
+                        self.left_tab = LeftTab::Git;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("{} problems", self.problems.len()))
+                                    .font(theme::ui_font(11.0))
+                                    .color(if self.problems.is_empty() {
+                                        theme::TEXT_MUTED
+                                    } else {
+                                        theme::WARNING
+                                    }),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Open Problems panel")
+                        .clicked()
+                    {
+                        self.bottom_panel_open = true;
+                        self.bottom_tab = BottomTab::Problems;
+                    }
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(format!(
@@ -1925,6 +2049,42 @@ impl eframe::App for AppState {
                         .color(theme::TEXT_BODY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            Icon::Bell,
+                            18.0,
+                            12.0,
+                            egui::Color32::TRANSPARENT,
+                            theme::GLASS_FILL_HOVER,
+                            Stroke::NONE,
+                            if self.pending_hunks.is_empty() {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::PURPLE
+                            },
+                            4.0,
+                        )
+                        .on_hover_text("Review agent edits")
+                        .clicked()
+                        {
+                            self.show_review_modal = !self.show_review_modal;
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new("WinInfer")
+                                        .font(theme::ui_font(10.5))
+                                        .color(theme::PURPLE),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Toggle Agent panel")
+                            .clicked()
+                        {
+                            self.right_panel_open = !self.right_panel_open;
+                        }
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new("UTF-8")
                                 .font(theme::ui_font(11.0))
@@ -2037,6 +2197,8 @@ impl eframe::App for AppState {
                             (Icon::Files, LeftTab::Files, "Explorer"),
                             (Icon::Search, LeftTab::Search, "Search (Ctrl+Shift+F)"),
                             (Icon::GitBranch, LeftTab::Git, "Source Control"),
+                            (Icon::BugPlay, LeftTab::RunDebug, "Run and Debug"),
+                            (Icon::Blocks, LeftTab::Extensions, "Extensions"),
                             (Icon::Robot, LeftTab::Agents, "Agents"),
                             (Icon::FileCode, LeftTab::Outline, "Outline"),
                         ] {
@@ -2205,6 +2367,23 @@ impl eframe::App for AppState {
                                                     self.collapsed_dirs.insert(e.rel_path.clone());
                                                 }
                                             }
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::FolderPlus,
+                                            20.0,
+                                            12.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("New Folder...")
+                                        .clicked()
+                                        {
+                                            self.new_entry_kind = Some(true);
+                                            self.new_entry_name.clear();
                                         }
                                         if icon_button(
                                             ui,
@@ -2909,6 +3088,77 @@ impl eframe::App for AppState {
                                     self.jump_to_line(ln);
                                 }
                             }
+                            LeftTab::RunDebug => {
+                                ui.label(
+                                    RichText::new("RUN AND DEBUG")
+                                        .font(theme::ui_font(10.0))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                                for (lbl, cmd) in [
+                                    ("Test llm", "cargo test -p llm"),
+                                    ("Test workspace", "cargo test --workspace"),
+                                    ("Check llm", "cargo check -p llm"),
+                                    ("Check workspace", "cargo check --workspace"),
+                                ] {
+                                    if ui
+                                        .horizontal(|ui| {
+                                            draw_icon(ui, Icon::Play, 12.0, theme::PURPLE);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(lbl)
+                                                        .font(theme::ui_font(12.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .sense(Sense::click()),
+                                            )
+                                        })
+                                        .inner
+                                        .on_hover_text(cmd)
+                                        .clicked()
+                                    {
+                                        self.start_command(cmd.to_string());
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            }
+                            LeftTab::Extensions => {
+                                ui.label(
+                                    RichText::new("EXTENSIONS")
+                                        .font(theme::ui_font(10.0))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Installed")
+                                        .font(theme::ui_font(11.0))
+                                        .strong()
+                                        .color(theme::TEXT_BODY),
+                                );
+                                ui.add_space(4.0);
+                                for (name, desc) in [
+                                    ("Rust language support", "Built-in syntax & outline"),
+                                    ("WinInfer Search", "Regex & literal workspace search"),
+                                    ("WinInfer Local Host", "GGUF Q4_K_M / MTP sidecar"),
+                                    ("Dev Tools Suite", "JSON, Base64, URL, Hash"),
+                                ] {
+                                    theme::pill_frame(theme::DARK_CODE_BOX).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(name)
+                                                .font(theme::ui_font(11.5))
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.label(
+                                            RichText::new(desc)
+                                                .font(theme::ui_font(10.0))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                            }
                         }
                     });
                 });
@@ -2948,10 +3198,45 @@ impl eframe::App for AppState {
                                     theme::TEXT_MUTED,
                                     5.0,
                                 )
-                                .on_hover_text("Agent Focus Mode (Ctrl+Shift+M)")
+                                .on_hover_text("Agent Focus Mode (Ctrl+Shift+Space)")
                                 .clicked()
                                 {
                                     self.agent_focus_mode = true;
+                                }
+                                if icon_button(
+                                    ui,
+                                    Icon::History,
+                                    22.0,
+                                    12.0,
+                                    egui::Color32::TRANSPARENT,
+                                    theme::WIN_CTRL_HOVER,
+                                    Stroke::NONE,
+                                    theme::TEXT_MUTED,
+                                    5.0,
+                                )
+                                .on_hover_text("Previous conversation")
+                                .clicked()
+                                {
+                                    self.agent_fresh = false;
+                                    self.right_tab = RightTab::Agent;
+                                }
+                                if icon_button(
+                                    ui,
+                                    Icon::Plus,
+                                    22.0,
+                                    12.0,
+                                    egui::Color32::TRANSPARENT,
+                                    theme::WIN_CTRL_HOVER,
+                                    Stroke::NONE,
+                                    theme::TEXT_MUTED,
+                                    5.0,
+                                )
+                                .on_hover_text("New chat")
+                                .clicked()
+                                {
+                                    self.agent_fresh = true;
+                                    self.chat_history.clear();
+                                    self.right_tab = RightTab::Agent;
                                 }
                                 let dot_col = match self.agent_status {
                                     AgentStatus::Done => theme::SUCCESS,
@@ -3337,8 +3622,29 @@ impl eframe::App for AppState {
                                                 self.agent_status = st;
                                                 self.permission = None;
                                                 if run {
+                                                    self.denied_perm = None;
                                                     pending_perm_cmd = Some(perm.command);
+                                                } else {
+                                                    self.denied_perm = Some(perm);
                                                 }
+                                            }
+                                        } else if let Some(ref denied) = self.denied_perm.clone() {
+                                            ui.add_space(4.0);
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Review command")
+                                                            .font(theme::ui_font(11.0))
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    )
+                                                    .fill(theme::GLASS_FILL_STRONG)
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.permission = Some(denied.clone());
+                                                self.denied_perm = None;
+                                                self.agent_status = AgentStatus::Waiting;
                                             }
                                         }
 
@@ -3642,11 +3948,21 @@ impl eframe::App for AppState {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(4, 0)))
             .show(ctx, |ui| {
                 let total_h = ui.available_height();
-                let bottom_h = if self.bottom_panel_open { 150.0 } else { 0.0 };
+                let show_editor = !(self.bottom_panel_open && self.terminal_max);
+                let bottom_h = if self.bottom_panel_open {
+                    if self.terminal_max {
+                        total_h
+                    } else {
+                        150.0
+                    }
+                } else {
+                    0.0
+                };
                 let editor_h = (total_h - bottom_h - if self.bottom_panel_open { 8.0 } else { 0.0 })
                     .max(180.0);
 
                 // Editor Card
+                if show_editor {
                 theme::dark_card_frame().show(ui, |ui| {
                     ui.set_height(editor_h);
                     ui.set_width(ui.available_width());
@@ -3738,6 +4054,73 @@ impl eframe::App for AppState {
                                         );
                                     }
                                 }
+                                // Right tab-bar actions: Split editor + Editor actions menu
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.scope(|ui| {
+                                        let v = &mut ui.style_mut().visuals;
+                                        v.widgets.inactive.weak_bg_fill =
+                                            egui::Color32::TRANSPARENT;
+                                        v.widgets.inactive.bg_stroke = Stroke::NONE;
+                                        v.widgets.hovered.weak_bg_fill = theme::GLASS_FILL_HOVER;
+                                        v.widgets.open.weak_bg_fill = theme::GLASS_FILL_STRONG;
+                                        ui.menu_button(
+                                            RichText::new("...")
+                                                .font(theme::ui_font(12.0))
+                                                .color(theme::TEXT_MUTED),
+                                            |ui| {
+                                                if ui.button("Close other tabs").clicked() {
+                                                    ui.close_menu();
+                                                    if let Some(ai) = self.active_tab {
+                                                        let keep = self.tabs.remove(ai);
+                                                        self.tabs.clear();
+                                                        self.tabs.push(keep);
+                                                        self.active_tab = Some(0);
+                                                        self.split_tab = None;
+                                                    }
+                                                }
+                                                if ui.button("Close all tabs").clicked() {
+                                                    ui.close_menu();
+                                                    self.tabs.clear();
+                                                    self.active_tab = None;
+                                                    self.split_tab = None;
+                                                }
+                                                if ui.button("Save active file").clicked() {
+                                                    ui.close_menu();
+                                                    self.save_active();
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if icon_button(
+                                        ui,
+                                        Icon::Columns,
+                                        22.0,
+                                        13.0,
+                                        if self.split_tab.is_some() {
+                                            theme::GLASS_FILL_ACTIVE
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        },
+                                        theme::GLASS_FILL_HOVER,
+                                        Stroke::NONE,
+                                        theme::TEXT_MUTED,
+                                        5.0,
+                                    )
+                                    .on_hover_text("Split editor")
+                                    .clicked()
+                                    {
+                                        if self.split_tab.is_some() {
+                                            self.split_tab = None;
+                                        } else if !self.tabs.is_empty() {
+                                            let next = self
+                                                .active_tab
+                                                .map(|i| (i + 1) % self.tabs.len())
+                                                .unwrap_or(0);
+                                            self.split_tab = Some(next);
+                                        }
+                                    }
+                                });
                             });
                         });
                     if let Some(ci) = close_idx {
@@ -3781,8 +4164,17 @@ impl eframe::App for AppState {
                     let mut rejected_hunk = None;
 
                     ui.horizontal_top(|ui| {
-                        let minimap_reserve = if self.show_minimap { 56.0 } else { 0.0 };
-                        let main_w = (ui.available_width() - minimap_reserve).max(160.0);
+                        let minimap_reserve = if self.show_minimap && self.split_tab.is_none() {
+                            56.0
+                        } else {
+                            0.0
+                        };
+                        let split_reserve = if self.split_tab.is_some() {
+                            (ui.available_width() * 0.44).max(160.0)
+                        } else {
+                            0.0
+                        };
+                        let main_w = (ui.available_width() - minimap_reserve - split_reserve).max(160.0);
                         ui.vertical(|ui| {
                             ui.set_width(main_w);
                             ScrollArea::both()
@@ -4046,8 +4438,8 @@ impl eframe::App for AppState {
                             }
                         });
 
-                        // Subtle translucent Minimap (rgba(255,255,255,0.06))
-                        if self.show_minimap {
+                        // Subtle translucent Minimap (hidden when split pane is open)
+                        if self.show_minimap && self.split_tab.is_none() {
                             let (mm_rect, _) =
                                 ui.allocate_exact_size(egui::vec2(48.0, body_h), Sense::hover());
                             ui.painter()
@@ -4088,6 +4480,63 @@ impl eframe::App for AppState {
                                     egui::StrokeKind::Inside,
                                 );
                             }
+                        }
+
+                        // Figma Make side-by-side Split Editor read-only pane
+                        if let Some(si) = self.split_tab.and_then(|i| (i < self.tabs.len()).then_some(i)) {
+                            let sw = ui.available_width().max(140.0);
+                            egui::Frame::new()
+                                .fill(theme::DARK_CODE_BOX)
+                                .stroke(Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(sw - 20.0);
+                                    ui.set_height((body_h - 12.0).max(80.0));
+                                    let mut close_split = false;
+                                    ui.horizontal(|ui| {
+                                        draw_icon(
+                                            ui,
+                                            file_icon(&self.tabs[si].rel_path),
+                                            11.0,
+                                            theme::file_icon_color(&self.tabs[si].rel_path),
+                                        );
+                                        ui.label(
+                                            RichText::new(&self.tabs[si].rel_path)
+                                                .font(theme::code_font(11.0))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icon_button(
+                                                ui,
+                                                Icon::Close,
+                                                16.0,
+                                                9.0,
+                                                egui::Color32::TRANSPARENT,
+                                                theme::GLASS_FILL_HOVER,
+                                                Stroke::NONE,
+                                                theme::TEXT_MUTED,
+                                                3.0,
+                                            )
+                                            .clicked()
+                                            {
+                                                close_split = true;
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ScrollArea::both()
+                                        .id_salt("split_editor_scroll")
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(&self.tabs[si].text_shadow)
+                                                    .font(theme::code_font(self.code_font_size))
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        });
+                                    if close_split {
+                                        self.split_tab = None;
+                                    }
+                                });
                         }
                     });
 
@@ -4135,6 +4584,23 @@ impl eframe::App for AppState {
                                         .font(theme::ui_font(11.0))
                                         .color(theme::TEXT_MUTED),
                                     );
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{} pending",
+                                                    self.pending_hunks.len()
+                                                ))
+                                                .font(theme::ui_font(11.0))
+                                                .color(theme::PURPLE),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_text("Open Review agent edits modal")
+                                        .clicked()
+                                    {
+                                        self.show_review_modal = true;
+                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
                                             .add(
@@ -4175,10 +4641,13 @@ impl eframe::App for AppState {
                             });
                     }
                 });
+                }
 
                 // 6. Bottom Panel (Terminal / Problems / Output)
                 if self.bottom_panel_open {
-                    ui.add_space(theme::GAP);
+                    if show_editor {
+                        ui.add_space(theme::GAP);
+                    }
                     theme::dark_card_frame()
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
@@ -4193,6 +4662,7 @@ impl eframe::App for AppState {
                                         BottomTab::Problems,
                                     ),
                                     ("Output".to_string(), BottomTab::Output),
+                                    ("Debug Console".to_string(), BottomTab::DebugConsole),
                                 ] {
                                     let act = self.bottom_tab == bt;
                                     let resp = ui.add(
@@ -4272,6 +4742,80 @@ impl eframe::App for AppState {
                                                 );
                                             });
                                         ui.add_space(6.0);
+                                        if icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            18.0,
+                                            10.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("Close panel")
+                                        .clicked()
+                                        {
+                                            self.bottom_panel_open = false;
+                                            self.terminal_max = false;
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            if self.terminal_max {
+                                                Icon::ArrowsMinimize
+                                            } else {
+                                                Icon::Scan
+                                            },
+                                            18.0,
+                                            10.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text(if self.terminal_max {
+                                            "Restore panel size"
+                                        } else {
+                                            "Maximize panel size"
+                                        })
+                                        .clicked()
+                                        {
+                                            self.terminal_max = !self.terminal_max;
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Trash,
+                                            18.0,
+                                            11.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("Clear terminal")
+                                        .clicked()
+                                        {
+                                            self.terminal_lines.clear();
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Plus,
+                                            18.0,
+                                            11.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            4.0,
+                                        )
+                                        .on_hover_text("New terminal")
+                                        .clicked()
+                                        {
+                                            self.terminal_lines.clear();
+                                            self.run_cmd_input.clear();
+                                        }
                                         ui.label(
                                             RichText::new("zsh")
                                                 .font(theme::code_font(10.5))
@@ -4379,6 +4923,13 @@ impl eframe::App for AppState {
                                                 .color(theme::TEXT_MUTED),
                                         );
                                     }
+                                    BottomTab::DebugConsole => {
+                                        ui.label(
+                                            RichText::new("No active debug session.")
+                                                .font(theme::code_font(11.5))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    }
                                 });
                         });
                 }
@@ -4443,23 +4994,53 @@ impl eframe::App for AppState {
                     chosen = Some((*item).to_string());
                 }
             }
+            let mut chosen_file: Option<PathBuf> = None;
+            let file_hits: Vec<String> = if q.is_empty() {
+                Vec::new()
+            } else {
+                self.entries
+                    .iter()
+                    .filter(|e| !e.is_dir && e.rel_path.to_ascii_lowercase().contains(&q))
+                    .take(8)
+                    .map(|e| e.rel_path.clone())
+                    .collect()
+            };
             egui::Window::new("Command Palette (Ctrl+K)")
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
-                .fixed_size(egui::vec2(420.0, 280.0))
+                .fixed_size(egui::vec2(420.0, 320.0))
                 .show(ctx, |ui| {
                     let te = ui.text_edit_singleline(&mut self.palette_query);
                     te.request_focus();
                     ui.separator();
-                    for (i, item) in filtered.iter().enumerate() {
-                        if ui
-                            .selectable_label(i == self.palette_selected, *item)
-                            .clicked()
-                        {
-                            chosen = Some((*item).to_string());
+                    ScrollArea::vertical().show(ui, |ui| {
+                        for (i, item) in filtered.iter().enumerate() {
+                            if ui
+                                .selectable_label(i == self.palette_selected, *item)
+                                .clicked()
+                            {
+                                chosen = Some((*item).to_string());
+                            }
                         }
-                    }
+                        if !file_hits.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                RichText::new("FILES")
+                                    .font(theme::ui_font(9.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            for rel in &file_hits {
+                                if ui.button(rel).clicked() {
+                                    chosen_file = Some(self.root.join(rel));
+                                }
+                            }
+                        }
+                    });
                 });
+            if let Some(p) = chosen_file {
+                self.open_file(p);
+                self.show_palette = false;
+            }
             if let Some(act) = chosen {
                 self.execute_palette_action(&act);
             }
@@ -4535,10 +5116,101 @@ impl eframe::App for AppState {
                             }
                         }
                     });
-                    if ui.button("Close").clicked() {
-                        self.show_settings = false;
+                    ui.separator();
+                    ui.checkbox(&mut self.show_minimap, "Show minimap");
+                    if ui.checkbox(&mut self.word_wrap, "Word wrap").changed() {
+                        for t in &mut self.tabs {
+                            t.cached_galley = None;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset layout").clicked() {
+                            self.left_panel_open = true;
+                            self.right_panel_open = true;
+                            self.bottom_panel_open = true;
+                            self.terminal_max = false;
+                            self.split_tab = None;
+                            self.left_tab = LeftTab::Files;
+                            self.bottom_tab = BottomTab::Terminal;
+                            self.right_tab = RightTab::Agent;
+                        }
+                        if ui.button("Close").clicked() {
+                            self.show_settings = false;
+                        }
+                    });
+                });
+        }
+
+        // Review Agent Edits modal (Figma Make `Review` popup)
+        if self.show_review_modal {
+            let mut open = self.show_review_modal;
+            let mut resolve_one: Option<usize> = None;
+            let mut accept_all = false;
+            egui::Window::new("Review agent edits")
+                .open(&mut open)
+                .collapsible(false)
+                .default_size([400.0, 220.0])
+                .show(ctx, |ui| {
+                    if self.pending_hunks.is_empty() {
+                        ui.label(
+                            RichText::new("No pending edits.")
+                                .color(theme::TEXT_MUTED),
+                        );
+                    } else {
+                        for h in &self.pending_hunks {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::FileCode, 13.0, theme::file_icon_color(&h.file_rel));
+                                ui.label(
+                                    RichText::new(&h.file_rel)
+                                        .font(theme::code_font(11.5))
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    RichText::new(format!("+{}", h.added_count()))
+                                        .color(theme::SUCCESS),
+                                );
+                                ui.label(
+                                    RichText::new(format!("-{}", h.removed_count()))
+                                        .color(theme::REMOVED),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Accept").clicked() {
+                                        resolve_one = Some(h.id);
+                                    }
+                                    if ui.small_button("Reject").clicked() {
+                                        resolve_one = Some(h.id);
+                                    }
+                                });
+                            });
+                        }
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Accept all")
+                                        .color(theme::FOCUS_ACCEPT_FG),
+                                )
+                                .fill(theme::FOCUS_ACCEPT_BG),
+                            )
+                            .clicked()
+                        {
+                            accept_all = true;
+                        }
                     }
                 });
+            self.show_review_modal = open;
+            if let Some(id) = resolve_one {
+                let _ = resolve_hunk(&mut self.pending_hunks, id);
+                if self.pending_hunks.is_empty() {
+                    self.agent_status = AgentStatus::Done;
+                }
+            }
+            if accept_all {
+                self.pending_hunks.clear();
+                self.agent_status = AgentStatus::Done;
+                self.show_review_modal = false;
+            }
         }
 
         let active_txt = self.active_tab.map(|i| self.tabs[i].text_shadow.as_str());

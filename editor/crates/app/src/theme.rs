@@ -241,9 +241,18 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = ACCENT_PILL_BG;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, PURPLE);
 
+    visuals.widgets.open.corner_radius = r;
+    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG;
+    visuals.widgets.open.bg_fill = GLASS_FILL_STRONG;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+
     visuals.selection.bg_fill = SELECTION_BG;
     visuals.selection.stroke = Stroke::new(1.0_f32, PURPLE);
-    ctx.set_visuals(visuals);
+
+    // Pin Dark theme regardless of OS Light/Dark mode so egui never falls back to light #E6E6E6 widgets.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Light, visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(6.0, 5.0);
