@@ -4908,16 +4908,6 @@ impl eframe::App for AppState {
                                                     .selected_text(short_model)
                                                     .width(106.0)
                                                     .show_ui(ui, |ui| {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.selected_model,
-                                                                "mock-qwen4".to_string(),
-                                                                "Mock Local (CI)",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.hub.start_mock();
-                                                        }
                                                         let locals = self.hub.local_models.clone();
                                                         for m in locals.iter().filter(|x| {
                                                             (x.role == "model" || x.role == "shard")
@@ -4936,6 +4926,23 @@ impl eframe::App for AppState {
                                                             }
                                                         }
                                                         ui.separator();
+                                                        if self.hub.status.reachable
+                                                            && !matches!(
+                                                                self.hub.status.state.as_str(),
+                                                                "stopped" | "error"
+                                                            )
+                                                            && ui
+                                                                .button(
+                                                                    RichText::new("Unload Model")
+                                                                        .color(theme::REMOVED),
+                                                                )
+                                                                .clicked()
+                                                        {
+                                                            self.hub.post_control(
+                                                                "/control/stop",
+                                                                serde_json::json!({}),
+                                                            );
+                                                        }
                                                         if ui.button("Browse Hugging Face…").clicked() {
                                                             self.hub.show_models_tab = true;
                                                             self.hub.refresh_local_models();
@@ -4945,10 +4952,9 @@ impl eframe::App for AppState {
                                                             self.hub.refresh_local_models();
                                                         }
                                                     });
-                                                if !self.hub.status.reachable
-                                                    || matches!(self.hub.status.state.as_str(), "stopped" | "error")
-                                                {
-                                                    if ui
+                                                if (!self.hub.status.reachable
+                                                    || matches!(self.hub.status.state.as_str(), "stopped" | "error"))
+                                                    && ui
                                                         .add(
                                                             egui::Button::new(
                                                                 RichText::new("Load LLM")
@@ -4961,25 +4967,8 @@ impl eframe::App for AppState {
                                                         )
                                                         .on_hover_text("Load local LLM (Qwen4)")
                                                         .clicked()
-                                                    {
-                                                        self.hub.quick_load_first(&mut self.selected_model);
-                                                    }
-                                                } else if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new("Unload")
-                                                                .font(theme::ui_font(10.0))
-                                                                .color(theme::REMOVED),
-                                                        )
-                                                        .fill(theme::GLASS_FILL_STRONG)
-                                                        .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .min_size(egui::vec2(0.0, 22.0)),
-                                                    )
-                                                    .on_hover_text("Unload current LLM and free RAM/VRAM")
-                                                    .clicked()
                                                 {
-                                                    self.hub.post_control("/control/stop", serde_json::json!({}));
+                                                    self.hub.quick_load_first(&mut self.selected_model);
                                                 }
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
