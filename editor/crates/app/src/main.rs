@@ -332,6 +332,9 @@ struct AppState {
     split_tab: Option<usize>,
     terminal_max: bool,
     show_review_modal: bool,
+    show_themes_modal: bool,
+    cmd_history: Vec<String>,
+    cmd_hist_idx: Option<usize>,
     agent_fresh: bool,
     denied_perm: Option<PermissionRequest>,
 }
@@ -468,6 +471,9 @@ impl AppState {
             split_tab: None,
             terminal_max: false,
             show_review_modal: false,
+            show_themes_modal: false,
+            cmd_history: vec!["cargo check -p llm".to_string(), "cargo test --workspace".to_string()],
+            cmd_hist_idx: None,
             agent_fresh: false,
             denied_perm: None,
         };
@@ -765,6 +771,10 @@ impl AppState {
         self.bottom_panel_open = true;
         self.bottom_tab = BottomTab::Terminal;
         self.run_cmd_input = cmd_text.clone();
+        if self.cmd_history.last().map(String::as_str) != Some(trimmed) {
+            self.cmd_history.push(trimmed.to_string());
+        }
+        self.cmd_hist_idx = None;
         self.run_exit_code = None;
         if trimmed == "clear" {
             self.terminal_lines.clear();
@@ -1506,8 +1516,14 @@ impl eframe::App for AppState {
                                             .clicked()
                                         {
                                             self.theme_preset = preset;
+                                            theme::apply_theme_preset(ctx, preset);
                                             ui.close_menu();
                                         }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Themes with previews...").clicked() {
+                                        self.show_themes_modal = true;
+                                        ui.close_menu();
                                     }
                                 });
                                 ui.separator();
@@ -1927,19 +1943,15 @@ impl eframe::App for AppState {
                                 egui::Button::new(
                                     RichText::new(self.theme_preset.label())
                                         .font(theme::ui_font(11.0))
-                                        .color(theme::PURPLE),
+                                        .color(self.theme_preset.purple_color()),
                                 )
                                 .fill(egui::Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
                             )
-                            .on_hover_text("Cycle workspace theme (Twilight / Lagoon / Rosewood)")
+                            .on_hover_text("Choose workspace theme (Twilight / Lagoon / Rosewood)")
                             .clicked()
                         {
-                            self.theme_preset = match self.theme_preset {
-                                theme::ThemePreset::Twilight => theme::ThemePreset::Lagoon,
-                                theme::ThemePreset::Lagoon => theme::ThemePreset::Rosewood,
-                                theme::ThemePreset::Rosewood => theme::ThemePreset::Twilight,
-                            };
+                            self.show_themes_modal = !self.show_themes_modal;
                         }
 
                         ui.add_space(2.0);
@@ -4755,20 +4767,57 @@ impl eframe::App for AppState {
                                             let c = self.run_cmd_input.clone();
                                             self.start_command(c);
                                         }
+                                        let mut submit_term_cmd = false;
                                         egui::Frame::new()
                                             .fill(theme::DARK_CODE_BOX)
                                             .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
                                             .corner_radius(CornerRadius::same(6))
                                             .inner_margin(Margin::symmetric(8, 3))
                                             .show(ui, |ui| {
-                                                ui.add(
+                                                let term_resp = ui.add(
                                                     TextEdit::singleline(&mut self.run_cmd_input)
                                                         .frame(false)
                                                         .font(theme::code_font(11.0))
                                                         .text_color(theme::TEXT_PRIMARY)
                                                         .desired_width(180.0),
                                                 );
+                                                if term_resp.has_focus()
+                                                    && !self.cmd_history.is_empty()
+                                                {
+                                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                                                        let next = match self.cmd_hist_idx {
+                                                            None => self.cmd_history.len() - 1,
+                                                            Some(idx) => idx.saturating_sub(1),
+                                                        };
+                                                        self.cmd_hist_idx = Some(next);
+                                                        self.run_cmd_input =
+                                                            self.cmd_history[next].clone();
+                                                    } else if ui
+                                                        .input(|i| i.key_pressed(Key::ArrowDown))
+                                                    {
+                                                        if let Some(idx) = self.cmd_hist_idx {
+                                                            if idx + 1 < self.cmd_history.len() {
+                                                                self.cmd_hist_idx = Some(idx + 1);
+                                                                self.run_cmd_input = self
+                                                                    .cmd_history[idx + 1]
+                                                                    .clone();
+                                                            } else {
+                                                                self.cmd_hist_idx = None;
+                                                                self.run_cmd_input.clear();
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if term_resp.lost_focus()
+                                                    && ui.input(|i| i.key_pressed(Key::Enter))
+                                                {
+                                                    submit_term_cmd = true;
+                                                }
                                             });
+                                        if submit_term_cmd {
+                                            let c = self.run_cmd_input.clone();
+                                            self.start_command(c);
+                                        }
                                         ui.add_space(6.0);
                                         if icon_button(
                                             ui,
@@ -5168,6 +5217,87 @@ impl eframe::App for AppState {
                         }
                     });
                 });
+        }
+
+        // Themes chooser dialog (Figma Make `Themes` popup with 31x23 gradient swatches)
+        if self.show_themes_modal {
+            let mut open = self.show_themes_modal;
+            let mut picked: Option<theme::ThemePreset> = None;
+            egui::Window::new("Color Theme")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_size([260.0, 160.0])
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for preset in [
+                        theme::ThemePreset::Twilight,
+                        theme::ThemePreset::Lagoon,
+                        theme::ThemePreset::Rosewood,
+                    ] {
+                        let active = self.theme_preset == preset;
+                        let resp = egui::Frame::new()
+                            .fill(if active {
+                                theme::GLASS_FILL_ACTIVE
+                            } else {
+                                theme::DARK_CODE_BOX
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if active {
+                                    preset.purple_color()
+                                } else {
+                                    preset.border_color()
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (sw_r, _) = ui.allocate_exact_size(
+                                        egui::vec2(31.0, 23.0),
+                                        Sense::hover(),
+                                    );
+                                    theme::paint_theme_swatch(ui.painter(), sw_r, preset);
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(preset.label())
+                                            .font(theme::ui_font(12.5))
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    if active {
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                draw_icon(
+                                                    ui,
+                                                    Icon::Check,
+                                                    14.0,
+                                                    preset.purple_color(),
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            picked = Some(preset);
+                        }
+                    }
+                });
+            self.show_themes_modal = open;
+            if let Some(p) = picked {
+                self.theme_preset = p;
+                theme::apply_theme_preset(ctx, p);
+                self.show_themes_modal = false;
+            }
         }
 
         // Review Agent Edits modal (Figma Make `Review` popup)

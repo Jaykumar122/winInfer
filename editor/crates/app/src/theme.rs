@@ -345,6 +345,119 @@ impl ThemePreset {
             ),
         }
     }
+
+    pub fn panel_color(self) -> Color32 {
+        match self {
+            Self::Twilight => Color32::from_rgb(0x17, 0x19, 0x2B),
+            Self::Lagoon => Color32::from_rgb(0x11, 0x23, 0x2F),
+            Self::Rosewood => Color32::from_rgb(0x27, 0x1A, 0x27),
+        }
+    }
+
+    pub fn border_color(self) -> Color32 {
+        match self {
+            Self::Twilight => Color32::from_rgb(0x2B, 0x30, 0x48),
+            Self::Lagoon => Color32::from_rgb(0x20, 0x39, 0x45),
+            Self::Rosewood => Color32::from_rgb(0x40, 0x2B, 0x3A),
+        }
+    }
+
+    pub fn accent_color(self) -> Color32 {
+        match self {
+            Self::Twilight => Color32::from_rgb(0x69, 0x48, 0xE5),
+            Self::Lagoon => Color32::from_rgb(0x02, 0x7A, 0x80),
+            Self::Rosewood => Color32::from_rgb(0xB4, 0x3B, 0x71),
+        }
+    }
+
+    pub fn purple_color(self) -> Color32 {
+        match self {
+            Self::Twilight => Color32::from_rgb(0xB3, 0x9A, 0xFF),
+            Self::Lagoon => Color32::from_rgb(0x55, 0xE3, 0xD8),
+            Self::Rosewood => Color32::from_rgb(0xFF, 0xA6, 0xCE),
+        }
+    }
+
+    pub fn end_color(self) -> Color32 {
+        self.palette().2
+    }
+}
+
+/// Re-applies egui's theme visuals with the selected Figma Make preset tokens.
+pub fn apply_theme_preset(ctx: &egui::Context, preset: ThemePreset) {
+    let (base, accent, _end) = preset.palette();
+    let panel = preset.panel_color();
+    let border = preset.border_color();
+    let purple = preset.purple_color();
+    let wash_hover = rgba(accent.r(), accent.g(), accent.b(), 32);
+    let wash_active = rgba(accent.r(), accent.g(), accent.b(), 56);
+    let wash_sel = rgba(accent.r(), accent.g(), accent.b(), 72);
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.window_fill = panel;
+    visuals.extreme_bg_color = base;
+    visuals.faint_bg_color = rgba(panel.r(), panel.g(), panel.b(), 238);
+    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
+    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_BORDER_BRIGHT);
+
+    let r = CornerRadius::same(RADIUS_CHIP);
+    visuals.widgets.noninteractive.corner_radius = r;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(0.8_f32, border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.inactive.corner_radius = r;
+    visuals.widgets.inactive.weak_bg_fill = rgba(panel.r().saturating_add(10), panel.g().saturating_add(10), panel.b().saturating_add(16), 240);
+    visuals.widgets.inactive.bg_fill = SCROLL_THUMB;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(0.8_f32, border);
+
+    visuals.widgets.hovered.corner_radius = r;
+    visuals.widgets.hovered.weak_bg_fill = wash_hover;
+    visuals.widgets.hovered.bg_fill = wash_active;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(0.8_f32, purple);
+
+    visuals.widgets.active.corner_radius = r;
+    visuals.widgets.active.weak_bg_fill = wash_active;
+    visuals.widgets.active.bg_fill = preset.accent_color();
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, purple);
+
+    visuals.widgets.open.corner_radius = r;
+    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG;
+    visuals.widgets.open.bg_fill = panel;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, purple);
+
+    visuals.selection.bg_fill = wash_sel;
+    visuals.selection.stroke = Stroke::new(1.0_f32, purple);
+
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Light, visuals);
+}
+
+/// Paints Figma Make's 31x23 gradient theme swatch (`--glow`) with rounded corners.
+pub fn paint_theme_swatch(painter: &egui::Painter, rect: Rect, preset: ThemePreset) {
+    let (_, accent, _) = preset.palette();
+    let end = preset.end_color();
+    let mid = Color32::from_rgb(
+        ((accent.r() as u16 * 32 + end.r() as u16 * 68) / 100) as u8,
+        ((accent.g() as u16 * 32 + end.g() as u16 * 68) / 100) as u8,
+        ((accent.b() as u16 * 32 + end.b() as u16 * 68) / 100) as u8,
+    );
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), accent);
+    mesh.colored_vertex(rect.right_top(), mid);
+    mesh.colored_vertex(rect.right_bottom(), end);
+    mesh.colored_vertex(rect.left_bottom(), accent);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(0.8_f32, rgba(255, 255, 255, 65)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 static LANDSCAPE_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
