@@ -334,6 +334,7 @@ struct AppState {
     terminal_max: bool,
     show_review_modal: bool,
     show_themes_modal: bool,
+    run_menu_open: bool,
     left_panel_w: f32,
     right_panel_w: f32,
     bottom_panel_h: f32,
@@ -504,6 +505,7 @@ impl AppState {
             terminal_max: false,
             show_review_modal: false,
             show_themes_modal: false,
+            run_menu_open: std::env::args().any(|a| a == "--run-menu"),
             left_panel_w: theme::LEFT_PANEL_W,
             right_panel_w: theme::RIGHT_PANEL_W,
             bottom_panel_h: 155.0,
@@ -1110,7 +1112,9 @@ impl AppState {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.extensions.selected_id.is_some() {
+            if self.run_menu_open {
+                self.run_menu_open = false;
+            } else if self.extensions.selected_id.is_some() {
                 self.extensions.selected_id = None;
             } else if self.show_themes_modal {
                 self.show_themes_modal = false;
@@ -2054,140 +2058,176 @@ impl eframe::App for AppState {
                             Stroke::new(1.0_f32, theme::GLASS_BORDER),
                         );
 
-                        // Figma Make split Run ▾ button (`#7453e6`)
-                        ui.scope(|ui| {
-                            let v = ui.visuals_mut();
-                            v.widgets.inactive.weak_bg_fill = self.theme_preset.accent_color();
-                            v.widgets.inactive.bg_fill = self.theme_preset.accent_color();
-                            v.widgets.hovered.weak_bg_fill = self.theme_preset.purple_color();
-                            v.widgets.open.weak_bg_fill = self.theme_preset.purple_color();
-                            ui.menu_button(
-                                RichText::new("v")
-                                    .font(theme::ui_font(10.0))
-                                    .color(theme::TEXT_PRIMARY),
-                                |ui| {
-                                    if ui.button("Test llm (cargo test -p llm)").clicked() {
-                                        ui.close_menu();
-                                        self.start_command("cargo test -p llm".to_string());
-                                    }
-                                    if ui.button("Test workspace").clicked() {
-                                        ui.close_menu();
-                                        self.start_command("cargo test --workspace".to_string());
-                                    }
-                                    if ui.button("Check llm (cargo check -p llm)").clicked() {
-                                        ui.close_menu();
-                                        self.start_command("cargo check -p llm".to_string());
-                                    }
-                                },
-                            );
-                        });
-                        let (run_r, run_resp) =
-                            ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
+                        // Exact Figma Make split gradient `▶ Run | ⌄` capsule (`radius 7`, single continuous glow)
+                        let (cap_r, _) =
+                            ui.allocate_exact_size(egui::vec2(92.0, 28.0), Sense::hover());
+                        let split_x = cap_r.right() - 26.0;
+                        let run_half = Rect::from_min_max(cap_r.min, egui::pos2(split_x, cap_r.bottom()));
+                        let drop_half = Rect::from_min_max(egui::pos2(split_x, cap_r.top()), cap_r.max);
+                        let run_resp = ui.interact(run_half, ui.id().with("run_main_btn"), Sense::click());
+                        let drop_resp = ui.interact(drop_half, ui.id().with("run_drop_btn"), Sense::click());
                         theme::paint_glow_pill(
                             ui.painter(),
-                            run_r,
+                            cap_r,
                             7,
                             self.theme_preset,
-                            run_resp.hovered(),
+                            run_resp.hovered() || drop_resp.hovered() || self.run_menu_open,
+                        );
+                        // Subtle highlight over hovered half
+                        if drop_resp.hovered() || self.run_menu_open {
+                            ui.painter().rect_filled(
+                                drop_half,
+                                CornerRadius {
+                                    nw: 0,
+                                    ne: 7,
+                                    sw: 0,
+                                    se: 7,
+                                },
+                                theme::WIN_CTRL_HOVER,
+                            );
+                        }
+                        // Crisp thin vertical divider between Run and chevron
+                        ui.painter().line_segment(
+                            [egui::pos2(split_x, cap_r.top() + 3.0), egui::pos2(split_x, cap_r.bottom() - 3.0)],
+                            Stroke::new(1.0_f32, theme::PROGRESS_TRACK),
+                        );
+                        // Solid white play triangle + bold "Run"
+                        let tri_c = egui::pos2(run_half.left() + 17.0, run_half.center().y);
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(tri_c.x - 4.0, tri_c.y - 5.0),
+                                egui::pos2(tri_c.x + 5.0, tri_c.y),
+                                egui::pos2(tri_c.x - 4.0, tri_c.y + 5.0),
+                            ],
+                            theme::ACCENT_PILL_TEXT,
+                            Stroke::NONE,
+                        ));
+                        ui.painter().text(
+                            egui::pos2(run_half.left() + 28.0, run_half.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Run",
+                            theme::ui_font(12.5),
+                            theme::ACCENT_PILL_TEXT,
                         );
                         paint_icon(
                             ui.painter(),
-                            Rect::from_center_size(
-                                egui::pos2(run_r.left() + 15.0, run_r.center().y),
-                                egui::vec2(12.0, 12.0),
-                            ),
-                            Icon::Play,
-                            theme::TEXT_PRIMARY,
+                            Rect::from_center_size(drop_half.center(), egui::vec2(11.0, 11.0)),
+                            Icon::ChevronDown,
+                            theme::ACCENT_PILL_TEXT,
                         );
-                        ui.painter().text(
-                            egui::pos2(run_r.left() + 26.0, run_r.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "Run",
-                            theme::ui_font(12.0),
-                            theme::TEXT_PRIMARY,
-                        );
-                        if run_resp.hovered() {
+                        let drop_hovered = drop_resp.hovered();
+                        if run_resp.hovered() || drop_hovered {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if run_resp.clicked() {
-                            self.start_command("cargo test --workspace".to_string());
+                        if run_resp.on_hover_text("Run tests (cargo test -p llm)").clicked() {
+                            self.run_menu_open = false;
+                            self.start_command("cargo test -p llm".to_string());
+                        }
+                        if drop_resp.on_hover_text("Run options").clicked() {
+                            self.run_menu_open = !self.run_menu_open;
+                        }
+                        let run_popup_anchor = egui::pos2(cap_r.right() - 180.0, cap_r.bottom() + 8.0);
+                        if self.run_menu_open {
+                            let mut picked_cmd: Option<&str> = None;
+                            let area_resp = egui::Area::new(egui::Id::new("run_dropdown_popup"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(run_popup_anchor)
+                                .show(ctx, |ui| {
+                                    egui::Frame::new()
+                                        .fill(self.theme_preset.panel_color())
+                                        .stroke(Stroke::new(1.0_f32, self.theme_preset.border_color()))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .shadow(egui::Shadow {
+                                            offset: [0, 10],
+                                            blur: 24,
+                                            spread: 0,
+                                            color: theme::DARK_RESOURCE_BG,
+                                        })
+                                        .inner_margin(Margin::symmetric(8, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(164.0);
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            for (label, cmd) in [
+                                                ("Test llm", "cargo test -p llm"),
+                                                ("Test workspace", "cargo test --workspace"),
+                                                ("Check llm", "cargo check -p llm"),
+                                            ] {
+                                                let (ir, resp) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 30.0),
+                                                    Sense::click(),
+                                                );
+                                                if resp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        ir,
+                                                        CornerRadius::same(6),
+                                                        theme::GLASS_FILL_HOVER,
+                                                    );
+                                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                ui.painter().text(
+                                                    egui::pos2(ir.left() + 10.0, ir.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    label,
+                                                    theme::ui_font(12.5),
+                                                    theme::TEXT_PRIMARY,
+                                                );
+                                                if resp.clicked() {
+                                                    picked_cmd = Some(cmd);
+                                                }
+                                            }
+                                        });
+                                });
+                            if let Some(cmd) = picked_cmd {
+                                self.run_menu_open = false;
+                                self.start_command(cmd.to_string());
+                            } else if ctx.input(|i| i.pointer.any_click())
+                                && !drop_hovered
+                                && !area_resp.response.hovered()
+                            {
+                                self.run_menu_open = false;
+                            }
                         }
 
-                        ui.add_space(4.0);
-                        // Figma Make "Agent Focus" pill button (`enter-focus`)
-                        let (af_r, af_resp) =
-                            ui.allocate_exact_size(egui::vec2(106.0, 28.0), Sense::click());
-                        ui.painter().rect_filled(
-                            af_r,
-                            CornerRadius::same(7),
+                        ui.add_space(6.0);
+                        // Square Agent Focus toggle icon button (`[ ⤢ ]`)
+                        if icon_button(
+                            ui,
+                            Icon::Scan,
+                            30.0,
+                            14.0,
                             if self.agent_focus_mode {
                                 theme::GLASS_FILL_ACTIVE
                             } else {
-                                theme::GLASS_FILL_HOVER
+                                theme::DARK_CODE_BOX
                             },
-                        );
-                        ui.painter().rect_stroke(
-                            af_r,
-                            CornerRadius::same(7),
-                            Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
-                            egui::StrokeKind::Inside,
-                        );
-                        paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(
-                                egui::pos2(af_r.left() + 15.0, af_r.center().y),
-                                egui::vec2(13.0, 13.0),
-                            ),
-                            Icon::Scan,
-                            theme::PURPLE,
-                        );
-                        ui.painter().text(
-                            egui::pos2(af_r.left() + 27.0, af_r.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "Agent Focus",
-                            theme::ui_font(11.5),
-                            theme::TEXT_PRIMARY,
-                        );
-                        if af_resp.hovered() {
-                            ctx.set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if af_resp.on_hover_text("Agent Focus (Ctrl+Shift+Space)").clicked() {
+                            theme::GLASS_FILL_HOVER,
+                            Stroke::new(1.0_f32, self.theme_preset.border_color()),
+                            self.theme_preset.purple_color(),
+                            7.0,
+                        )
+                        .on_hover_text("Agent Focus (Ctrl+Shift+Space)")
+                        .clicked()
+                        {
                             self.agent_focus_mode = !self.agent_focus_mode;
                         }
 
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(self.theme_preset.label())
-                                        .font(theme::ui_font(11.0))
-                                        .color(self.theme_preset.purple_color()),
-                                )
-                                .fill(egui::Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                            )
-                            .on_hover_text("Choose workspace theme (Twilight / Lagoon / Rosewood)")
-                            .clicked()
-                        {
-                            self.show_themes_modal = !self.show_themes_modal;
-                        }
-
-                        ui.add_space(2.0);
+                        ui.add_space(6.0);
+                        // Palette theme toggle icon button
                         if icon_button(
                             ui,
-                            Icon::Settings,
+                            Icon::Palette,
                             28.0,
-                            14.0,
-                            theme::GLASS_FILL,
-                            theme::GLASS_FILL_STRONG,
-                            Stroke::new(1.0_f32, theme::GLASS_BORDER),
-                            theme::TEXT_PRIMARY,
-                            8.0,
+                            15.0,
+                            egui::Color32::TRANSPARENT,
+                            theme::WIN_CTRL_HOVER,
+                            Stroke::NONE,
+                            self.theme_preset.purple_color(),
+                            7.0,
                         )
-                        .on_hover_text("Settings")
+                        .on_hover_text("Color Theme (Twilight / Lagoon / Rosewood)")
                         .clicked()
                         {
-                            self.show_settings = !self.show_settings;
+                            self.show_themes_modal = !self.show_themes_modal;
                         }
                     });
                 });
