@@ -2759,7 +2759,7 @@ impl eframe::App for AppState {
                                 let mut to_open = None;
                                 ScrollArea::vertical()
                                     .id_salt("files_tree")
-                                    .max_height((ui.available_height() - 244.0).max(80.0))
+                                    .max_height((ui.available_height() - 266.0).max(80.0))
                                     .show(ui, |ui| {
                                         for entry in &self.entries {
                                             let depth = entry.rel_path.matches('/').count();
@@ -2997,6 +2997,7 @@ impl eframe::App for AppState {
                                     );
                                     if ui
                                         .horizontal(|ui| {
+                                            ui.set_height(26.0);
                                             draw_icon(
                                                 ui,
                                                 if is_open {
@@ -3010,9 +3011,9 @@ impl eframe::App for AppState {
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(sec.to_ascii_uppercase())
-                                                        .font(theme::ui_font(10.0))
+                                                        .font(theme::ui_font(10.5))
                                                         .strong()
-                                                        .color(theme::TEXT_MUTED),
+                                                        .color(theme::TEXT_BODY),
                                                 )
                                                 .sense(Sense::click()),
                                             )
@@ -3059,7 +3060,7 @@ impl eframe::App for AppState {
                                 let total_s = self.pomo_remaining_s.ceil() as u64;
                                 let mins = total_s / 60;
                                 let secs = total_s % 60;
-                                let card_h = 98.0_f32;
+                                let card_h = 116.0_f32;
                                 let (card_r, _) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), card_h),
                                     Sense::hover(),
@@ -3070,17 +3071,11 @@ impl eframe::App for AppState {
                                     card_r,
                                     self.theme_preset,
                                 );
-                                ui.painter().rect_stroke(
-                                    card_r,
-                                    CornerRadius::same(10),
-                                    Stroke::new(0.8_f32, self.theme_preset.border_color()),
-                                    egui::StrokeKind::Inside,
-                                );
                                 let show_reset = total_s != 1500;
-                                let reset_w = if show_reset { 26.0 } else { 0.0 };
-                                let pill_gap = if show_reset { 5.0 } else { 0.0 };
+                                let reset_w = if show_reset { 28.0 } else { 0.0 };
+                                let pill_gap = if show_reset { 6.0 } else { 0.0 };
                                 let bar_r = Rect::from_min_max(
-                                    egui::pos2(card_r.left() + 8.0, card_r.bottom() - 32.0),
+                                    egui::pos2(card_r.left() + 8.0, card_r.bottom() - 37.0),
                                     egui::pos2(card_r.right() - 8.0 - reset_w - pill_gap, card_r.bottom() - 8.0),
                                 );
                                 let btn_resp = ui.interact(
@@ -3088,40 +3083,35 @@ impl eframe::App for AppState {
                                     ui.id().with("pomo_pill_btn"),
                                     Sense::click(),
                                 );
+                                // Solid frosted dark glass pill so pine silhouettes never bleed across text
                                 ui.painter().rect_filled(
                                     bar_r,
-                                    CornerRadius::same(7),
+                                    CornerRadius::same(8),
                                     if btn_resp.hovered() {
-                                        theme::GLASS_FILL_SELECTED
+                                        self.theme_preset.panel_color()
                                     } else {
-                                        theme::FOCUS_BTN_GLASS
+                                        theme::DARK_CODE_BOX
                                     },
                                 );
                                 ui.painter().rect_stroke(
                                     bar_r,
-                                    CornerRadius::same(7),
-                                    Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT),
+                                    CornerRadius::same(8),
+                                    Stroke::new(0.8_f32, self.theme_preset.border_color()),
                                     egui::StrokeKind::Inside,
                                 );
+                                // Exact Figma layout: "Focus 25:00" grouped on left, outlined play triangle on right
                                 ui.painter().text(
                                     egui::pos2(bar_r.left() + 10.0, bar_r.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    "Focus",
-                                    theme::ui_font(11.0),
-                                    theme::TEXT_MUTED,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(bar_r.right() - 24.0, bar_r.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    format!("{mins:02}:{secs:02}"),
-                                    theme::code_font(11.0),
+                                    format!("Focus  {mins:02}:{secs:02}"),
+                                    theme::code_font(11.5),
                                     theme::TEXT_PRIMARY,
                                 );
                                 icons::paint_icon(
                                     ui.painter(),
                                     Rect::from_center_size(
-                                        egui::pos2(bar_r.right() - 12.0, bar_r.center().y),
-                                        egui::vec2(10.0, 10.0),
+                                        egui::pos2(bar_r.right() - 16.0, bar_r.center().y),
+                                        egui::vec2(12.0, 12.0),
                                     ),
                                     if self.pomo_running {
                                         Icon::Pause

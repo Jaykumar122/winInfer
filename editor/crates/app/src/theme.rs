@@ -703,22 +703,23 @@ fn build_landscape_sky(w: usize, h: usize) -> ColorImage {
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     for y in 0..h {
         let ny = y as f32 / (h - 1) as f32;
-        let (sr, sg, sb) = if ny < 0.55 {
-            let t = ny / 0.55;
+        let (sr, sg, sb) = if ny < 0.52 {
+            let t = ny / 0.52;
             (lerp(c0.0, c1.0, t), lerp(c0.1, c1.1, t), lerp(c0.2, c1.2, t))
         } else {
-            let t = ((ny - 0.55) / 0.35).min(1.0);
+            let t = ((ny - 0.52) / 0.36).min(1.0);
             (lerp(c1.0, c2.0, t), lerp(c1.1, c2.1, t), lerp(c1.2, c2.2, t))
         };
         for x in 0..w {
             let nx = x as f32 / (w - 1) as f32;
+            // Broad soft radial moon halo matching Figma `<Landscape />`
             let dx = nx - 0.77;
-            let dy = (ny - 0.38) * (h as f32 / w as f32) * 2.0;
+            let dy = (ny - 0.38) * (h as f32 / w as f32) * 1.45;
             let dist = (dx * dx + dy * dy).sqrt();
-            let halo = (-dist * dist * 18.0).exp() * 0.55;
+            let halo = (-dist * dist * 11.0).exp() * 0.72;
             let r = lerp(sr, 255.0, halo);
-            let g = lerp(sg, 224.0, halo);
-            let b = lerp(sb, 242.0, halo);
+            let g = lerp(sg, 232.0, halo);
+            let b = lerp(sb, 248.0, halo);
             pixels[y * w + x] = Color32::from_rgb(
                 r.clamp(0.0, 255.0) as u8,
                 g.clamp(0.0, 255.0) as u8,
@@ -754,19 +755,19 @@ pub fn paint_landscape_card(
             Color32::WHITE,
         );
     }
-    // Crisp moon (`#fff2e7`) + stars
+    // Crisp moon (`#fff2e7`) + delicate twinkling stars
     p.circle_filled(
         egui::pos2(rect.left() + rect.width() * 0.77, rect.top() + rect.height() * 0.38),
-        (rect.height() * 0.12).max(7.0),
+        (rect.height() * 0.13).max(9.0),
         Color32::from_rgb(0xFF, 0xF2, 0xE7),
     );
-    for i in 0..24 {
-        let sx = ((i * 47) % 240) as f32 / 240.0;
-        let sy = ((i * i * 13) % 61) as f32 / 112.0;
+    for i in 0..42 {
+        let sx = ((i * 53 + 17) % 240) as f32 / 240.0;
+        let sy = ((i * i * 19 + 7) % 58) as f32 / 112.0;
         p.circle_filled(
             egui::pos2(rect.left() + sx * rect.width(), rect.top() + sy * rect.height()),
-            if i % 3 == 0 { 1.0 } else { 0.6 },
-            rgba(255, 255, 255, 185),
+            if i % 5 == 0 { 0.85 } else { 0.55 },
+            rgba(255, 255, 255, 210),
         );
     }
     // Draw exact concave mountain silhouettes as vertical quads down to rect.bottom().
@@ -815,17 +816,17 @@ pub fn paint_landscape_card(
         }
         88.0
     };
-    for i in 0..38 {
-        let nx = (i as f32 + 0.5) / 38.0;
+    for i in 0..44 {
+        let nx = (i as f32 + 0.5) / 44.0;
         let base_y = rect.top() + (ridge_y(nx) / 112.0) * rect.height();
-        let h = rect.height() * (0.09 + ((i * 37) % 10) as f32 * 0.012);
-        let hw = (rect.width() / 90.0).max(2.0);
+        let h = rect.height() * (0.08 + ((i * 37) % 10) as f32 * 0.011);
+        let hw = (rect.width() / 72.0).max(2.2);
         let cx = rect.left() + nx * rect.width();
         p.add(egui::Shape::convex_polygon(
             vec![
                 egui::pos2(cx, base_y - h),
-                egui::pos2(cx + hw, base_y + 2.0),
-                egui::pos2(cx - hw, base_y + 2.0),
+                egui::pos2(cx + hw, base_y + 4.0),
+                egui::pos2(cx - hw, base_y + 4.0),
             ],
             pine_col,
             Stroke::NONE,
