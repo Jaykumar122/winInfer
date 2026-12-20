@@ -572,8 +572,8 @@ pub fn paint_bar_wash(painter: &egui::Painter, rect: Rect, preset: ThemePreset) 
 }
 
 static ALPINE_HERO_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
-const ALPINE_W: usize = 1024;
-const ALPINE_H: usize = 204;
+const ALPINE_W: usize = 1280;
+const ALPINE_H: usize = 200;
 const ALPINE_RGB: &[u8] = include_bytes!("../assets/alpine_hero.rgb");
 
 /// Paints a crisp quarter-circle corner cutout so rectangular textures respect rounded card corners.
@@ -609,53 +609,52 @@ pub fn paint_alpine_hero(
     let mut guard = ALPINE_HERO_TEX.lock().unwrap();
     if guard.is_none() {
         let img = ColorImage::from_rgb([ALPINE_W, ALPINE_H], ALPINE_RGB);
-        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v3", img, egui::TextureOptions::LINEAR));
+        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v6", img, egui::TextureOptions::LINEAR));
     }
     let panel = preset.panel_color();
     let window_bg = preset.palette().0;
     p.rect_filled(rect, CornerRadius::same(RADIUS_FOCUS_CARD), panel);
     if let Some(ref tex) = *guard {
-        // Exact 1:1 height-match anchored right so the moon stays a PERFECT circle and full pines show.
-        let src_ar = ALPINE_W as f32 / ALPINE_H as f32; // ~5.02
-        let draw_w = rect.height() * src_ar;
-        let img_rect = Rect::from_min_max(
-            egui::pos2(rect.right() - draw_w, rect.top()),
-            rect.right_bottom(),
-        );
+        // True object-fit: cover across FULL banner width so mountains span 28%..100% with zero double-fade.
+        let src_ar = ALPINE_W as f32 / ALPINE_H as f32; // 6.4
+        let dst_ar = rect.width() / rect.height().max(1.0);
+        let draw_h = rect.height();
+        let draw_w = draw_h * src_ar;
+        let (img_rect, uv_rect) = if dst_ar > src_ar {
+            // Very wide banner -> stretch horizontally gently via full-width right-anchored cover crop
+            let vh = (src_ar / dst_ar).clamp(0.65, 1.0);
+            let v0 = (0.48 - vh * 0.5).clamp(0.0, 1.0 - vh);
+            (
+                rect,
+                Rect::from_min_max(egui::pos2(0.0, v0), egui::pos2(1.0, v0 + vh)),
+            )
+        } else {
+            // Standard width -> exact 1:1 height match right-aligned so moon & pines stay razor crisp.
+            (
+                Rect::from_min_max(egui::pos2(rect.right() - draw_w, rect.top()), rect.right_bottom()),
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            )
+        };
         let tint = match preset {
             ThemePreset::Twilight => Color32::WHITE,
             ThemePreset::Lagoon => Color32::from_rgb(0xB8, 0xF2, 0xF0),
             ThemePreset::Rosewood => Color32::from_rgb(0xFF, 0xC8, 0xDC),
         };
         let mut mesh = egui::Mesh::with_texture(tex.id());
-        mesh.add_rect_with_uv(
-            img_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            tint,
-        );
+        mesh.add_rect_with_uv(img_rect, uv_rect, tint);
         p.add(egui::Shape::mesh(mesh));
 
-        // Seamless left blend matching the active ThemePreset's panel_color().
-        let fade_start = img_rect.left().max(rect.left());
-        let fade_end = (img_rect.left() + draw_w * 0.45).min(rect.right());
+        // Gentle left-text fade ONLY (0%..34% of banner), leaving the entire alpine panorama bright & unobstructed!
+        let fade_end = rect.left() + rect.width() * 0.34;
         let solid = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 255);
         let clear = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 0);
         let mut fmesh = egui::Mesh::default();
-        if fade_start > rect.left() {
-            fmesh.colored_vertex(egui::pos2(rect.left(), rect.top()), solid);
-            fmesh.colored_vertex(egui::pos2(fade_start + 1.0, rect.top()), solid);
-            fmesh.colored_vertex(egui::pos2(fade_start + 1.0, rect.bottom()), solid);
-            fmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), solid);
-            fmesh.add_triangle(0, 1, 2);
-            fmesh.add_triangle(0, 2, 3);
-        }
-        let b = fmesh.vertices.len() as u32;
-        fmesh.colored_vertex(egui::pos2(fade_start, rect.top()), solid);
+        fmesh.colored_vertex(egui::pos2(rect.left(), rect.top()), solid);
         fmesh.colored_vertex(egui::pos2(fade_end, rect.top()), clear);
         fmesh.colored_vertex(egui::pos2(fade_end, rect.bottom()), clear);
-        fmesh.colored_vertex(egui::pos2(fade_start, rect.bottom()), solid);
-        fmesh.add_triangle(b, b + 1, b + 2);
-        fmesh.add_triangle(b, b + 2, b + 3);
+        fmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), solid);
+        fmesh.add_triangle(0, 1, 2);
+        fmesh.add_triangle(0, 2, 3);
         p.add(egui::Shape::mesh(fmesh));
     }
     // True rounded-corner cutout so sharp rectangular image edges never poke past radius 16.
