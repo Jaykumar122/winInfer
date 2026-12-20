@@ -96,6 +96,7 @@ pub struct ProblemItem {
 /// Abstract agent execution backend.
 /// TODO(real-backend): wire to `wininfer-host` tool-calling & git worktree/snapshot ops.
 pub trait AgentBackend {
+    #[allow(dead_code)]
     fn plan(&self, task: &str) -> Vec<PlanStep>;
     #[allow(dead_code)]
     fn apply_edit(&self, file_rel: &str, hunks: &mut Vec<PendingHunk>);

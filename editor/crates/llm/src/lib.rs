@@ -245,6 +245,25 @@ impl LlmBackend for HostBackend {
             .read_line(&mut status_line)
             .map_err(|e| format!("read status error: {e}"))?;
         if !status_line.contains("200") {
+            let mut hdr = String::new();
+            loop {
+                hdr.clear();
+                let n = reader.read_line(&mut hdr).unwrap_or(0);
+                if n == 0 || hdr.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut err_body = String::new();
+            let _ = reader.read_to_string(&mut err_body);
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&err_body) {
+                if let Some(msg) = v
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                {
+                    return Err(msg.to_string());
+                }
+            }
             return Err(format!("HTTP error: {}", status_line.trim()));
         }
         loop {

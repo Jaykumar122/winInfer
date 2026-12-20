@@ -1034,9 +1034,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
         let rx = match acquire_stream_slot(&state, gen_cmd) {
             Ok(rx) => rx,
             Err(e) => {
+                let code = if e.contains("busy") {
+                    "409 Conflict"
+                } else {
+                    "503 Service Unavailable"
+                };
                 write_json_response(
                     &mut stream,
-                    "409 Conflict",
+                    code,
                     &json!({"error": {"message": e}}),
                 );
                 return;
@@ -1045,13 +1050,15 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
         notify_status(&state);
 
         let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-        if stream.write_all(hdr.as_bytes()).is_ok() {
+        let mut client_gone = stream.write_all(hdr.as_bytes()).is_err();
+        if !client_gone {
             let _ = stream.flush();
             while let Ok(ev) = rx.recv() {
                 let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
                 match kind {
                     "started" | "prefill_progress" => {
                         if !write_sse(&mut stream, &json!({"wininfer": ev}).to_string()) {
+                            client_gone = true;
                             break;
                         }
                     }
@@ -1063,6 +1070,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
                             "choices": [{"index": 0, "delta": {"content": text}}]
                         });
                         if !write_sse(&mut stream, &chunk.to_string()) {
+                            client_gone = true;
                             break;
                         }
                     }
@@ -1082,6 +1090,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
                     }
                     _ => {}
                 }
+            }
+        }
+        if client_gone {
+            if let Some(ref eng) = state.inner.lock().unwrap().engine {
+                let _ = eng.send_json(&json!({"op": "cancel", "id": req_id}));
             }
         }
         release_stream_slot(&state);

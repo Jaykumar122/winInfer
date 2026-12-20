@@ -1004,8 +1004,38 @@ impl AppState {
         self.chat_input.clear();
         self.agent_task = question.clone();
         self.agent_fresh = false;
+        self.plan_steps.clear();
+
+        if matches!(self.hub.status.state.as_str(), "starting" | "loading") {
+            self.chat_history.push(ChatEntry {
+                role: "user".to_string(),
+                content: question,
+                stats: None,
+            });
+            self.chat_history.push(ChatEntry {
+                role: "assistant".to_string(),
+                content: "Model is still loading — please wait a few seconds and send again.".to_string(),
+                stats: None,
+            });
+            self.agent_status = AgentStatus::Paused;
+            return;
+        }
+        if !self.hub.status.reachable || matches!(self.hub.status.state.as_str(), "stopped" | "error") {
+            self.chat_history.push(ChatEntry {
+                role: "user".to_string(),
+                content: question,
+                stats: None,
+            });
+            self.chat_history.push(ChatEntry {
+                role: "assistant".to_string(),
+                content: "No model is loaded yet — pick a model below or click Load Model in Models Hub.".to_string(),
+                stats: None,
+            });
+            self.agent_status = AgentStatus::Paused;
+            return;
+        }
+
         self.agent_status = AgentStatus::Working;
-        self.plan_steps = self.backend.plan(&question);
 
         let q_low = question.to_ascii_lowercase();
         let needs_file_ctx = self.attach_file_ctx
@@ -4504,11 +4534,22 @@ impl eframe::App for AppState {
                                                     }
                                                 }
                                                 draw_icon(ui, Icon::Cpu, 13.0, theme::TEXT_MUTED);
-                                                let short_model =
-                                                    truncate_chars(&self.selected_model, 11);
+                                                let short_model = if self.selected_model.starts_with("mock") {
+                                                    "Mock Local".to_string()
+                                                } else if self.selected_model.contains("Q4_K_M") {
+                                                    if self.selected_model.starts_with("verified") {
+                                                        "Q4_K_M (ver)".to_string()
+                                                    } else if self.selected_model.starts_with("downloads") {
+                                                        "Q4_K_M (dl)".to_string()
+                                                    } else {
+                                                        "Qwen4 Q4_K_M".to_string()
+                                                    }
+                                                } else {
+                                                    truncate_chars(&self.selected_model, 12)
+                                                };
                                                 egui::ComboBox::from_id_salt("model_picker")
                                                     .selected_text(short_model)
-                                                    .width(96.0)
+                                                    .width(106.0)
                                                     .show_ui(ui, |ui| {
                                                         if ui
                                                             .selectable_value(
