@@ -223,23 +223,25 @@ pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
                         Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
                     );
                 }
+                let pad = if col_w < 72.0 { 5.0 } else { 7.0 };
+                let fs = if col_w < 72.0 { 9.5 } else { 10.5 };
                 p.text(
-                    egui::pos2(cr.left() + 8.0, cr.top() + 1.0),
+                    egui::pos2(cr.left() + pad, cr.top() + 1.0),
                     egui::Align2::LEFT_TOP,
                     lbl,
-                    theme::ui_font(10.5),
+                    theme::ui_font(fs),
                     theme::TEXT_MUTED,
                 );
                 p.text(
-                    egui::pos2(cr.right() - 8.0, cr.top() + 1.0),
+                    egui::pos2(cr.right() - pad, cr.top() + 1.0),
                     egui::Align2::RIGHT_TOP,
                     val,
-                    theme::code_font(10.5),
+                    theme::code_font(fs),
                     theme::TEXT_PRIMARY,
                 );
                 let sr = Rect::from_min_max(
-                    egui::pos2(cr.left() + 7.0, cr.top() + 19.0),
-                    egui::pos2(cr.right() - 7.0, cr.bottom() - 1.0),
+                    egui::pos2(cr.left() + pad, cr.top() + 19.0),
+                    egui::pos2(cr.right() - pad, cr.bottom() - 1.0),
                 );
                 paint_gradient_sparkline(p, sr, samples, *col);
             }

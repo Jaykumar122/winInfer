@@ -1352,6 +1352,20 @@ impl eframe::App for AppState {
             && self.right_panel_open
             && win_w >= theme::AUTO_COLLAPSE_W;
 
+        // Keep minimum center editor width so tabs, inline diff, and Terminal never crush.
+        const MIN_CENTER_W: f32 = 480.0;
+        let avail_side_w = (win_w - theme::RAIL_W - MIN_CENTER_W).max(0.0);
+        if show_left && show_right {
+            let max_left = (avail_side_w - 280.0).max(180.0);
+            self.left_panel_w = self.left_panel_w.clamp(180.0, max_left);
+            let max_right = (avail_side_w - self.left_panel_w).max(280.0);
+            self.right_panel_w = self.right_panel_w.clamp(280.0, max_right);
+        } else if show_left {
+            self.left_panel_w = self.left_panel_w.clamp(180.0, avail_side_w.max(180.0));
+        } else if show_right {
+            self.right_panel_w = self.right_panel_w.clamp(280.0, avail_side_w.max(280.0));
+        }
+
         if self.pomo_running {
             let dt = self.pomo_last_tick.elapsed().as_secs_f64();
             self.pomo_last_tick = std::time::Instant::now();
@@ -2589,7 +2603,9 @@ impl eframe::App for AppState {
                         );
                     }
                     if d_resp.dragged() {
-                        let max_w = (ctx.screen_rect().width() * 0.28).max(240.0);
+                        let right_reserve = if show_right { self.right_panel_w } else { 0.0 };
+                        let max_w = (ctx.screen_rect().width() - theme::RAIL_W - right_reserve - MIN_CENTER_W)
+                            .max(180.0);
                         self.left_panel_w = (self.left_panel_w + d_resp.drag_delta().x)
                             .clamp(180.0, max_w);
                     }
@@ -3505,7 +3521,9 @@ impl eframe::App for AppState {
                         );
                     }
                     if d_resp.dragged() {
-                        let max_w = (ctx.screen_rect().width() * 0.42).max(360.0);
+                        let left_reserve = if show_left { self.left_panel_w } else { 0.0 };
+                        let max_w = (ctx.screen_rect().width() - theme::RAIL_W - left_reserve - MIN_CENTER_W)
+                            .max(280.0);
                         self.right_panel_w = (self.right_panel_w - d_resp.drag_delta().x)
                             .clamp(280.0, max_w);
                     }
@@ -4302,11 +4320,12 @@ impl eframe::App for AppState {
             .show(ctx, |ui| {
                 let total_h = ui.available_height();
                 let show_editor = !(self.bottom_panel_open && self.terminal_max);
+                let max_bottom_h = (total_h - 200.0).max(115.0);
                 let bottom_h = if self.bottom_panel_open {
                     if self.terminal_max {
                         total_h
                     } else {
-                        self.bottom_panel_h
+                        self.bottom_panel_h.clamp(115.0, max_bottom_h)
                     }
                 } else {
                     0.0
@@ -4578,8 +4597,12 @@ impl eframe::App for AppState {
 
                     // Inline diff + code body + minimap
                     let review_reserve = if self.pending_hunks.is_empty() { 0.0 } else { 38.0 };
-                    let diff_reserve = if self.pending_hunks.is_empty() { 0.0 } else { 150.0 };
                     let body_h = (ui.available_height() - review_reserve).max(80.0);
+                    let diff_reserve = if self.pending_hunks.is_empty() {
+                        0.0
+                    } else {
+                        (body_h * 0.42).clamp(90.0, 150.0)
+                    };
                     let code_h = (body_h - diff_reserve).max(90.0);
                     let mut accepted_hunk = None;
                     let mut rejected_hunk = None;
@@ -5080,7 +5103,7 @@ impl eframe::App for AppState {
                             );
                         }
                         if d_resp.dragged() {
-                            let max_h = (ctx.screen_rect().height() * 0.55).max(260.0);
+                            let max_h = (total_h - 200.0).max(115.0);
                             self.bottom_panel_h = (self.bottom_panel_h - d_resp.drag_delta().y)
                                 .clamp(115.0, max_h);
                         }
@@ -5094,51 +5117,84 @@ impl eframe::App for AppState {
                             ui.set_height(bottom_h - 16.0);
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 14.0;
-                                for (lbl, bt) in [
-                                    ("Terminal".to_string(), BottomTab::Terminal),
-                                    (
-                                        format!("Problems {}", self.problems.len()),
-                                        BottomTab::Problems,
-                                    ),
-                                    ("Output".to_string(), BottomTab::Output),
-                                    ("Debug Console".to_string(), BottomTab::DebugConsole),
-                                ] {
-                                    let act = self.bottom_tab == bt;
-                                    let resp = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(lbl)
-                                                .font(theme::ui_font(11.5))
-                                                .strong()
-                                                .color(if act {
-                                                    theme::TEXT_PRIMARY
-                                                } else {
-                                                    theme::TEXT_DIM
-                                                }),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    if act {
-                                        ui.painter().line_segment(
-                                            [
-                                                egui::pos2(
-                                                    resp.rect.left(),
-                                                    resp.rect.bottom() + 2.0,
-                                                ),
-                                                egui::pos2(
-                                                    resp.rect.right(),
-                                                    resp.rect.bottom() + 2.0,
-                                                ),
-                                            ],
-                                            Stroke::new(1.5_f32, theme::TEXT_PRIMARY),
-                                        );
-                                    }
-                                    if resp.clicked() {
-                                        self.bottom_tab = bt;
-                                    }
-                                }
-                                if self.bottom_tab == BottomTab::Terminal {
+                                let hdr_w = ui.available_width();
+                                let is_term = self.bottom_tab == BottomTab::Terminal;
+                                let show_zsh = is_term && hdr_w >= 540.0;
+                                let compact_tabs = hdr_w < 580.0;
+                                let base_right_w = if is_term {
+                                    138.0 + if show_zsh { 28.0 } else { 0.0 }
+                                } else {
+                                    0.0
+                                };
+                                let tabs_est = if compact_tabs { 235.0 } else { 295.0 };
+                                let input_w = if is_term {
+                                    (hdr_w - tabs_est - base_right_w - 22.0 - 12.0).clamp(0.0, 180.0)
+                                } else {
+                                    0.0
+                                };
+                                let show_input = is_term && input_w >= 72.0;
+                                let right_reserve = if is_term {
+                                    base_right_w + if show_input { input_w + 26.0 } else { 0.0 }
+                                } else {
+                                    0.0
+                                };
+                                let left_w = (hdr_w - right_reserve - 8.0).max(80.0);
+                                let dbg_lbl = if compact_tabs { "Debug" } else { "Debug Console" };
+
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_w, 22.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                        ui.spacing_mut().item_spacing.x =
+                                            if compact_tabs { 10.0 } else { 14.0 };
+                                        for (lbl, bt) in [
+                                            ("Terminal".to_string(), BottomTab::Terminal),
+                                            (
+                                                format!("Problems {}", self.problems.len()),
+                                                BottomTab::Problems,
+                                            ),
+                                            ("Output".to_string(), BottomTab::Output),
+                                            (dbg_lbl.to_string(), BottomTab::DebugConsole),
+                                        ] {
+                                            let act = self.bottom_tab == bt;
+                                            let resp = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(lbl)
+                                                        .font(theme::ui_font(11.5))
+                                                        .strong()
+                                                        .color(if act {
+                                                            theme::TEXT_PRIMARY
+                                                        } else {
+                                                            theme::TEXT_DIM
+                                                        }),
+                                                )
+                                                .sense(Sense::click()),
+                                            );
+                                            if act {
+                                                ui.painter().line_segment(
+                                                    [
+                                                        egui::pos2(
+                                                            resp.rect.left(),
+                                                            resp.rect.bottom() + 2.0,
+                                                        ),
+                                                        egui::pos2(
+                                                            resp.rect.right(),
+                                                            resp.rect.bottom() + 2.0,
+                                                        ),
+                                                    ],
+                                                    Stroke::new(1.5_f32, theme::TEXT_PRIMARY),
+                                                );
+                                            }
+                                            if resp.clicked() {
+                                                self.bottom_tab = bt;
+                                            }
+                                        }
+                                    },
+                                );
+                                if is_term {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
                                         if self.active_cmd_rx.is_some() {
                                             if ui
                                                 .add(
@@ -5167,58 +5223,63 @@ impl eframe::App for AppState {
                                             let c = self.run_cmd_input.clone();
                                             self.start_command(c);
                                         }
-                                        let mut submit_term_cmd = false;
-                                        egui::Frame::new()
-                                            .fill(theme::DARK_CODE_BOX)
-                                            .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
-                                            .corner_radius(CornerRadius::same(6))
-                                            .inner_margin(Margin::symmetric(8, 3))
-                                            .show(ui, |ui| {
-                                                let term_resp = ui.add(
-                                                    TextEdit::singleline(&mut self.run_cmd_input)
-                                                        .frame(false)
-                                                        .font(theme::code_font(11.0))
-                                                        .text_color(theme::TEXT_PRIMARY)
-                                                        .desired_width(180.0),
-                                                );
-                                                if term_resp.has_focus()
-                                                    && !self.cmd_history.is_empty()
-                                                {
-                                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                                                        let next = match self.cmd_hist_idx {
-                                                            None => self.cmd_history.len() - 1,
-                                                            Some(idx) => idx.saturating_sub(1),
-                                                        };
-                                                        self.cmd_hist_idx = Some(next);
-                                                        self.run_cmd_input =
-                                                            self.cmd_history[next].clone();
-                                                    } else if ui
-                                                        .input(|i| i.key_pressed(Key::ArrowDown))
+                                        if show_input {
+                                            let mut submit_term_cmd = false;
+                                            egui::Frame::new()
+                                                .fill(theme::DARK_CODE_BOX)
+                                                .stroke(Stroke::new(0.5_f32, theme::GLASS_BORDER))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(Margin::symmetric(8, 3))
+                                                .show(ui, |ui| {
+                                                    let term_resp = ui.add(
+                                                        TextEdit::singleline(&mut self.run_cmd_input)
+                                                            .frame(false)
+                                                            .font(theme::code_font(11.0))
+                                                            .text_color(theme::TEXT_PRIMARY)
+                                                            .desired_width(input_w),
+                                                    );
+                                                    if term_resp.has_focus()
+                                                        && !self.cmd_history.is_empty()
                                                     {
-                                                        if let Some(idx) = self.cmd_hist_idx {
-                                                            if idx + 1 < self.cmd_history.len() {
-                                                                self.cmd_hist_idx = Some(idx + 1);
-                                                                self.run_cmd_input = self
-                                                                    .cmd_history[idx + 1]
-                                                                    .clone();
-                                                            } else {
-                                                                self.cmd_hist_idx = None;
-                                                                self.run_cmd_input.clear();
+                                                        if ui.input(|i| i.key_pressed(Key::ArrowUp))
+                                                        {
+                                                            let next = match self.cmd_hist_idx {
+                                                                None => self.cmd_history.len() - 1,
+                                                                Some(idx) => idx.saturating_sub(1),
+                                                            };
+                                                            self.cmd_hist_idx = Some(next);
+                                                            self.run_cmd_input =
+                                                                self.cmd_history[next].clone();
+                                                        } else if ui
+                                                            .input(|i| i.key_pressed(Key::ArrowDown))
+                                                        {
+                                                            if let Some(idx) = self.cmd_hist_idx {
+                                                                if idx + 1 < self.cmd_history.len()
+                                                                {
+                                                                    self.cmd_hist_idx =
+                                                                        Some(idx + 1);
+                                                                    self.run_cmd_input = self
+                                                                        .cmd_history[idx + 1]
+                                                                        .clone();
+                                                                } else {
+                                                                    self.cmd_hist_idx = None;
+                                                                    self.run_cmd_input.clear();
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                }
-                                                if term_resp.lost_focus()
-                                                    && ui.input(|i| i.key_pressed(Key::Enter))
-                                                {
-                                                    submit_term_cmd = true;
-                                                }
-                                            });
-                                        if submit_term_cmd {
-                                            let c = self.run_cmd_input.clone();
-                                            self.start_command(c);
+                                                    if term_resp.lost_focus()
+                                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                                    {
+                                                        submit_term_cmd = true;
+                                                    }
+                                                });
+                                            if submit_term_cmd {
+                                                let c = self.run_cmd_input.clone();
+                                                self.start_command(c);
+                                            }
                                         }
-                                        ui.add_space(6.0);
+                                        ui.add_space(4.0);
                                         if icon_button(
                                             ui,
                                             Icon::Close,
@@ -5293,11 +5354,13 @@ impl eframe::App for AppState {
                                             self.terminal_lines.clear();
                                             self.run_cmd_input.clear();
                                         }
-                                        ui.label(
-                                            RichText::new("zsh")
-                                                .font(theme::code_font(10.5))
-                                                .color(theme::TEXT_MUTED),
-                                        );
+                                        if show_zsh {
+                                            ui.label(
+                                                RichText::new("zsh")
+                                                    .font(theme::code_font(10.5))
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                        }
                                     });
                                 }
                             });
