@@ -4850,7 +4850,7 @@ impl eframe::App for AppState {
 
                     ui.horizontal_top(|ui| {
                         let minimap_reserve = if self.show_minimap && self.split_tab.is_none() {
-                            56.0
+                            52.0
                         } else {
                             0.0
                         };
@@ -4860,6 +4860,7 @@ impl eframe::App for AppState {
                             0.0
                         };
                         let main_w = (ui.available_width() - minimap_reserve - split_reserve).max(160.0);
+                        let mut editor_scroll_info: Option<(egui::Id, egui::scroll_area::State, f32, f32)> = None;
                         ui.allocate_ui_with_layout(
                             egui::vec2(main_w, body_h),
                             Layout::top_down(Align::Min),
@@ -4867,7 +4868,7 @@ impl eframe::App for AppState {
                                 ui.set_width(main_w);
                                 ui.set_max_width(main_w);
                                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                            ScrollArea::both()
+                            let scroll_out = ScrollArea::both()
                                 .id_salt("editor_code_scroll")
                                 .max_height(code_h)
                                 .show(ui, |ui| {
@@ -4996,6 +4997,12 @@ impl eframe::App for AppState {
                                         }
                                     }
                                 });
+                            editor_scroll_info = Some((
+                                scroll_out.id,
+                                scroll_out.state,
+                                scroll_out.content_size.y.max(1.0),
+                                scroll_out.inner_rect.height().max(1.0),
+                            ));
 
                             // Always-visible inline diff hunk drawer above review bar
                             if !self.pending_hunks.is_empty() {
@@ -5128,47 +5135,107 @@ impl eframe::App for AppState {
                             }
                         });
 
-                        // Subtle translucent Minimap (hidden when split pane is open)
+                        // Real interactive Minimap synced with editor_code_scroll (hidden when split pane is open)
                         if self.show_minimap && self.split_tab.is_none() {
-                            let (mm_rect, _) =
-                                ui.allocate_exact_size(egui::vec2(48.0, body_h), Sense::hover());
+                            let (mm_rect, mm_resp) = ui.allocate_exact_size(
+                                egui::vec2(50.0, code_h.max(80.0)),
+                                Sense::click_and_drag(),
+                            );
                             ui.painter()
                                 .rect_filled(mm_rect, CornerRadius::same(4), theme::MINIMAP_BG);
                             if let Some(idx) = self.active_tab {
-                                let lines = self.tabs[idx].buffer.line_count().max(1);
-                                for li in 0..lines.min(64) {
-                                    let y = mm_rect.top() + 6.0 + (li as f32) * 3.0;
-                                    if y > mm_rect.bottom() - 6.0 {
-                                        break;
-                                    }
+                                let text = &self.tabs[idx].text_shadow;
+                                let total_lines = self.tabs[idx].buffer.line_count().max(1);
+                                let usable_h = (mm_rect.height() - 8.0).max(16.0);
+                                let step = 3.0_f32;
+                                let max_slots = ((usable_h / step) as usize).max(1);
+                                let draw_count = total_lines.min(max_slots);
+                                let map_h = (draw_count as f32 * step).min(usable_h);
+
+                                // Draw real line indentation/length bars sampled evenly across the file.
+                                let lines_vec: Vec<&str> = text.lines().collect();
+                                for slot in 0..draw_count {
+                                    let li = if total_lines <= max_slots {
+                                        slot
+                                    } else {
+                                        (slot * total_lines) / draw_count
+                                    };
+                                    let line = lines_vec.get(li).copied().unwrap_or("");
+                                    let trimmed = line.trim_start();
+                                    let y = mm_rect.top() + 4.0 + (slot as f32) * step;
                                     let is_diff = self.pending_hunks.iter().any(|h| {
                                         li + 1 >= h.start_line && li + 1 < h.start_line + 4
                                     });
+                                    if trimmed.is_empty() && !is_diff {
+                                        continue;
+                                    }
+                                    let indent = ((line.len() - trimmed.len()) as f32 * 0.65).min(14.0);
+                                    let raw_w = (trimmed.len() as f32 * 0.55).clamp(4.0, 38.0 - indent);
                                     let col = if is_diff {
                                         theme::SUCCESS
+                                    } else if trimmed.starts_with("//") || trimmed.starts_with('#') {
+                                        theme::TEXT_DIM
                                     } else {
                                         theme::MINIMAP_BAR
                                     };
-                                    let bar_w = 14.0 + ((li * 13) % 24) as f32;
                                     ui.painter().rect_filled(
                                         Rect::from_min_size(
-                                            egui::pos2(mm_rect.left() + 5.0, y),
-                                            egui::vec2(bar_w, 1.8),
+                                            egui::pos2(mm_rect.left() + 4.0 + indent, y),
+                                            egui::vec2(raw_w, 1.8),
                                         ),
                                         0.0,
                                         col,
                                     );
                                 }
-                                let vp_rect = Rect::from_min_size(
-                                    egui::pos2(mm_rect.left() + 1.0, mm_rect.top() + 2.0),
-                                    egui::vec2(mm_rect.width() - 2.0, 56.0),
-                                );
-                                ui.painter().rect_stroke(
-                                    vp_rect,
-                                    2.0,
-                                    Stroke::new(0.5_f32, theme::MINIMAP_VP_BORDER),
-                                    egui::StrokeKind::Inside,
-                                );
+
+                                // Real live-synced viewport box + click/drag-to-scroll.
+                                if let Some((scroll_id, mut st, content_h, view_h)) = editor_scroll_info {
+                                    let max_scroll = (content_h - view_h).max(0.0);
+                                    let vp_frac = (view_h / content_h).clamp(0.08, 1.0);
+                                    let vp_h = (vp_frac * map_h).max(20.0).min(map_h);
+                                    let scroll_frac = if max_scroll > 0.5 {
+                                        (st.offset.y / max_scroll).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let vp_top = mm_rect.top() + 4.0 + scroll_frac * (map_h - vp_h);
+                                    let vp_rect = Rect::from_min_size(
+                                        egui::pos2(mm_rect.left() + 1.0, vp_top),
+                                        egui::vec2(mm_rect.width() - 2.0, vp_h),
+                                    );
+                                    ui.painter().rect_filled(
+                                        vp_rect,
+                                        CornerRadius::same(2),
+                                        if mm_resp.hovered() || mm_resp.dragged() {
+                                            theme::GLASS_FILL_HOVER
+                                        } else {
+                                            theme::GLASS_FILL
+                                        },
+                                    );
+                                    ui.painter().rect_stroke(
+                                        vp_rect,
+                                        2.0,
+                                        Stroke::new(0.6_f32, theme::MINIMAP_VP_BORDER),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if mm_resp.hovered() {
+                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if mm_resp.dragged() {
+                                        ctx.set_cursor_icon(CursorIcon::Grabbing);
+                                    }
+                                    if (mm_resp.clicked() || mm_resp.dragged()) && max_scroll > 0.5 {
+                                        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                                            let travel = (map_h - vp_h).max(1.0);
+                                            let target_frac =
+                                                ((pos.y - mm_rect.top() - 4.0 - vp_h * 0.5) / travel)
+                                                    .clamp(0.0, 1.0);
+                                            st.offset.y = target_frac * max_scroll;
+                                            st.store(ctx, scroll_id);
+                                            ctx.request_repaint();
+                                        }
+                                    }
+                                }
                             }
                         }
 
