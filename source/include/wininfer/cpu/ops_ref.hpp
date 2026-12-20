@@ -39,6 +39,8 @@ void gemm_f32(const f32* A, const f32* B, f32* C, u64 M, u64 N, u64 K);
 
 // Scalar reference quantized dot products for verification against AVX2 kernels.
 f32 vec_dot_q8_0_f32_ref(const void* vx, const f32* y, u64 n);
+f32 vec_dot_q2_k_f32_ref(const void* vx, const f32* y, u64 n);
+f32 vec_dot_q3_k_f32_ref(const void* vx, const f32* y, u64 n);
 f32 vec_dot_q4_k_f32_ref(const void* vx, const f32* y, u64 n);
 f32 vec_dot_q6_k_f32_ref(const void* vx, const f32* y, u64 n);
 f32 vec_dot_iq4_nl_f32_ref(const void* vx, const f32* y, u64 n);

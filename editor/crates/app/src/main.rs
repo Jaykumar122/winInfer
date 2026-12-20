@@ -983,19 +983,6 @@ impl AppState {
         self.agent_status = AgentStatus::Working;
         self.plan_steps = self.backend.plan(&question);
 
-        if self.agent_mode == AgentMode::Act && self.pending_hunks.is_empty() {
-            let cp = self.backend.checkpoint(
-                "Before agent edit",
-                &self.pending_hunks,
-                AgentStatus::Working,
-            );
-            self.checkpoints.insert(0, cp);
-            if let Some(idx) = self.active_tab {
-                let rel = self.tabs[idx].rel_path.clone();
-                self.backend.apply_edit(&rel, &mut self.pending_hunks);
-            }
-        }
-
         let needs_code_ctx = self.attach_file_ctx
             || question.starts_with("/fix")
             || question.starts_with("/test")

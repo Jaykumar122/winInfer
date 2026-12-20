@@ -132,6 +132,7 @@ pub struct HubState {
     pub cfg_threads: u32,
     pub cfg_max_seq: u32,
     pub cfg_cuda: bool,
+    pub cfg_speed: u8, // 0=Exact(top-8), 1=Balanced(0-3:8,4-35:6,36-39:8), 2=Turbo(0-3:8,4-35:5,36-39:8)
     pub busy: bool,
     tx: Sender<HubMsg>,
     rx: Receiver<HubMsg>,
@@ -172,7 +173,8 @@ impl HubState {
             show_backend_popover: false,
             cfg_threads: 6,
             cfg_max_seq: 16384,
-            cfg_cuda: false,
+            cfg_cuda: true,
+            cfg_speed: 0,
             busy: false,
             tx,
             rx,
@@ -333,6 +335,11 @@ impl HubState {
     pub fn load_local(&mut self, model: &LocalModel) {
         self.ensure_host_running();
         self.busy = true;
+        let profile = match self.cfg_speed {
+            1 => Some("0-3:8,4-35:6,36-39:8"),
+            2 => Some("0-3:8,4-35:5,36-39:8"),
+            _ => None,
+        };
         let payload = json!({
             "mock": false,
             "shards": model.shards,
@@ -340,6 +347,8 @@ impl HubState {
             "threads": self.cfg_threads,
             "max_seq": self.cfg_max_seq,
             "enable_cuda": self.cfg_cuda,
+            "moe_topk": Value::Null,
+            "moe_topk_profile": profile,
         });
         self.post_control("/control/load", payload);
     }
@@ -773,6 +782,14 @@ pub fn render_backend_popover(hub: &mut HubState, ctx: &egui::Context, preset: T
                             }
                         }
                         ui.checkbox(&mut hub.cfg_cuda, "CUDA");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("MoE:").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED));
+                        for (idx, lbl) in [(0u8, "Exact"), (1u8, "Bal"), (2u8, "Turbo")] {
+                            if ui.selectable_label(hub.cfg_speed == idx, lbl).clicked() {
+                                hub.cfg_speed = idx;
+                            }
+                        }
                     });
                     ui.add_space(4.0);
                     if ui.button("Open Models Hub…").clicked() {

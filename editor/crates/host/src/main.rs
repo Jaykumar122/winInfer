@@ -37,6 +37,8 @@ struct EngineConfig {
     threads: u32,
     max_seq: u32,
     enable_cuda: bool,
+    moe_topk: Option<u32>,
+    moe_topk_profile: Option<String>,
 }
 
 impl EngineConfig {
@@ -53,6 +55,8 @@ impl EngineConfig {
             if !mtp.trim().is_empty() {
                 args.push("--mtp".into());
                 args.push(mtp.clone());
+                args.push("--mtp-drafts".into());
+                args.push("2".into());
             }
         }
         args.push("--threads".into());
@@ -320,6 +324,20 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(tk) = cfg.moe_topk {
+        cmd.env("WININFER_MOE_TOPK_C058", tk.to_string());
+    } else {
+        cmd.env_remove("WININFER_MOE_TOPK_C058");
+    }
+    if let Some(ref prof) = cfg.moe_topk_profile {
+        if !prof.trim().is_empty() {
+            cmd.env("WININFER_MOE_TOPK_PROFILE_C065", prof);
+        } else {
+            cmd.env_remove("WININFER_MOE_TOPK_PROFILE_C065");
+        }
+    } else {
+        cmd.env_remove("WININFER_MOE_TOPK_PROFILE_C065");
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -683,6 +701,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
         }
         if let Some(cu) = val.get("enable_cuda").and_then(|v| v.as_bool()) {
             cfg.enable_cuda = cu;
+        }
+        if let Some(tk) = val.get("moe_topk").and_then(|v| v.as_u64()) {
+            cfg.moe_topk = Some(tk.clamp(1, 16) as u32);
+        } else if val.get("moe_topk").is_some_and(|v| v.is_null()) {
+            cfg.moe_topk = None;
+        }
+        if let Some(prof) = val.get("moe_topk_profile").and_then(|v| v.as_str()) {
+            cfg.moe_topk_profile = (!prof.trim().is_empty()).then(|| prof.to_string());
+        } else if val.get("moe_topk_profile").is_some_and(|v| v.is_null()) {
+            cfg.moe_topk_profile = None;
         }
         match start_engine(&state, Some(cfg)) {
             Ok(()) => {
@@ -1176,6 +1204,8 @@ fn main() {
         threads,
         max_seq,
         enable_cuda,
+        moe_topk: None,
+        moe_topk_profile: None,
     };
     let state = build_state(cfg, token, models_root, caps);
 
@@ -1250,6 +1280,8 @@ mod tests {
             threads: 2,
             max_seq: 4096,
             enable_cuda: false,
+            moe_topk: None,
+            moe_topk_profile: None,
         };
         let caps = query_engine_caps(cli);
         let state = build_state(

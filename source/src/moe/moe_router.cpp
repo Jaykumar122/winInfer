@@ -302,6 +302,10 @@ inline f32 dot_quant_row_avx2(u32 ggml_type_id, const u8* row_ptr, const f32* x,
             return dot_q4_0_f32_avx2_local(row_ptr, x, cols);
         case cpu::kGGMLTypeQ8_0:
             return cpu::vec_dot_q8_0_f32_avx2(row_ptr, x, cols);
+        case cpu::kGGMLTypeQ2_K:
+            return cpu::vec_dot_q2_k_f32_avx2(row_ptr, x, cols);
+        case cpu::kGGMLTypeQ3_K:
+            return cpu::vec_dot_q3_k_f32_avx2(row_ptr, x, cols);
         case cpu::kGGMLTypeQ4_K:
             return cpu::vec_dot_q4_k_f32_avx2(row_ptr, x, cols);
         case cpu::kGGMLTypeQ6_K:
@@ -1410,6 +1414,8 @@ bool is_supported_moe_type(u32 ggml_type_id) noexcept {
         case cpu::kGGMLTypeBF16:
         case kTypeQ4_0:
         case cpu::kGGMLTypeQ8_0:
+        case cpu::kGGMLTypeQ2_K:
+        case cpu::kGGMLTypeQ3_K:
         case cpu::kGGMLTypeQ4_K:
         case cpu::kGGMLTypeQ6_K:
         case cpu::kGGMLTypeIQ4_NL:

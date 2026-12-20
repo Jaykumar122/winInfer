@@ -688,12 +688,12 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         MEMORYSTATUSEX mem{};
         mem.dwLength = sizeof(mem);
         if (GlobalMemoryStatusEx(&mem)) {
-            constexpr u64 kMinFreeForPrefault = 12ULL * 1024ULL * 1024ULL * 1024ULL;
+            constexpr u64 kMinFreeForPrefault = 20ULL * 1024ULL * 1024ULL * 1024ULL;
             if (static_cast<u64>(mem.ullAvailPhys) < kMinFreeForPrefault) {
                 pf_has_headroom = false;
                 diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1",
                     "Skipping prefault: free physical RAM " +
-                    std::to_string(mem.ullAvailPhys / (1024ULL * 1024ULL)) + " MiB < 12288 MiB safety floor");
+                    std::to_string(mem.ullAvailPhys / (1024ULL * 1024ULL)) + " MiB < 20480 MiB safety floor");
             }
         }
     }
@@ -2542,6 +2542,15 @@ Result<std::string> Qwen4Engine::generate(
     u32 chunk_cap = (std::max<u32>)(1u, cfg_.prefill_batch_size);
     if (cfg_.prefill_mode == PrefillMode::Sequential) {
         chunk_cap = 1u;
+    } else if (cfg_.prefill_mode == PrefillMode::Auto &&
+               !cfg_.prefill_batch_explicit &&
+               cfg_.prefill_batch_size == 8u &&
+               !dflash2_loaded_) {
+        if (prompt_ids.size() >= 64u) {
+            chunk_cap = 64u;
+        } else if (prompt_ids.size() >= 24u) {
+            chunk_cap = 32u;
+        }
     } else if (cfg_.prefill_mode == PrefillMode::Auto &&
                !cfg_.prefill_batch_explicit &&
                cfg_.prefill_batch_size == 8u &&

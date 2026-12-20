@@ -292,3 +292,10 @@ add_test(NAME wininfer_test_serve_warm COMMAND wininfer_test_serve_warm $<TARGET
 add_executable(wininfer_test_caps tests/test_caps.cpp)
 target_link_libraries(wininfer_test_caps PRIVATE wininfer_core)
 add_test(NAME wininfer_test_caps COMMAND wininfer_test_caps $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_q2k_q3k tests/test_q2k_q3k.cpp)
+target_link_libraries(wininfer_test_q2k_q3k PRIVATE wininfer_cpu)
+if(MSVC)
+    target_compile_options(wininfer_test_q2k_q3k PRIVATE /arch:AVX2)
+endif()
+add_test(NAME wininfer_test_q2k_q3k COMMAND wininfer_test_q2k_q3k)
