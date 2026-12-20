@@ -364,7 +364,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
             // Line 1: Sparkles + "Agent Focus" + Status pill badge
             left_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                draw_icon(ui, Icon::Sparkles, 22.0, theme::PURPLE);
+                draw_icon(ui, Icon::Sparkles, 22.0, app.theme_preset.purple_color());
                 ui.label(
                     RichText::new("Agent Focus")
                         .font(theme::ui_font(22.0))
@@ -414,7 +414,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
                         egui::vec2(seg_w, 5.0),
                     );
                     let col = if s_idx < done_steps {
-                        theme::PURPLE
+                        app.theme_preset.purple_color()
                     } else {
                         theme::PROGRESS_TRACK
                     };
@@ -453,7 +453,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                 ui.painter(),
                 Rect::from_center_size(egui::pos2(hr.left() + 26.0, hr.center().y), egui::vec2(17.0, 17.0)),
                 Icon::Sparkles,
-                theme::PURPLE,
+                app.theme_preset.purple_color(),
             );
             ui.painter().text(
                 egui::pos2(hr.left() + 42.0, hr.center().y),
@@ -728,7 +728,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                             .font(theme::ui_font(10.0))
                                             .strong()
                                             .color(if is_user {
-                                                theme::PURPLE
+                                                app.theme_preset.purple_color()
                                             } else {
                                                 theme::SUCCESS
                                             }),
@@ -809,7 +809,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                                     RichText::new(lbl)
                                                                         .font(theme::ui_font(11.5))
                                                                         .color(if sel {
-                                                                            theme::PURPLE
+                                                                            app.theme_preset.purple_color()
                                                                         } else {
                                                                             theme::TEXT_MUTED
                                                                         }),
@@ -909,7 +909,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                 30.0,
                                                 15.0,
                                                 theme::RUN_BG,
-                                                theme::FOCUS_ACCEPT_BG,
+                                                app.theme_preset.purple_color(),
                                                 Stroke::NONE,
                                                 theme::TEXT_PRIMARY,
                                                 8.0,
@@ -929,7 +929,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             for (chip, dot_col) in [
-                                ("/fix", theme::PURPLE),
+                                ("/fix", app.theme_preset.purple_color()),
                                 ("/test", theme::SUCCESS),
                                 ("/explain", theme::SPARK_GPU),
                                 ("/commit", theme::SPARK_DISK),
@@ -986,7 +986,7 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
             for (tab, label) in tabs {
                 let active = app.focus_right_tab == tab;
                 let text_col = if active {
-                    theme::PURPLE
+                    app.theme_preset.purple_color()
                 } else {
                     theme::TEXT_MUTED
                 };
@@ -1015,7 +1015,7 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                             egui::pos2(x, tb_rect.bottom() - 1.5),
                             egui::pos2(x + tw, tb_rect.bottom() - 1.5),
                         ],
-                        Stroke::new(2.0_f32, theme::PURPLE),
+                        Stroke::new(2.0_f32, app.theme_preset.purple_color()),
                     );
                 }
                 x += tw + 24.0;
@@ -1078,7 +1078,7 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                                 .font(theme::ui_font(12.0))
                                 .color(theme::FOCUS_ACCEPT_FG),
                         )
-                        .fill(theme::FOCUS_ACCEPT_BG)
+                        .fill(app.theme_preset.purple_color())
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6)),
                     )
@@ -1123,9 +1123,11 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
     }
 
     let mut resolve_id: Option<usize> = None;
+    let mut toggle_collapse: Option<String> = None;
     for hunk in &app.pending_hunks {
-        // File diff header bar (`focus.css` .diff-top, height 40px)
-        let (hdr, _) = ui.allocate_exact_size(egui::vec2(panel_w - 2.0, 38.0), Sense::hover());
+        let is_collapsed = app.collapsed_diffs.contains(&hunk.file_rel);
+        // File diff header bar (`focus.css` .diff-top, height 38px) — click to fold/unfold
+        let (hdr, hdr_resp) = ui.allocate_exact_size(egui::vec2(panel_w - 2.0, 38.0), Sense::click());
         ui.painter()
             .rect_filled(hdr, CornerRadius::ZERO, theme::DARK_CODE_BOX);
         ui.painter().line_segment(
@@ -1139,6 +1141,16 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
         );
         h_ui.spacing_mut().item_spacing.x = 6.0;
         let short = hunk.file_rel.rsplit('/').next().unwrap_or(&hunk.file_rel);
+        draw_icon(
+            &mut h_ui,
+            if is_collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            12.0,
+            theme::TEXT_MUTED,
+        );
         draw_icon(
             &mut h_ui,
             Icon::FileCode,
@@ -1161,6 +1173,7 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
                 .font(theme::code_font(11.5))
                 .color(theme::REMOVED),
         );
+        let mut action_clicked = false;
         h_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             if icon_button(
@@ -1178,6 +1191,7 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
             .clicked()
             {
                 resolve_id = Some(hunk.id);
+                action_clicked = true;
             }
             if icon_button(
                 ui,
@@ -1194,8 +1208,20 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
             .clicked()
             {
                 resolve_id = Some(hunk.id);
+                action_clicked = true;
             }
         });
+        if hdr_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if hdr_resp.clicked() && !action_clicked {
+            toggle_collapse = Some(hunk.file_rel.clone());
+        }
+
+        if is_collapsed {
+            ui.add_space(4.0);
+            continue;
+        }
 
         let row_w = panel_w - 2.0;
         for (line_no, rem) in (hunk.start_line..).zip(hunk.removed_lines.iter()) {
@@ -1225,6 +1251,11 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
         ui.add_space(6.0);
     }
 
+    if let Some(rel) = toggle_collapse {
+        if !app.collapsed_diffs.remove(&rel) {
+            app.collapsed_diffs.insert(rel);
+        }
+    }
     if let Some(id) = resolve_id {
         let _ = resolve_hunk(&mut app.pending_hunks, id);
         if app.pending_hunks.is_empty() {
@@ -1307,7 +1338,7 @@ fn render_terminal_tab(app: &AppState, ui: &mut Ui) {
         });
 }
 
-fn render_files_tab(app: &AppState, ui: &mut Ui) {
+fn render_files_tab(app: &mut AppState, ui: &mut Ui) {
     let mut agg: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for h in &app.pending_hunks {
         let e = agg.entry(h.file_rel.clone()).or_insert((0, 0));
@@ -1325,32 +1356,75 @@ fn render_files_tab(app: &AppState, ui: &mut Ui) {
         });
         return;
     }
+    let mut reveal_file: Option<String> = None;
+    let mut open_file: Option<String> = None;
     egui::Frame::new()
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             for (file, (add, rem)) in agg {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    draw_icon(ui, Icon::FileCode, 13.0, theme::file_icon_color(&file));
-                    ui.label(
-                        RichText::new(truncate_chars(&file, 34))
-                            .font(theme::code_font(11.5))
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("-{rem}"))
-                                .font(theme::code_font(11.0))
-                                .color(theme::REMOVED),
+                let row_resp = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        draw_icon(ui, Icon::ChevronRight, 11.0, theme::TEXT_MUTED);
+                        draw_icon(ui, Icon::FileCode, 13.0, theme::file_icon_color(&file));
+                        let name_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(truncate_chars(&file, 30))
+                                    .font(theme::code_font(11.5))
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .sense(Sense::click()),
                         );
-                        ui.label(
-                            RichText::new(format!("+{add}"))
-                                .font(theme::code_font(11.0))
-                                .color(theme::SUCCESS),
-                        );
-                    });
-                });
+                        if name_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if name_resp.clicked() {
+                            reveal_file = Some(file.clone());
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if icon_button(
+                                ui,
+                                Icon::Scan,
+                                20.0,
+                                11.0,
+                                Color32::TRANSPARENT,
+                                theme::GLASS_FILL_HOVER,
+                                Stroke::NONE,
+                                theme::TEXT_MUTED,
+                                4.0,
+                            )
+                            .on_hover_text("Open in editor")
+                            .clicked()
+                            {
+                                open_file = Some(file.clone());
+                            }
+                            ui.label(
+                                RichText::new(format!("-{rem}"))
+                                    .font(theme::code_font(11.0))
+                                    .color(theme::REMOVED),
+                            );
+                            ui.label(
+                                RichText::new(format!("+{add}"))
+                                    .font(theme::code_font(11.0))
+                                    .color(theme::SUCCESS),
+                            );
+                        });
+                    })
+                    .response;
+                if row_resp.clicked() {
+                    reveal_file = Some(file.clone());
+                }
                 ui.add_space(6.0);
             }
         });
+    if let Some(rel) = reveal_file {
+        app.collapsed_diffs.remove(&rel);
+        app.focus_right_tab = FocusRightTab::LiveDiff;
+    }
+    if let Some(rel) = open_file {
+        let p = app.root.join(&rel);
+        app.open_file(p);
+        app.agent_focus_mode = false;
+    }
 }

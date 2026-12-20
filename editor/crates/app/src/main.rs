@@ -333,6 +333,11 @@ struct AppState {
     terminal_max: bool,
     show_review_modal: bool,
     show_themes_modal: bool,
+    left_panel_w: f32,
+    right_panel_w: f32,
+    bottom_panel_h: f32,
+    copied_cmd_until: Option<std::time::Instant>,
+    collapsed_diffs: HashSet<String>,
     cmd_history: Vec<String>,
     cmd_hist_idx: Option<usize>,
     agent_fresh: bool,
@@ -453,7 +458,20 @@ impl AppState {
             status_msg: "Ready".to_string(),
             sys_stats,
             sys_stats_active,
-            theme_preset: theme::ThemePreset::Twilight,
+            theme_preset: {
+                let mut p = theme::ThemePreset::Twilight;
+                let args: Vec<String> = std::env::args().collect();
+                for w in args.windows(2) {
+                    if w[0] == "--theme" {
+                        p = match w[1].to_ascii_lowercase().as_str() {
+                            "lagoon" => theme::ThemePreset::Lagoon,
+                            "rosewood" => theme::ThemePreset::Rosewood,
+                            _ => theme::ThemePreset::Twilight,
+                        };
+                    }
+                }
+                p
+            },
             prefill_progress: None,
             git_diff_preview: String::new(),
             recent_projects: Self::load_recent_projects(),
@@ -472,6 +490,11 @@ impl AppState {
             terminal_max: false,
             show_review_modal: false,
             show_themes_modal: false,
+            left_panel_w: theme::LEFT_PANEL_W,
+            right_panel_w: theme::RIGHT_PANEL_W,
+            bottom_panel_h: 155.0,
+            copied_cmd_until: None,
+            collapsed_diffs: HashSet::new(),
             cmd_history: vec!["cargo check -p llm".to_string(), "cargo test --workspace".to_string()],
             cmd_hist_idx: None,
             agent_fresh: false,
@@ -1072,12 +1095,18 @@ impl AppState {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.show_palette = false;
-            self.show_quick_open = false;
-            self.show_goto_line = false;
-            self.show_settings = false;
-            self.dev_tools.open = false;
-            self.agent_focus_mode = false;
+            if self.show_themes_modal {
+                self.show_themes_modal = false;
+            } else if self.show_review_modal {
+                self.show_review_modal = false;
+            } else {
+                self.show_palette = false;
+                self.show_quick_open = false;
+                self.show_goto_line = false;
+                self.show_settings = false;
+                self.dev_tools.open = false;
+                self.agent_focus_mode = false;
+            }
         }
         if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::Z)) {
             self.word_wrap = !self.word_wrap;
@@ -1138,7 +1167,7 @@ impl AppState {
             self.save_active();
         } else if ctx.input(|i| i.key_pressed(Key::B)) {
             self.left_panel_open = !self.left_panel_open;
-        } else if ctx.input(|i| i.key_pressed(Key::J)) {
+        } else if ctx.input(|i| i.key_pressed(Key::J) || i.key_pressed(Key::Backtick)) {
             self.bottom_panel_open = !self.bottom_panel_open;
         } else if shift && ctx.input(|i| i.key_pressed(Key::N)) {
             let root = self.root.clone();
@@ -1992,8 +2021,8 @@ impl eframe::App for AppState {
                             let v = ui.visuals_mut();
                             v.widgets.inactive.weak_bg_fill = theme::RUN_BG;
                             v.widgets.inactive.bg_fill = theme::RUN_BG;
-                            v.widgets.hovered.weak_bg_fill = theme::FOCUS_ACCEPT_BG;
-                            v.widgets.open.weak_bg_fill = theme::FOCUS_ACCEPT_BG;
+                            v.widgets.hovered.weak_bg_fill = self.theme_preset.purple_color();
+                            v.widgets.open.weak_bg_fill = self.theme_preset.purple_color();
                             ui.menu_button(
                                 RichText::new("v")
                                     .font(theme::ui_font(10.0))
@@ -2459,7 +2488,7 @@ impl eframe::App for AppState {
         if show_left {
             let active_path = self.active_tab.map(|i| self.tabs[i].path.clone());
             egui::SidePanel::left("left_panel")
-                .exact_width(theme::LEFT_PANEL_W)
+                .exact_width(self.left_panel_w)
                 .frame(egui::Frame::new().inner_margin(Margin {
                     left: 6,
                     right: 4,
@@ -2467,6 +2496,28 @@ impl eframe::App for AppState {
                     bottom: 6,
                 }))
                 .show(ctx, |ui| {
+                    let pr = ui.max_rect();
+                    let div_r = Rect::from_min_max(
+                        egui::pos2(pr.right() - 2.0, pr.top()),
+                        egui::pos2(pr.right() + 4.0, pr.bottom()),
+                    );
+                    let d_resp =
+                        ui.interact(div_r, ui.id().with("left_resize"), Sense::click_and_drag());
+                    if d_resp.hovered() || d_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [div_r.center_top(), div_r.center_bottom()],
+                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
+                        );
+                    }
+                    if d_resp.dragged() {
+                        let max_w = (ctx.screen_rect().width() * 0.28).max(240.0);
+                        self.left_panel_w = (self.left_panel_w + d_resp.drag_delta().x)
+                            .clamp(180.0, max_w);
+                    }
+                    if d_resp.double_clicked() {
+                        self.left_panel_w = theme::LEFT_PANEL_W;
+                    }
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
 
@@ -3342,7 +3393,7 @@ impl eframe::App for AppState {
         // 7. Right Glass Agent Panel
         if show_right {
             egui::SidePanel::right("right_panel")
-                .exact_width(theme::RIGHT_PANEL_W)
+                .exact_width(self.right_panel_w)
                 .frame(egui::Frame::new().inner_margin(Margin {
                     left: (theme::GAP / 2.0) as i8,
                     right: theme::GAP as i8,
@@ -3350,6 +3401,28 @@ impl eframe::App for AppState {
                     bottom: 4,
                 }))
                 .show(ctx, |ui| {
+                    let pr = ui.max_rect();
+                    let div_r = Rect::from_min_max(
+                        egui::pos2(pr.left() - 5.0, pr.top()),
+                        egui::pos2(pr.left() + 1.0, pr.bottom()),
+                    );
+                    let d_resp =
+                        ui.interact(div_r, ui.id().with("right_resize"), Sense::click_and_drag());
+                    if d_resp.hovered() || d_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [div_r.center_top(), div_r.center_bottom()],
+                            Stroke::new(2.0_f32, self.theme_preset.accent_color()),
+                        );
+                    }
+                    if d_resp.dragged() {
+                        let max_w = (ctx.screen_rect().width() * 0.42).max(360.0);
+                        self.right_panel_w = (self.right_panel_w - d_resp.drag_delta().x)
+                            .clamp(280.0, max_w);
+                    }
+                    if d_resp.double_clicked() {
+                        self.right_panel_w = theme::RIGHT_PANEL_W;
+                    }
                     theme::glass_frame().show(ui, |ui| {
                         ui.set_height(ui.available_height());
                         // Exact Image 2 single-row header: Sparkles | Agent Context Checkpoints   + History
@@ -3702,25 +3775,50 @@ impl eframe::App for AppState {
                                                                         Align::Center,
                                                                     ),
                                                                     |ui| {
+                                                                        let is_copied = self
+                                                                            .copied_cmd_until
+                                                                            .map(|t| {
+                                                                                std::time::Instant::now()
+                                                                                    < t
+                                                                            })
+                                                                            .unwrap_or(false);
                                                                         if icon_button(
                                                                             ui,
-                                                                            Icon::Copy,
+                                                                            if is_copied {
+                                                                                Icon::Check
+                                                                            } else {
+                                                                                Icon::Copy
+                                                                            },
                                                                             18.0,
                                                                             11.0,
                                                                             egui::Color32::TRANSPARENT,
                                                                             theme::GLASS_FILL_HOVER,
                                                                             Stroke::NONE,
-                                                                            theme::TEXT_MUTED,
+                                                                            if is_copied {
+                                                                                theme::SUCCESS
+                                                                            } else {
+                                                                                theme::TEXT_MUTED
+                                                                            },
                                                                             4.0,
                                                                         )
-                                                                        .on_hover_text(
-                                                                            "Copy command",
-                                                                        )
+                                                                        .on_hover_text(if is_copied {
+                                                                            "Copied!"
+                                                                        } else {
+                                                                            "Copy command"
+                                                                        })
                                                                         .clicked()
                                                                         {
                                                                             ctx.copy_text(
                                                                                 perm.command
                                                                                     .clone(),
+                                                                            );
+                                                                            self.copied_cmd_until =
+                                                                                Some(
+                                                                                    std::time::Instant::now()
+                                                                                        + std::time::Duration::from_millis(1500),
+                                                                                );
+                                                                            ctx.request_repaint_after(
+                                                                                std::time::Duration::from_millis(1550),
                                                                             );
                                                                         }
                                                                     },
@@ -3890,7 +3988,7 @@ impl eframe::App for AppState {
                                                                     }),
                                                             )
                                                             .fill(if sel {
-                                                                theme::ACCENT_PILL_BG
+                                                                self.theme_preset.accent_color()
                                                             } else {
                                                                 theme::GLASS_FILL
                                                             })
@@ -3938,7 +4036,7 @@ impl eframe::App for AppState {
                                                             Icon::ArrowUp,
                                                             24.0,
                                                             13.0,
-                                                            theme::ACCENT_PILL_BG,
+                                                            self.theme_preset.accent_color(),
                                                             theme::SUCCESS,
                                                             Stroke::NONE,
                                                             theme::ACCENT_PILL_TEXT,
@@ -4015,7 +4113,7 @@ impl eframe::App for AppState {
                                                         }),
                                                 )
                                                 .fill(if sel {
-                                                    theme::ACCENT_PILL_BG
+                                                    self.theme_preset.accent_color()
                                                 } else {
                                                     theme::GLASS_FILL
                                                 }),
@@ -4119,7 +4217,7 @@ impl eframe::App for AppState {
                     if self.terminal_max {
                         total_h
                     } else {
-                        150.0
+                        self.bottom_panel_h
                     }
                 } else {
                     0.0
@@ -4515,7 +4613,7 @@ impl eframe::App for AppState {
                                                                                     theme::ACCENT_PILL_TEXT,
                                                                                 ),
                                                                         )
-                                                                        .fill(theme::ACCENT_PILL_BG)
+                                                                        .fill(self.theme_preset.accent_color())
                                                                         .stroke(Stroke::NONE),
                                                                     )
                                                                     .clicked()
@@ -4775,7 +4873,7 @@ impl eframe::App for AppState {
                                                         .font(theme::ui_font(11.5))
                                                         .color(theme::FOCUS_ACCEPT_FG),
                                                 )
-                                                .fill(theme::FOCUS_ACCEPT_BG)
+                                                .fill(self.theme_preset.purple_color())
                                                 .stroke(Stroke::NONE)
                                                 .corner_radius(CornerRadius::same(6)),
                                             )
@@ -4812,7 +4910,25 @@ impl eframe::App for AppState {
                 // 6. Bottom Panel (Terminal / Problems / Output)
                 if self.bottom_panel_open {
                     if show_editor {
-                        ui.add_space(theme::GAP);
+                        let (div_r, d_resp) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), theme::GAP.min(8.0)),
+                            Sense::click_and_drag(),
+                        );
+                        if d_resp.hovered() || d_resp.dragged() {
+                            ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+                            ui.painter().line_segment(
+                                [div_r.left_center(), div_r.right_center()],
+                                Stroke::new(2.0_f32, self.theme_preset.accent_color()),
+                            );
+                        }
+                        if d_resp.dragged() {
+                            let max_h = (ctx.screen_rect().height() * 0.55).max(260.0);
+                            self.bottom_panel_h = (self.bottom_panel_h - d_resp.drag_delta().y)
+                                .clamp(115.0, max_h);
+                        }
+                        if d_resp.double_clicked() {
+                            self.bottom_panel_h = 155.0;
+                        }
                     }
                     theme::dark_card_frame()
                         .inner_margin(Margin::symmetric(12, 8))
@@ -5332,6 +5448,9 @@ impl eframe::App for AppState {
                             self.left_panel_open = true;
                             self.right_panel_open = true;
                             self.bottom_panel_open = true;
+                            self.left_panel_w = theme::LEFT_PANEL_W;
+                            self.right_panel_w = theme::RIGHT_PANEL_W;
+                            self.bottom_panel_h = 155.0;
                             self.terminal_max = false;
                             self.split_tab = None;
                             self.left_tab = LeftTab::Files;
@@ -5475,7 +5594,7 @@ impl eframe::App for AppState {
                                     RichText::new("Accept all")
                                         .color(theme::FOCUS_ACCEPT_FG),
                                 )
-                                .fill(theme::FOCUS_ACCEPT_BG),
+                                .fill(self.theme_preset.purple_color()),
                             )
                             .clicked()
                         {
@@ -5567,7 +5686,9 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(AppState::new(root, host_addr, token)))
+            let app = AppState::new(root, host_addr, token);
+            theme::apply_theme_preset(&cc.egui_ctx, app.theme_preset);
+            Ok(Box::new(app))
         }),
     )
 }

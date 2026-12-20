@@ -89,6 +89,7 @@ pub const FOCUS_DIFF_MINUS_BAR: Color32 = Color32::from_rgb(0xF9, 0x75, 0x86);
 pub const TIMELINE_LINE: Color32 = Color32::from_rgb(0x36, 0x39, 0x52);
 pub const RAIL_BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x27);
 pub const RUN_BG: Color32 = Color32::from_rgb(0x74, 0x53, 0xE6); // WCAG AA > 4.5:1 with white
+#[allow(dead_code)]
 pub const FOCUS_ACCEPT_BG: Color32 = Color32::from_rgb(0xA8, 0x8A, 0xFF);
 pub const FOCUS_ACCEPT_FG: Color32 = Color32::from_rgb(0x17, 0x12, 0x25);
 pub const FOCUS_WAIT_BG: Color32 = rgba(0x37, 0x2C, 0x2C, 221);
