@@ -322,6 +322,9 @@ struct AppState {
     show_minimap: bool,
     show_line_numbers: bool,
     dev_tools: dev_tools::DevToolsState,
+    pomo_remaining_s: f64,
+    pomo_running: bool,
+    pomo_last_tick: std::time::Instant,
 }
 
 impl AppState {
@@ -438,7 +441,7 @@ impl AppState {
             status_msg: "Ready".to_string(),
             sys_stats,
             sys_stats_active,
-            theme_preset: theme::ThemePreset::PurpleGlass,
+            theme_preset: theme::ThemePreset::Twilight,
             prefill_progress: None,
             git_diff_preview: String::new(),
             recent_projects: Self::load_recent_projects(),
@@ -449,6 +452,9 @@ impl AppState {
             show_minimap: true,
             show_line_numbers: true,
             dev_tools: dev_tools::DevToolsState::default(),
+            pomo_remaining_s: 25.0 * 60.0,
+            pomo_running: false,
+            pomo_last_tick: std::time::Instant::now(),
         };
 
         if let Some(first) = app
@@ -1083,7 +1089,7 @@ impl AppState {
             }
         } else if shift && ctx.input(|i| i.key_pressed(Key::T)) {
             self.dev_tools.open = !self.dev_tools.open;
-        } else if shift && ctx.input(|i| i.key_pressed(Key::M)) {
+        } else if shift && ctx.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::M)) {
             self.agent_focus_mode = !self.agent_focus_mode;
         } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
             self.right_panel_open = !self.right_panel_open;
@@ -1361,6 +1367,18 @@ impl eframe::App for AppState {
             && self.right_panel_open
             && win_w >= theme::AUTO_COLLAPSE_W;
 
+        if self.pomo_running {
+            let dt = self.pomo_last_tick.elapsed().as_secs_f64();
+            self.pomo_last_tick = std::time::Instant::now();
+            self.pomo_remaining_s = (self.pomo_remaining_s - dt).max(0.0);
+            if self.pomo_remaining_s <= 0.0 {
+                self.pomo_running = false;
+                self.status_msg = "Focus timer complete!".to_string();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        } else {
+            self.pomo_last_tick = std::time::Instant::now();
+        }
         let show_gauges = (show_right && self.right_tab == RightTab::Agent) || self.agent_focus_mode;
         self.sys_stats_active.store(show_gauges, Ordering::Relaxed);
         if self.active_stream_rx.is_some() || self.active_cmd_rx.is_some() {
@@ -1504,6 +1522,65 @@ impl eframe::App for AppState {
                                 if ui.button("Refresh Explorer").clicked() {
                                     ui.close_menu();
                                     self.refresh_workspace();
+                                }
+                            },
+                        );
+
+                        ui.menu_button(
+                            RichText::new("View")
+                                .font(theme::ui_font(12.0))
+                                .color(theme::TEXT_BODY),
+                            |ui| {
+                                if ui.button("Agent Focus       Ctrl+Shift+Space").clicked() {
+                                    ui.close_menu();
+                                    self.agent_focus_mode = !self.agent_focus_mode;
+                                }
+                                if ui.button("Command Palette          Ctrl+K").clicked() {
+                                    ui.close_menu();
+                                    self.show_palette = true;
+                                }
+                                ui.separator();
+                                ui.menu_button("Color Theme", |ui| {
+                                    for preset in [
+                                        theme::ThemePreset::Twilight,
+                                        theme::ThemePreset::Lagoon,
+                                        theme::ThemePreset::Rosewood,
+                                    ] {
+                                        if ui
+                                            .selectable_label(
+                                                self.theme_preset == preset,
+                                                preset.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.theme_preset = preset;
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button("Toggle Sidebar           Ctrl+B").clicked() {
+                                    ui.close_menu();
+                                    self.left_panel_open = !self.left_panel_open;
+                                }
+                                if ui.button("Toggle Terminal          Ctrl+J").clicked() {
+                                    ui.close_menu();
+                                    self.bottom_panel_open = !self.bottom_panel_open;
+                                }
+                                if ui.button("Toggle Agent       Ctrl+Shift+A").clicked() {
+                                    ui.close_menu();
+                                    self.right_panel_open = !self.right_panel_open;
+                                }
+                                if ui.button("Toggle Minimap").clicked() {
+                                    ui.close_menu();
+                                    self.show_minimap = !self.show_minimap;
+                                }
+                                if ui.button("Toggle Word Wrap          Alt+Z").clicked() {
+                                    ui.close_menu();
+                                    self.word_wrap = !self.word_wrap;
+                                    for t in &mut self.tabs {
+                                        t.cached_galley = None;
+                                    }
                                 }
                             },
                         );
@@ -2122,7 +2199,7 @@ impl eframe::App for AppState {
                                 let mut to_open = None;
                                 ScrollArea::vertical()
                                     .id_salt("files_tree")
-                                    .max_height((ui.available_height() - 104.0).max(80.0))
+                                    .max_height((ui.available_height() - 168.0).max(80.0))
                                     .show(ui, |ui| {
                                         for entry in &self.entries {
                                             let depth = entry.rel_path.matches('/').count();
@@ -2319,6 +2396,97 @@ impl eframe::App for AppState {
                                         );
                                     });
                                 }
+                                ui.add_space(6.0);
+                                // Figma Make Focus Timer Card (25:00 Pomodoro)
+                                let total_s = self.pomo_remaining_s.ceil() as u64;
+                                let mins = total_s / 60;
+                                let secs = total_s % 60;
+                                let frac = (1.0 - (self.pomo_remaining_s / (25.0 * 60.0)))
+                                    .clamp(0.0, 1.0) as f32;
+                                egui::Frame::new()
+                                    .fill(theme::DARK_CODE_BOX)
+                                    .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Focus")
+                                                    .font(theme::ui_font(10.5))
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{mins:02}:{secs:02}"))
+                                                            .font(theme::code_font(13.0))
+                                                            .strong()
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        let (br, _) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), 4.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            br,
+                                            CornerRadius::same(2),
+                                            theme::PROGRESS_TRACK,
+                                        );
+                                        if frac > 0.005 {
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_size(
+                                                    br.min,
+                                                    egui::vec2((br.width() * frac).max(3.0), 4.0),
+                                                ),
+                                                CornerRadius::same(2),
+                                                theme::ACCENT,
+                                            );
+                                        }
+                                        ui.add_space(5.0);
+                                        ui.horizontal(|ui| {
+                                            let lbl = if self.pomo_running {
+                                                "Pause"
+                                            } else {
+                                                "Start"
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(lbl)
+                                                            .font(theme::ui_font(10.0))
+                                                            .color(theme::ACCENT_PILL_TEXT),
+                                                    )
+                                                    .fill(theme::ACCENT_PILL_BG)
+                                                    .corner_radius(CornerRadius::same(5)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.pomo_running = !self.pomo_running;
+                                                self.pomo_last_tick = std::time::Instant::now();
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Reset")
+                                                            .font(theme::ui_font(10.0))
+                                                            .color(theme::TEXT_BODY),
+                                                    )
+                                                    .fill(theme::GLASS_FILL_STRONG)
+                                                    .corner_radius(CornerRadius::same(5)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.pomo_running = false;
+                                                self.pomo_remaining_s = 25.0 * 60.0;
+                                            }
+                                        });
+                                    });
                             }
                             LeftTab::Search => {
                                 ui.add(
@@ -4048,9 +4216,9 @@ impl eframe::App for AppState {
                     ui.label("Theme");
                     ui.horizontal(|ui| {
                         for preset in [
-                            theme::ThemePreset::PurpleGlass,
-                            theme::ThemePreset::DarkPlus,
-                            theme::ThemePreset::CleanLight,
+                            theme::ThemePreset::Twilight,
+                            theme::ThemePreset::Lagoon,
+                            theme::ThemePreset::Rosewood,
                         ] {
                             let sel = self.theme_preset == preset;
                             if ui.selectable_label(sel, preset.label()).clicked() {

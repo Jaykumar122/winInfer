@@ -87,7 +87,6 @@ fn render_header(app: &mut AppState, ui: &mut Ui, show_gauge_labels: bool) -> bo
         .filter(|s| s.state == StepState::Done)
         .count();
     let total_steps = app.plan_steps.len().max(1);
-    let progress = done_steps as f32 / total_steps as f32;
 
     let (status_text, status_dot) = match app.agent_status {
         AgentStatus::Waiting => ("Waiting for approval", theme::WARNING),
@@ -169,22 +168,31 @@ fn render_header(app: &mut AppState, ui: &mut Ui, show_gauge_labels: bool) -> bo
                     .color(theme::TEXT_MUTED_62),
             );
 
-            // Line 3: 4px progress bar + "3 / 5 steps"
+            // Line 3: 5-segment Figma Make progress meter + "3 of 5 steps"
             left_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let step_lbl = format!("{done_steps} / {} steps", app.plan_steps.len());
-                let bar_w = (left_w - 78.0).max(60.0);
+                let step_lbl = format!("{done_steps} of {} steps", app.plan_steps.len());
+                let seg_count = total_steps.max(1);
+                let bar_w = (left_w - 88.0).max(60.0);
+                let seg_gap = 4.0_f32;
+                let seg_w = ((bar_w - seg_gap * (seg_count.saturating_sub(1) as f32))
+                    / seg_count as f32)
+                    .max(6.0);
                 let (bar_r, _) = ui.allocate_exact_size(egui::vec2(bar_w, 6.0), Sense::hover());
-                let track_r = Rect::from_center_size(bar_r.center(), egui::vec2(bar_w, 4.0));
-                ui.painter()
-                    .rect_filled(track_r, CornerRadius::same(2), theme::PROGRESS_TRACK);
-                if progress > 0.005 {
-                    let fill_r = Rect::from_min_size(
-                        track_r.min,
-                        egui::vec2((bar_w * progress).max(4.0), 4.0),
+                for s_idx in 0..seg_count {
+                    let sx = bar_r.left() + s_idx as f32 * (seg_w + seg_gap);
+                    let seg_r = Rect::from_min_size(
+                        egui::pos2(sx, bar_r.center().y - 2.0),
+                        egui::vec2(seg_w, 4.0),
                     );
-                    ui.painter()
-                        .rect_filled(fill_r, CornerRadius::same(2), theme::SUCCESS);
+                    let col = if s_idx < done_steps {
+                        theme::SUCCESS
+                    } else if s_idx == done_steps && app.agent_status == AgentStatus::Waiting {
+                        theme::WARNING
+                    } else {
+                        theme::PROGRESS_TRACK
+                    };
+                    ui.painter().rect_filled(seg_r, CornerRadius::same(2), col);
                 }
                 ui.label(
                     RichText::new(step_lbl)
