@@ -948,6 +948,9 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
         if (!st.is_ok()) {
             return st;
         }
+        if (cuda_kick_c065_enabled()) {
+            (void)cudaStreamQuery(stream);
+        }
         st = synchronize();
         if (!st.is_ok()) {
             return st;

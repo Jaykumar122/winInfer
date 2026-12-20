@@ -151,6 +151,13 @@ Qwen4Engine::~Qwen4Engine() {
 Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
                          const EngineConfig& cfg) {
     const auto t_start = std::chrono::steady_clock::now();
+    auto t_stage = std::chrono::steady_clock::now();
+    auto log_stage = [&](const char* name) {
+        const auto now = std::chrono::steady_clock::now();
+        diag::Logger::instance().log(diag::LogLevel::Info, "Runtime",
+            std::string("load stage ") + name + ": " + std::to_string(elapsed_ms(t_stage)) + " ms");
+        t_stage = now;
+    };
     cfg_ = cfg;
 
     auto ms_res = GgufModelSet::open(shard_paths);
@@ -170,6 +177,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         return tok_res.status();
     }
     tokenizer_ = std::move(tok_res.value());
+    log_stage("open+metadata+tokenizer");
 
     // Map shards lazily in 64-bit virtual address space (budget=0 => OS demand-paging)
     auto map_res = MappedModelLoader::open(model_set_, 0);
@@ -182,6 +190,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     if (!val_st.is_ok()) {
         return val_st;
     }
+    log_stage("resolve_tensors");
 
     // Open PlePager on the backing shard for per_layer_token_embd.weight (10.73 GiB IQ4_NL)
     if (const GgufTensorInfo* ple_info = model_set_.find_tensor("per_layer_token_embd.weight")) {
@@ -207,6 +216,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
             return pst;
         }
     }
+    log_stage("ple_pager");
 
     // Initialize CPU ThreadPool
     pool_ = std::make_unique<cpu::ThreadPool>(cfg_.num_threads, cfg_.pin_physical_cores);
@@ -246,6 +256,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     }
     scheduler_ = std::make_unique<scheduler::HybridScheduler>();
     scheduler_->set_cuda_backend(cuda_.get());
+    log_stage("pools+hypercache+cuda_init");
     if (cuda_ && cuda_->is_available()) {
         upload_selected_gpu_tensors();
 #ifdef WININFER_ENABLE_CUDA
@@ -284,7 +295,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
                         lr.ssm_dt_bias,
                         lr.ssm_norm);
                 }
-                if (ok) {
+                if (ok && gdn->finish_uploads()) {
                     gdn->mark_ready();
                     diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
                         "GpuDeltaNet C064 ready: " + std::to_string(dn_count) + " layers (" +
@@ -301,6 +312,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
         }
 #endif
     }
+    log_stage("gpu_upload");
 
     // Allocate layer states
     kv_hierarchy_.shutdown();
@@ -389,6 +401,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
             if (!st.is_ok()) return st;
         }
     }
+    log_stage("state_alloc");
 
     // Allocate reusable scratch buffers
     const u32 hs = qwen_cfg_.hidden_size;
@@ -489,12 +502,14 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
     } else {
         moe_ws_.predictor = nullptr;
     }
+    log_stage("scratch+moe+expert");
 
     if (!cfg_.mtp_model_path.empty()) {
         Status mst = load_mtp(cfg_.mtp_model_path);
         if (!mst.is_ok()) {
             return mst;
         }
+        log_stage("mtp_load");
     }
 
     if (!cfg_.dflash2_model_path.empty()) {
@@ -518,6 +533,7 @@ Status Qwen4Engine::load(const std::vector<std::filesystem::path>& shard_paths,
             allocate_mtp_checkpoints(dcfg.block_size);
         }
         dflash2_loaded_ = true;
+        log_stage("dflash_load");
     }
 
     diag::Logger::instance().log(diag::LogLevel::Info, "Runtime",
@@ -678,22 +694,30 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         }
     }
 
-    // Campaign 053 F1 / C054 Part 0f: default-ON prefault of routed-expert & dense tensors
-    // (opt-out via WININFER_PREFAULT_C053=0; skips if free physical RAM < 20 GiB).
+    // Campaign 053 F1 / C054 Part 0f: prefault routed-expert & dense tensors.
+    // Enable with WININFER_PREFAULT_C053=1. Uses a dynamic RAM budget leaving 2.5 GiB OS headroom
+    // so IDE + browser sessions still prefault hot experts instead of falling off a 20 GiB cliff.
     const char* pf_env = std::getenv("WININFER_PREFAULT_C053");
-    const bool pf_enabled = (pf_env == nullptr || pf_env[0] != '0');
+    const bool pf_enabled = (pf_env != nullptr && pf_env[0] == '1');
+    u64 pf_budget_bytes = UINT64_MAX;
     bool pf_has_headroom = true;
 #ifdef _WIN32
     if (pf_enabled) {
         MEMORYSTATUSEX mem{};
         mem.dwLength = sizeof(mem);
         if (GlobalMemoryStatusEx(&mem)) {
-            constexpr u64 kMinFreeForPrefault = 20ULL * 1024ULL * 1024ULL * 1024ULL;
-            if (static_cast<u64>(mem.ullAvailPhys) < kMinFreeForPrefault) {
+            constexpr u64 kOsReserveBytes = 4096ULL * 1024ULL * 1024ULL;
+            const u64 avail = static_cast<u64>(mem.ullAvailPhys);
+            if (avail <= kOsReserveBytes) {
                 pf_has_headroom = false;
                 diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1",
                     "Skipping prefault: free physical RAM " +
-                    std::to_string(mem.ullAvailPhys / (1024ULL * 1024ULL)) + " MiB < 20480 MiB safety floor");
+                    std::to_string(avail / (1024ULL * 1024ULL)) + " MiB <= 4096 MiB OS reserve");
+            } else {
+                pf_budget_bytes = avail - kOsReserveBytes;
+                diag::Logger::instance().log(diag::LogLevel::Info, "C053-F1",
+                    "Prefault budget: " + std::to_string(pf_budget_bytes / (1024ULL * 1024ULL)) +
+                    " MiB (free=" + std::to_string(avail / (1024ULL * 1024ULL)) + " MiB, reserve=4096 MiB)");
             }
         }
     }
@@ -703,17 +727,19 @@ Status Qwen4Engine::resolve_and_validate_tensors() {
         u64 total_bytes = 0;
         u64 sink = 0;
         auto prefault_span = [&](const u8* ptr, u64 bytes) {
-            if (ptr == nullptr || bytes == 0) return;
+            if (ptr == nullptr || bytes == 0 || total_bytes >= pf_budget_bytes) return;
+            const u64 rem = pf_budget_bytes - total_bytes;
+            const u64 touch_bytes = (bytes < rem) ? bytes : rem;
 #ifdef _WIN32
             WIN32_MEMORY_RANGE_ENTRY entry{};
             entry.VirtualAddress = const_cast<u8*>(ptr);
-            entry.NumberOfBytes = static_cast<SIZE_T>(bytes);
+            entry.NumberOfBytes = static_cast<SIZE_T>(touch_bytes);
             (void)PrefetchVirtualMemory(GetCurrentProcess(), 1, &entry, 0);
 #endif
-            for (u64 off = 0; off < bytes; off += 4096ULL) {
+            for (u64 off = 0; off < touch_bytes; off += 4096ULL) {
                 sink += ptr[off];
             }
-            total_bytes += bytes;
+            total_bytes += touch_bytes;
         };
         auto prefault_ref = [&](const TensorViewRef& ref) {
             if (ref.data != nullptr && ref.byte_size > 0) {
@@ -765,6 +791,11 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
     }
     u64 uploaded_bytes = 0;
     u32 uploaded_count = 0;
+    struct PendingUpload {
+        TensorViewRef* ref = nullptr;
+        cuda::VramAllocation alloc{};
+    };
+    std::vector<PendingUpload> pending_uploads;
     auto try_upload = [&](TensorViewRef& ref) -> bool {
         if (ref.data == nullptr || ref.byte_size == 0 || ref.vram.ptr != nullptr) {
             return false;
@@ -780,14 +811,40 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         if (!alloc_res.is_ok()) {
             return false;
         }
-        Status cp = cuda_->copy_h2d_sync(alloc_res.value().ptr, ref.data, ref.byte_size);
+        // Queue H2D copies asynchronously on the backend stream and synchronize once
+        // after all uploads, avoiding a full event/sync round-trip per tensor.
+        Status cp = cuda_->copy_h2d_async(alloc_res.value().ptr, ref.data, ref.byte_size);
         if (!cp.is_ok()) {
             cuda_->free_vram(alloc_res.value());
             return false;
         }
         ref.vram = alloc_res.value();
+        pending_uploads.push_back(PendingUpload{&ref, alloc_res.value()});
         uploaded_bytes += ref.byte_size;
         ++uploaded_count;
+        return true;
+    };
+    auto flush_uploads = [&]() -> bool {
+        if (pending_uploads.empty()) return true;
+        Status sync_st = cuda_->synchronize();
+        if (!sync_st.is_ok()) {
+            for (auto& p : pending_uploads) {
+                cuda_->free_vram(p.alloc);
+                p.ref->vram = cuda::VramAllocation{};
+            }
+            for (auto& lr : layer_refs_) {
+                lr.moe.shared_gate_vram = cuda::VramAllocation{};
+                lr.moe.shared_up_vram = cuda::VramAllocation{};
+                lr.moe.shared_down_vram = cuda::VramAllocation{};
+            }
+            pending_uploads.clear();
+            uploaded_bytes = 0;
+            uploaded_count = 0;
+            diag::Logger::instance().log(diag::LogLevel::Warn, "CUDA",
+                "Async GPU tensor upload failed: " + sync_st.to_string());
+            return false;
+        }
+        pending_uploads.clear();
         return true;
     };
 
@@ -834,6 +891,7 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
                 try_upload(lr.attn_v);
             }
         }
+        if (!flush_uploads()) return;
         std::string mode = c062_shared ? "C062_LMHEAD_SHARED" : "C057_LMHEAD_ONLY";
         if (c066_hc) mode += "+C066_HC";
         if (c066_attn) mode += "+C066_ATTN";
@@ -851,6 +909,7 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         for (auto& lr : layer_refs_) {
             try_upload(lr.attn_q);
         }
+        if (!flush_uploads()) return;
         diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
             "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
             std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
@@ -903,6 +962,7 @@ void Qwen4Engine::upload_selected_gpu_tensors() {
         }
     }
 
+    if (!flush_uploads()) return;
     diag::Logger::instance().log(diag::LogLevel::Info, "CUDA",
         "Uploaded " + std::to_string(uploaded_count) + " resident tensors (" +
         std::to_string(uploaded_bytes / (1024ULL * 1024ULL)) + " MiB / budget " +
@@ -931,6 +991,226 @@ void Qwen4Engine::reset_state() {
     token_history_.clear();
     std::fill(ple_conv_buf_.begin(), ple_conv_buf_.end(), 0.0f);
     ple_conv_pos_ = 0;
+    gpu_dn_states_synced_ = false;
+    cpu_ops_ = 0;
+    gpu_ops_ = 0;
+    active_profile_ = RuntimeProfile{};
+    profiling_decode_phase_ = false;
+    moe_ws_.reset_profile_timers();
+    moe_ws_.profile_timing = false;
+}
+
+void Qwen4Engine::clear_prefix_snapshot() {
+    prefix_snapshot_ = SessionPrefixSnapshot{};
+}
+
+bool Qwen4Engine::prefix_snapshot_usable(const std::string& session_key,
+                                         const std::vector<u32>& prompt_ids,
+                                         bool track_mtp_prefill) const {
+    if (session_key.empty() || !prefix_snapshot_.valid) return false;
+    if (prefix_snapshot_.session_key != session_key) return false;
+    if (dflash2_loaded_ || kv_hierarchy_.is_initialized()) return false;
+    if (prefix_snapshot_.mtp_valid != track_mtp_prefill) return false;
+    const u32 boundary = prefix_snapshot_.boundary;
+    if (boundary == 0 || boundary > prompt_ids.size() || boundary >= prompt_ids.size()) return false;
+    if (prefix_snapshot_.prompt_ids.size() < boundary) return false;
+    if (prefix_snapshot_.kv.size() != layer_refs_.size()) return false;
+    if (prefix_snapshot_.deltanet.size() != layer_refs_.size()) return false;
+    if (prefix_snapshot_.streams.size() != static_cast<size_t>(qwen_cfg_.hc_count) * qwen_cfg_.hidden_size) return false;
+    if (prefix_snapshot_.token_history.size() != boundary) return false;
+    for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+        if (!qwen_cfg_.is_full_attention_layer(l)) continue;
+        const auto& src = kv_states_[l];
+        const auto& sn = prefix_snapshot_.kv[l];
+        if (sn.seq_len != boundary) return false;
+        if (src.num_kv_heads != sn.num_kv_heads || src.head_dim != sn.head_dim) return false;
+        if (src.indexer_kv_heads != sn.indexer_kv_heads || src.indexer_head_dim != sn.indexer_head_dim) return false;
+        const size_t kv_need = static_cast<size_t>(boundary) * src.num_kv_heads * src.head_dim;
+        if (sn.k_cache.size() < kv_need || sn.v_cache.size() < kv_need) return false;
+        if (src.indexer_kv_heads > 0 && src.indexer_head_dim > 0) {
+            const size_t idx_need = static_cast<size_t>(boundary) * src.indexer_kv_heads * src.indexer_head_dim;
+            if (sn.indexer_k_cache.size() < idx_need) return false;
+        }
+    }
+    if (track_mtp_prefill) {
+        if (!mtp_loaded_) return false;
+        const u32 mtp_need = (boundary > 0) ? (boundary - 1u) : 0u;
+        if (prefix_snapshot_.mtp_kv.seq_len != mtp_need) return false;
+        const size_t kv_need = static_cast<size_t>(mtp_need) * mtp_kv_state_.num_kv_heads * mtp_kv_state_.head_dim;
+        if (prefix_snapshot_.mtp_kv.k_cache.size() < kv_need || prefix_snapshot_.mtp_kv.v_cache.size() < kv_need) return false;
+        if (mtp_kv_state_.indexer_kv_heads > 0 && mtp_kv_state_.indexer_head_dim > 0) {
+            const size_t idx_need = static_cast<size_t>(mtp_need) * mtp_kv_state_.indexer_kv_heads * mtp_kv_state_.indexer_head_dim;
+            if (prefix_snapshot_.mtp_kv.indexer_k_cache.size() < idx_need) return false;
+        }
+    }
+    return true;
+}
+
+u32 Qwen4Engine::prefix_snapshot_reuse_len(const std::vector<u32>& prompt_ids) const {
+    const u32 boundary = prefix_snapshot_.boundary;
+    if (boundary == 0 || boundary >= prompt_ids.size()) return 0;
+    if (prefix_snapshot_.prompt_ids.size() < boundary) return 0;
+    const size_t lim = (std::min)(prefix_snapshot_.prompt_ids.size(), prompt_ids.size());
+    size_t lcp = 0;
+    while (lcp < lim && prefix_snapshot_.prompt_ids[lcp] == prompt_ids[lcp]) {
+        ++lcp;
+    }
+    return (lcp >= boundary) ? boundary : 0;
+}
+
+void Qwen4Engine::capture_prefix_snapshot_trunk(SessionPrefixSnapshot& snap,
+                                                const std::string& session_key,
+                                                const std::vector<u32>& prompt_ids,
+                                                u32 boundary,
+                                                bool mtp_valid) {
+    snap = SessionPrefixSnapshot{};
+    if (boundary == 0 || boundary >= prompt_ids.size()) return;
+    if (token_history_.size() != boundary) return;
+    const u32 hc_dim = qwen_cfg_.hc_count * qwen_cfg_.hidden_size;
+    if (streams_.size() < hc_dim) return;
+
+    snap.session_key = session_key;
+    snap.prompt_ids = prompt_ids;
+    snap.boundary = boundary;
+    snap.mtp_valid = mtp_valid;
+    snap.token_history = token_history_;
+    snap.ple_conv_buf = ple_conv_buf_;
+    snap.ple_conv_pos = ple_conv_pos_;
+    snap.streams.assign(streams_.begin(), streams_.begin() + hc_dim);
+    snap.deltanet.resize(qwen_cfg_.num_hidden_layers);
+    snap.kv.resize(qwen_cfg_.num_hidden_layers);
+
+    for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+        if (qwen_cfg_.is_full_attention_layer(l)) {
+            const auto& src = kv_states_[l];
+            auto& dst = snap.kv[l];
+            dst.seq_len = boundary;
+            dst.num_kv_heads = src.num_kv_heads;
+            dst.head_dim = src.head_dim;
+            dst.indexer_kv_heads = src.indexer_kv_heads;
+            dst.indexer_head_dim = src.indexer_head_dim;
+            const size_t kv_need = static_cast<size_t>(boundary) * src.num_kv_heads * src.head_dim;
+            if (src.k_cache.size() < kv_need || src.v_cache.size() < kv_need) return;
+            dst.k_cache.assign(src.k_cache.begin(), src.k_cache.begin() + static_cast<std::ptrdiff_t>(kv_need));
+            dst.v_cache.assign(src.v_cache.begin(), src.v_cache.begin() + static_cast<std::ptrdiff_t>(kv_need));
+            if (src.indexer_kv_heads > 0 && src.indexer_head_dim > 0) {
+                const size_t idx_need = static_cast<size_t>(boundary) * src.indexer_kv_heads * src.indexer_head_dim;
+                if (src.indexer_k_cache.size() < idx_need) return;
+                dst.indexer_k_cache.assign(
+                    src.indexer_k_cache.begin(),
+                    src.indexer_k_cache.begin() + static_cast<std::ptrdiff_t>(idx_need));
+            }
+        } else {
+            const auto& src = deltanet_states_[l];
+            auto& dst = snap.deltanet[l];
+            dst.conv_buffer = src.conv_buffer;
+            dst.recurrent_state = src.recurrent_state;
+            dst.conv_pos = src.conv_pos;
+            dst.step_count = src.step_count;
+        }
+    }
+    snap.valid = true;
+}
+
+void Qwen4Engine::capture_prefix_snapshot_mtp(SessionPrefixSnapshot& snap, u32 boundary) {
+    if (boundary == 0) return;
+    snap.mtp_kv = KvCacheSnapshot{};
+    if (!mtp_loaded_) {
+        snap.mtp_valid = false;
+        return;
+    }
+    const u32 count = (boundary > 0) ? (boundary - 1u) : 0u;
+    const auto& src = mtp_kv_state_;
+    auto& dst = snap.mtp_kv;
+    dst.seq_len = count;
+    dst.num_kv_heads = src.num_kv_heads;
+    dst.head_dim = src.head_dim;
+    dst.indexer_kv_heads = src.indexer_kv_heads;
+    dst.indexer_head_dim = src.indexer_head_dim;
+    if (src.seq_len < count) {
+        snap.mtp_valid = false;
+        return;
+    }
+    const size_t kv_need = static_cast<size_t>(count) * src.num_kv_heads * src.head_dim;
+    if (src.k_cache.size() < kv_need || src.v_cache.size() < kv_need) {
+        snap.mtp_valid = false;
+        return;
+    }
+    dst.k_cache.assign(src.k_cache.begin(), src.k_cache.begin() + static_cast<std::ptrdiff_t>(kv_need));
+    dst.v_cache.assign(src.v_cache.begin(), src.v_cache.begin() + static_cast<std::ptrdiff_t>(kv_need));
+    if (src.indexer_kv_heads > 0 && src.indexer_head_dim > 0) {
+        const size_t idx_need = static_cast<size_t>(count) * src.indexer_kv_heads * src.indexer_head_dim;
+        if (src.indexer_k_cache.size() < idx_need) {
+            snap.mtp_valid = false;
+            return;
+        }
+        dst.indexer_k_cache.assign(
+            src.indexer_k_cache.begin(),
+            src.indexer_k_cache.begin() + static_cast<std::ptrdiff_t>(idx_need));
+    }
+}
+
+void Qwen4Engine::restore_prefix_snapshot() {
+    const auto& snap = prefix_snapshot_;
+    const u32 boundary = snap.boundary;
+    for (u32 l = 0; l < qwen_cfg_.num_hidden_layers; ++l) {
+        if (qwen_cfg_.is_full_attention_layer(l)) {
+            auto& dst = kv_states_[l];
+            const auto& src = snap.kv[l];
+            const size_t kv_need = static_cast<size_t>(boundary) * dst.num_kv_heads * dst.head_dim;
+            if (kv_need > 0 && dst.k_cache.size() >= kv_need && src.k_cache.size() >= kv_need) {
+                std::memcpy(dst.k_cache.data(), src.k_cache.data(), kv_need * sizeof(f32));
+                std::memcpy(dst.v_cache.data(), src.v_cache.data(), kv_need * sizeof(f32));
+            }
+            if (dst.indexer_kv_heads > 0 && dst.indexer_head_dim > 0) {
+                const size_t idx_need = static_cast<size_t>(boundary) * dst.indexer_kv_heads * dst.indexer_head_dim;
+                if (idx_need > 0 && dst.indexer_k_cache.size() >= idx_need && src.indexer_k_cache.size() >= idx_need) {
+                    std::memcpy(dst.indexer_k_cache.data(), src.indexer_k_cache.data(), idx_need * sizeof(f32));
+                }
+            }
+            dst.seq_len = boundary;
+        } else {
+            auto& dst = deltanet_states_[l];
+            const auto& src = snap.deltanet[l];
+            if (dst.conv_buffer.size() == src.conv_buffer.size()) {
+                std::memcpy(dst.conv_buffer.data(), src.conv_buffer.data(), dst.conv_buffer.size() * sizeof(f32));
+            }
+            if (dst.recurrent_state.size() == src.recurrent_state.size()) {
+                std::memcpy(dst.recurrent_state.data(), src.recurrent_state.data(), dst.recurrent_state.size() * sizeof(f32));
+            }
+            dst.conv_pos = src.conv_pos;
+            dst.step_count = src.step_count;
+        }
+    }
+    if (kv_hierarchy_.is_initialized()) {
+        (void)kv_hierarchy_.truncate(0);
+    }
+    token_history_ = snap.token_history;
+    if (ple_conv_buf_.size() == snap.ple_conv_buf.size()) {
+        ple_conv_buf_ = snap.ple_conv_buf;
+    }
+    ple_conv_pos_ = snap.ple_conv_pos;
+    if (streams_.size() == snap.streams.size()) {
+        streams_ = snap.streams;
+    }
+    if (mtp_loaded_) {
+        auto& dst = mtp_kv_state_;
+        const auto& src = snap.mtp_kv;
+        dst.seq_len = src.seq_len;
+        const size_t kv_need = static_cast<size_t>(src.seq_len) * dst.num_kv_heads * dst.head_dim;
+        if (kv_need > 0 && dst.k_cache.size() >= kv_need && src.k_cache.size() >= kv_need) {
+            std::memcpy(dst.k_cache.data(), src.k_cache.data(), kv_need * sizeof(f32));
+            std::memcpy(dst.v_cache.data(), src.v_cache.data(), kv_need * sizeof(f32));
+        }
+        if (dst.indexer_kv_heads > 0 && dst.indexer_head_dim > 0) {
+            const size_t idx_need = static_cast<size_t>(src.seq_len) * dst.indexer_kv_heads * dst.indexer_head_dim;
+            if (idx_need > 0 && dst.indexer_k_cache.size() >= idx_need && src.indexer_k_cache.size() >= idx_need) {
+                std::memcpy(dst.indexer_k_cache.data(), src.indexer_k_cache.data(), idx_need * sizeof(f32));
+            }
+        }
+    }
+    if (expert_predictor_.active()) expert_predictor_.reset();
+    if (expert_cache_.enabled()) expert_cache_.reset();
     gpu_dn_states_synced_ = false;
     cpu_ops_ = 0;
     gpu_ops_ = 0;
@@ -1136,12 +1416,14 @@ Status Qwen4Engine::load_mtp(const std::filesystem::path& mtp_path) {
 
     // Optionally upload MTP LM head & QSA tensors if VRAM budget remains
     if (cuda_ && cuda_->is_available()) {
+        std::vector<TensorViewRef*> uploaded_mtp;
         auto try_up_mtp = [&](TensorViewRef& r) {
             if (r.data && r.byte_size > 0 && !r.vram.ptr && cuda_->can_allocate_vram(r.byte_size)) {
                 auto a = cuda_->allocate_vram(r.byte_size);
                 if (a.is_ok()) {
-                    if (cuda_->copy_h2d_sync(a.value().ptr, r.data, r.byte_size).is_ok()) {
+                    if (cuda_->copy_h2d_async(a.value().ptr, r.data, r.byte_size).is_ok()) {
                         r.vram = a.value();
+                        uploaded_mtp.push_back(&r);
                     } else {
                         cuda_->free_vram(a.value());
                     }
@@ -1156,6 +1438,15 @@ Status Qwen4Engine::load_mtp(const std::filesystem::path& mtp_path) {
         if (!c057_targeted) {
             try_up_mtp(lr.attn_q);
             try_up_mtp(lr.attn_output);
+        }
+        if (!uploaded_mtp.empty()) {
+            Status sync_st = cuda_->synchronize();
+            if (!sync_st.is_ok()) {
+                for (TensorViewRef* r : uploaded_mtp) {
+                    cuda_->free_vram(r->vram);
+                    r->vram = cuda::VramAllocation{};
+                }
+            }
         }
     }
 
@@ -2176,7 +2467,18 @@ Status Qwen4Engine::forward_tokens_batch(
                 norm_token(m);
             }
         }
-        Status st = gemm_tensor_ref(down_ref, hc_xn_batch_.data(), hc_down_batch_.data(), batch_m, down_rows, hc_dim);
+        // Prefill-only GPU HC (Campaign E2 Part 3a): use VRAM-resident HC projections for
+        // prefill chunks (batch_m >= 16) to cut TTFT, and keep CPU AVX2 for decode (batch_m < 16)
+        // to avoid synchronous WDDM H2D/D2H roundtrips per verify step.
+        auto run_hc_gemm = [&](const TensorViewRef& ref, const f32* x_ptr, f32* y_ptr, u32 rows, u32 cols) -> Status {
+            if (batch_m < 16u) {
+                cpu_ops_ += batch_m;
+                return cpu::gemm_quant_avx2_ex(
+                    *pool_, ref.type_id, ref.data, x_ptr, y_ptr, batch_m, rows, cols, cfg_.gemm_config, nullptr);
+            }
+            return gemm_tensor_ref(ref, x_ptr, y_ptr, batch_m, rows, cols);
+        };
+        Status st = run_hc_gemm(down_ref, hc_xn_batch_.data(), hc_down_batch_.data(), down_rows, hc_dim);
         if (!st.is_ok()) return st;
 
         auto silu_token = [&](u32 m) {
@@ -2204,7 +2506,7 @@ Status Qwen4Engine::forward_tokens_batch(
                 std::memmove(dst, src, lr * sizeof(f32));
             }
         }
-        st = gemm_tensor_ref(up_ref, hc_down_batch_.data(), hc_gate_batch_.data(), batch_m, hc_dim, lr);
+        st = run_hc_gemm(up_ref, hc_down_batch_.data(), hc_gate_batch_.data(), hc_dim, lr);
         if (!st.is_ok()) return st;
 
         auto accum_token = [&](u32 m) {
@@ -2544,9 +2846,13 @@ Result<std::string> Qwen4Engine::generate(
     u32 max_new_tokens,
     const sampler::SamplerConfig& sampling,
     GenerationStats& out_stats,
-    const std::function<void(const std::string&)>& on_token) {
+    const std::function<void(const std::string&)>& on_token,
+    const std::string& session_key,
+    const std::function<void(u32 prompt_tokens, u32 reused_tokens, u32 prefill_tokens)>& on_started,
+    const std::function<void(u32 done, u32 total)>& on_prefill_progress,
+    const std::function<bool()>& should_cancel,
+    bool prefill_only) {
 
-    reset_state();
     out_stats = GenerationStats{};
 
     const std::string formatted = cfg_.raw_prompt ? prompt : tokenizer_.format_chatml({{"user", prompt}}, true);
@@ -2556,13 +2862,77 @@ Result<std::string> Qwen4Engine::generate(
     }
     out_stats.prompt_tokens = static_cast<u32>(prompt_ids.size());
 
+    if (prompt_ids.size() >= static_cast<size_t>(cfg_.max_seq_len)) {
+        return Status::error(StatusCode::InvalidArgument,
+            "Prompt length " + std::to_string(prompt_ids.size()) +
+            " tokens exceeds max_seq_len " + std::to_string(cfg_.max_seq_len));
+    }
+    const u32 available_new = cfg_.max_seq_len - static_cast<u32>(prompt_ids.size());
+    if (max_new_tokens > available_new) {
+        max_new_tokens = available_new;
+        out_stats.truncated_by_context = true;
+    }
+
+    const bool track_mtp_prefill = mtp_loaded_ && (sampling.temperature <= 0.0f) && (prompt_ids.size() > 1u);
+    const bool prefix_cache_allowed = !session_key.empty() && !dflash2_loaded_ &&
+        !kv_hierarchy_.is_initialized();
+    u32 reused_tokens = 0;
+    if (prefix_cache_allowed && prefix_snapshot_usable(session_key, prompt_ids, track_mtp_prefill)) {
+        reused_tokens = prefix_snapshot_reuse_len(prompt_ids);
+    }
+    if (reused_tokens > 0) {
+        restore_prefix_snapshot();
+    } else {
+        reset_state();
+    }
+    const std::vector<f32> restored_prefix_streams = (reused_tokens > 0) ? streams_ : std::vector<f32>{};
+    out_stats.reused_tokens = reused_tokens;
+    out_stats.prefill_tokens = static_cast<u32>(prompt_ids.size()) - reused_tokens;
+    if (on_started) on_started(out_stats.prompt_tokens, out_stats.reused_tokens, out_stats.prefill_tokens);
+    if (should_cancel && should_cancel()) {
+        out_stats.cancelled = true;
+        out_stats.finish_reason = "cancelled";
+        return std::string();
+    }
+
+    u32 snapshot_boundary = 0;
+    if (prefix_cache_allowed) {
+        if (!im_start_resolved_) {
+            auto found = tokenizer_.find_token_id("<|im_start|>");
+            im_start_found_ = found.has_value();
+            im_start_token_id_ = found ? *found : 0u;
+            im_start_resolved_ = true;
+        }
+        if (im_start_found_) {
+            u32 last_im_start = UINT32_MAX;
+            for (size_t i = prompt_ids.size(); i-- > 0;) {
+                if (prompt_ids[i] == im_start_token_id_) {
+                    last_im_start = static_cast<u32>(i);
+                    break;
+                }
+            }
+            if (last_im_start != UINT32_MAX) {
+                u32 boundary = last_im_start + 1u;
+                if (boundary >= prompt_ids.size()) {
+                    boundary = static_cast<u32>(prompt_ids.size()) - 1u;
+                }
+                constexpr u32 kMaxSnapshotTokens = 8192u;
+                if (boundary > reused_tokens && boundary <= kMaxSnapshotTokens) {
+                    snapshot_boundary = boundary;
+                }
+            }
+        }
+    }
+
     // Prefill (batched multi-token GEMM across chunks of prefill_batch_size)
     const auto t_prefill0 = std::chrono::steady_clock::now();
-    u32 pos = 0;
-    const bool track_mtp_prefill = mtp_loaded_ && (sampling.temperature <= 0.0f) && (prompt_ids.size() > 1u);
     const u32 hc_dim = qwen_cfg_.hc_count * qwen_cfg_.hidden_size;
     if (track_mtp_prefill) {
         mtp_prefill_h_hist_.resize(prompt_ids.size() * hc_dim);
+        if (reused_tokens > 0 && restored_prefix_streams.size() == hc_dim) {
+            std::memcpy(mtp_prefill_h_hist_.data() + static_cast<size_t>(reused_tokens - 1u) * hc_dim,
+                        restored_prefix_streams.data(), hc_dim * sizeof(f32));
+        }
     }
 
     u32 chunk_cap = (std::max<u32>)(1u, cfg_.prefill_batch_size);
@@ -2609,20 +2979,49 @@ Result<std::string> Qwen4Engine::generate(
         dflash2_engine_.reset_kv();
     }
 
+    SessionPrefixSnapshot pending_snapshot;
+    bool pending_snapshot_captured = false;
+    auto maybe_capture_snapshot = [&](u32 pos_now) {
+        if (snapshot_boundary > 0 && !pending_snapshot_captured && pos_now == snapshot_boundary) {
+            capture_prefix_snapshot_trunk(pending_snapshot, session_key, prompt_ids, snapshot_boundary, track_mtp_prefill);
+            pending_snapshot_captured = pending_snapshot.valid;
+        }
+    };
+    const u32 progress_total = out_stats.prefill_tokens;
+    u32 progress_last_reported = 0;
+    auto report_prefill_progress = [&](u32 done) {
+        if (!on_prefill_progress || progress_total == 0) return;
+        if (done > progress_total) done = progress_total;
+        if (done != progress_total && done - progress_last_reported < 16u) return;
+        if (done == progress_last_reported) return;
+        progress_last_reported = done;
+        on_prefill_progress(done, progress_total);
+    };
+
+    bool cancelled_prefill = false;
     {
         PrefillPoolGuard pool_guard(pool_, prefill_pool_);
-        if (chunk_cap > 1u && prompt_ids.size() > 1u) {
-            size_t idx = 0;
+        if (chunk_cap > 1u && (prompt_ids.size() - reused_tokens) > 1u) {
+            size_t idx = reused_tokens;
             while (idx < prompt_ids.size()) {
-                const u32 chunk = static_cast<u32>((std::min<size_t>)(chunk_cap, prompt_ids.size() - idx));
+                if (should_cancel && should_cancel()) {
+                    cancelled_prefill = true;
+                    break;
+                }
+                u32 chunk = static_cast<u32>((std::min<size_t>)(chunk_cap, prompt_ids.size() - idx));
+                if (snapshot_boundary > 0 && !pending_snapshot_captured && idx < snapshot_boundary &&
+                    idx + chunk > snapshot_boundary) {
+                    chunk = snapshot_boundary - static_cast<u32>(idx);
+                }
+                const u32 start_pos = static_cast<u32>(idx);
                 const bool is_last_chunk = (idx + chunk == prompt_ids.size());
                 if (dflash2_loaded_) {
                     dflash2_capture_.reset();
                 }
-                Status st = forward_tokens_batch(prompt_ids.data() + idx, chunk, pos, is_last_chunk, nullptr, false);
+                Status st = forward_tokens_batch(prompt_ids.data() + idx, chunk, start_pos, is_last_chunk, nullptr, false);
                 if (!st.is_ok()) return st;
                 if (dflash2_loaded_ && cfg_.dflash2_speculative && dflash2_capture_.is_complete()) {
-                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), chunk, pos);
+                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), chunk, start_pos);
                     if (!dst.is_ok()) return dst;
                 }
                 if (track_mtp_prefill) {
@@ -2630,29 +3029,40 @@ Result<std::string> Qwen4Engine::generate(
                                 streams_batch_.data(),
                                 static_cast<size_t>(chunk) * hc_dim * sizeof(f32));
                 }
-                pos += chunk;
                 idx += chunk;
+                maybe_capture_snapshot(static_cast<u32>(idx));
+                report_prefill_progress(static_cast<u32>(idx) - reused_tokens);
             }
         } else {
-            for (size_t i = 0; i < prompt_ids.size(); ++i) {
+            for (size_t i = reused_tokens; i < prompt_ids.size(); ++i) {
+                if (should_cancel && should_cancel()) {
+                    cancelled_prefill = true;
+                    break;
+                }
                 const bool need_logits = (i + 1 == prompt_ids.size());
                 if (dflash2_loaded_) {
                     dflash2_capture_.reset();
                 }
-                Status st = forward_token(prompt_ids[i], pos, need_logits);
+                Status st = forward_token(prompt_ids[i], static_cast<u32>(i), need_logits);
                 if (!st.is_ok()) return st;
                 if (dflash2_loaded_ && cfg_.dflash2_speculative && dflash2_capture_.is_complete()) {
-                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), 1u, pos);
+                    Status dst = dflash2_engine_.append_context_kv(dflash2_capture_.data(), 1u, static_cast<u32>(i));
                     if (!dst.is_ok()) return dst;
                 }
-                ++pos;
                 if (track_mtp_prefill) {
                     std::memcpy(mtp_prefill_h_hist_.data() + i * hc_dim, streams_.data(), hc_dim * sizeof(f32));
                 }
+                maybe_capture_snapshot(static_cast<u32>(i) + 1u);
+                report_prefill_progress(static_cast<u32>(i) + 1u - reused_tokens);
             }
         }
-        if (track_mtp_prefill) {
-            for (size_t i = 1; i < prompt_ids.size(); ++i) {
+        if (!cancelled_prefill && track_mtp_prefill) {
+            const size_t mtp_start = (reused_tokens > 0) ? static_cast<size_t>(reused_tokens) : 1u;
+            for (size_t i = mtp_start; i < prompt_ids.size(); ++i) {
+                if (should_cancel && should_cancel()) {
+                    cancelled_prefill = true;
+                    break;
+                }
                 Status st = step_mtp_draft(
                     prompt_ids[i],
                     static_cast<u32>(i),
@@ -2664,14 +3074,35 @@ Result<std::string> Qwen4Engine::generate(
             }
         }
     }
+    if (cancelled_prefill) {
+        out_stats.cancelled = true;
+        out_stats.finish_reason = "cancelled";
+        out_stats.prefill_ms = elapsed_ms(t_prefill0);
+        out_stats.ttft_ms = out_stats.prefill_ms;
+        return std::string();
+    }
     out_stats.prefill_ms = elapsed_ms(t_prefill0);
     active_profile_.prefill_total_ms = out_stats.prefill_ms;
-    active_profile_.prefill_tokens = static_cast<u64>(prompt_ids.size());
+    active_profile_.prefill_tokens = static_cast<u64>(out_stats.prefill_tokens);
     out_stats.ttft_ms = out_stats.prefill_ms;
     out_stats.prefill_tok_per_s = out_stats.prefill_ms > 0.0
-        ? (static_cast<f64>(prompt_ids.size()) * 1000.0 / out_stats.prefill_ms)
+        ? (static_cast<f64>(out_stats.prefill_tokens) * 1000.0 / out_stats.prefill_ms)
         : 0.0;
 
+    if (prefix_cache_allowed && pending_snapshot_captured && pending_snapshot.valid) {
+        if (track_mtp_prefill) {
+            capture_prefix_snapshot_mtp(pending_snapshot, snapshot_boundary);
+        }
+        prefix_snapshot_ = std::move(pending_snapshot);
+    }
+
+    if (prefill_only || max_new_tokens == 0) {
+        out_stats.generated_tokens = 0;
+        out_stats.finish_reason = prefill_only ? "stop" : "length";
+        return std::string();
+    }
+
+    u32 pos = static_cast<u32>(prompt_ids.size());
     profiling_decode_phase_ = true;
     sampler::Sampler samp(sampling);
     std::vector<u32> generated_ids;
@@ -2736,6 +3167,10 @@ Result<std::string> Qwen4Engine::generate(
 
         u32 cur_tok = samp.sample(logits_.data(), vocab, generated_ids);
         while (generated_ids.size() < max_new_tokens && cur_tok != tokenizer_.eos_token_id()) {
+            if (should_cancel && should_cancel()) {
+                out_stats.cancelled = true;
+                break;
+            }
             const auto t_cyc0 = std::chrono::steady_clock::now();
             const u32 rem_tokens = max_new_tokens - static_cast<u32>(generated_ids.size());
             const u32 req_w = adaptive_width ? df_cur_width : fixed_width;
@@ -2876,6 +3311,10 @@ Result<std::string> Qwen4Engine::generate(
         }
     } else if (!use_mtp) {
         for (u32 step = 0; step < max_new_tokens; ++step) {
+            if (should_cancel && should_cancel()) {
+                out_stats.cancelled = true;
+                break;
+            }
             const auto t_tok0 = std::chrono::steady_clock::now();
             const auto t_samp0 = std::chrono::steady_clock::now();
             const u32 next_id = samp.sample(logits_.data(), qwen_cfg_.vocab_size, generated_ids);
@@ -2935,6 +3374,10 @@ Result<std::string> Qwen4Engine::generate(
         draft_tokens.reserve(k_drafts);
 
         while (generated_ids.size() < max_new_tokens) {
+            if (should_cancel && should_cancel()) {
+                out_stats.cancelled = true;
+                break;
+            }
             if (cur_tok == tokenizer_.eos_token_id()) {
                 break;
             }
@@ -3108,6 +3551,13 @@ Result<std::string> Qwen4Engine::generate(
     }
     profiling_decode_phase_ = false;
     moe_ws_.profile_timing = false;
+    if (out_stats.cancelled) {
+        out_stats.finish_reason = "cancelled";
+    } else if (generated_ids.size() >= static_cast<size_t>(max_new_tokens) && max_new_tokens > 0u) {
+        out_stats.finish_reason = "length";
+    } else {
+        out_stats.finish_reason = "stop";
+    }
     active_profile_.moe_router_ms = moe_ws_.router_ms;
     active_profile_.moe_routed_b1_ms = moe_ws_.routed_b1_ms;
     active_profile_.moe_routed_b2_ms = moe_ws_.routed_b2_ms;
