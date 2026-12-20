@@ -473,7 +473,7 @@ impl AppState {
             model_tok_per_s: 0.0,
 
             context_budget: 4_000,
-            max_reply_tokens: 2_048,
+            max_reply_tokens: 4_096,
             context_items: Vec::new(),
 
             host_addr,
@@ -4697,6 +4697,7 @@ impl eframe::App for AppState {
                                         } else {
                                             0.0
                                         };
+                                        let mut send_continue = false;
                                         for (ci, entry) in self.chat_history.iter().enumerate() {
                                             ui.add_space(4.0);
                                             let is_user = entry.role == "user";
@@ -4793,11 +4794,22 @@ impl eframe::App for AppState {
                                                         } else {
                                                             "Reply stopped at the max reply token limit — raise Max reply tokens in Settings."
                                                         };
-                                                        ui.label(
-                                                            RichText::new(msg)
-                                                                .font(theme::ui_font(10.0))
-                                                                .color(theme::WARNING),
-                                                        );
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            ui.label(
+                                                                RichText::new(msg)
+                                                                    .font(theme::ui_font(10.0))
+                                                                    .color(theme::WARNING),
+                                                            );
+                                                            if !is_streaming_now
+                                                                && ui
+                                                                    .small_button("Continue")
+                                                                    .on_hover_text("Ask the model to continue from where it stopped")
+                                                                    .clicked()
+                                                            {
+                                                                send_continue = true;
+                                                            }
+                                                        });
                                                     } else if reason == "cancelled" {
                                                         ui.label(
                                                             RichText::new("Generation cancelled.")
@@ -4807,6 +4819,10 @@ impl eframe::App for AppState {
                                                     }
                                                 }
                                             });
+                                        }
+                                        if send_continue {
+                                            self.chat_input = "Continue from exactly where you stopped.".to_string();
+                                            self.send_chat();
                                         }
                                     });
                                 if let Some(cmd) = pending_perm_cmd {
@@ -6845,7 +6861,7 @@ impl eframe::App for AppState {
                     ui.label(format!("Context Budget: {} tokens", self.context_budget));
                     ui.horizontal(|ui| {
                         ui.label("Max reply tokens:");
-                        for v in [512u32, 1_024, 2_048, 4_096, 8_192] {
+                        for v in [512u32, 1_024, 2_048, 4_096, 8_192, 16_384] {
                             if ui
                                 .selectable_label(self.max_reply_tokens == v, v.to_string())
                                 .clicked()
