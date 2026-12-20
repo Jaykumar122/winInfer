@@ -88,6 +88,7 @@ pub const FOCUS_DIFF_MINUS_FG: Color32 = Color32::from_rgb(0xFF, 0x9D, 0xA8);
 pub const FOCUS_DIFF_MINUS_BAR: Color32 = Color32::from_rgb(0xF9, 0x75, 0x86);
 pub const TIMELINE_LINE: Color32 = Color32::from_rgb(0x36, 0x39, 0x52);
 pub const RAIL_BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x27);
+#[allow(dead_code)]
 pub const RUN_BG: Color32 = Color32::from_rgb(0x74, 0x53, 0xE6); // WCAG AA > 4.5:1 with white
 #[allow(dead_code)]
 pub const FOCUS_ACCEPT_BG: Color32 = Color32::from_rgb(0xA8, 0x8A, 0xFF);
@@ -571,12 +572,33 @@ pub fn paint_bar_wash(painter: &egui::Painter, rect: Rect, preset: ThemePreset) 
 }
 
 static ALPINE_HERO_TEX: Mutex<Option<egui::TextureHandle>> = Mutex::new(None);
-const ALPINE_W: usize = 960;
-const ALPINE_H: usize = 320;
+const ALPINE_W: usize = 1024;
+const ALPINE_H: usize = 204;
 const ALPINE_RGB: &[u8] = include_bytes!("../assets/alpine_hero.rgb");
 
+/// Paints a crisp quarter-circle corner cutout so rectangular textures respect rounded card corners.
+fn paint_corner_cutout(p: &egui::Painter, rect: Rect, r: f32, bg: Color32) {
+    let segs = 10usize;
+    let corners = [
+        (rect.left_top(), rect.left() + r, rect.top() + r, std::f32::consts::PI, std::f32::consts::FRAC_PI_2 * 3.0),
+        (rect.right_top(), rect.right() - r, rect.top() + r, std::f32::consts::FRAC_PI_2 * 3.0, std::f32::consts::TAU),
+        (rect.right_bottom(), rect.right() - r, rect.bottom() - r, 0.0, std::f32::consts::FRAC_PI_2),
+        (rect.left_bottom(), rect.left() + r, rect.bottom() - r, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+    ];
+    for (outer, cx, cy, a0, a1) in corners {
+        let mut pts = Vec::with_capacity(segs + 2);
+        pts.push(outer);
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let a = a0 + (a1 - a0) * t;
+            pts.push(egui::pos2(cx + a.cos() * r, cy + a.sin() * r));
+        }
+        p.add(egui::Shape::convex_polygon(pts, bg, Stroke::NONE));
+    }
+}
+
 /// Paints Figma Make's photorealistic twilight alpine hero banner (`alpine_hero.rgb`, zero extra crates)
-/// with aspect-preserving right-anchored framing and a silky left fade into `preset.panel_color()`.
+/// with exact 1:1 height-matched right-anchored framing, seamless theme fade, and true rounded corners.
 pub fn paint_alpine_hero(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -587,49 +609,46 @@ pub fn paint_alpine_hero(
     let mut guard = ALPINE_HERO_TEX.lock().unwrap();
     if guard.is_none() {
         let img = ColorImage::from_rgb([ALPINE_W, ALPINE_H], ALPINE_RGB);
-        *guard = Some(ctx.load_texture("wininfer_alpine_hero", img, egui::TextureOptions::LINEAR));
+        *guard = Some(ctx.load_texture("wininfer_alpine_hero_v3", img, egui::TextureOptions::LINEAR));
     }
     let panel = preset.panel_color();
+    let window_bg = preset.palette().0;
     p.rect_filled(rect, CornerRadius::same(RADIUS_FOCUS_CARD), panel);
     if let Some(ref tex) = *guard {
-        // True object-fit: cover UV cropping anchored to right so the moon stays a PERFECT circle.
-        let src_ar = ALPINE_W as f32 / ALPINE_H as f32; // 3.0
-        let draw_w = (rect.width() * 0.72).max(rect.height() * src_ar);
+        // Exact 1:1 height-match anchored right so the moon stays a PERFECT circle and full pines show.
+        let src_ar = ALPINE_W as f32 / ALPINE_H as f32; // ~5.02
+        let draw_w = rect.height() * src_ar;
         let img_rect = Rect::from_min_max(
             egui::pos2(rect.right() - draw_w, rect.top()),
             rect.right_bottom(),
         );
-        let dst_ar = img_rect.width() / img_rect.height().max(1.0);
-        let (uv_rect, _) = if dst_ar > src_ar {
-            // Destination wider than 3:1 -> slice vertically around the moon & alpine peaks (0.04..0.72).
-            let vh = (src_ar / dst_ar).clamp(0.32, 1.0);
-            let v0 = (0.36 - vh * 0.5).clamp(0.0, 1.0 - vh);
-            (Rect::from_min_max(egui::pos2(0.0, v0), egui::pos2(1.0, v0 + vh)), 0.0)
-        } else {
-            let uw = (dst_ar / src_ar).clamp(0.3, 1.0);
-            (Rect::from_min_max(egui::pos2(1.0 - uw, 0.0), egui::pos2(1.0, 1.0)), 0.0)
-        };
         let tint = match preset {
             ThemePreset::Twilight => Color32::WHITE,
             ThemePreset::Lagoon => Color32::from_rgb(0xB8, 0xF2, 0xF0),
-            ThemePreset::Rosewood => Color32::from_rgb(0xFF, 0xCC, 0xDE),
+            ThemePreset::Rosewood => Color32::from_rgb(0xFF, 0xC8, 0xDC),
         };
         let mut mesh = egui::Mesh::with_texture(tex.id());
-        mesh.add_rect_with_uv(img_rect, uv_rect, tint);
+        mesh.add_rect_with_uv(
+            img_rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            tint,
+        );
         p.add(egui::Shape::mesh(mesh));
 
-        // Smooth left-side horizontal fade into panel_color() so white UI text has crisp contrast.
-        let fade_end = (img_rect.left() + draw_w * 0.42).min(rect.right());
-        let fade_start = rect.left().max(img_rect.left() - 2.0);
+        // Seamless left blend matching the active ThemePreset's panel_color().
+        let fade_start = img_rect.left().max(rect.left());
+        let fade_end = (img_rect.left() + draw_w * 0.45).min(rect.right());
         let solid = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 255);
         let clear = Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), 0);
         let mut fmesh = egui::Mesh::default();
-        fmesh.colored_vertex(egui::pos2(rect.left(), rect.top()), solid);
-        fmesh.colored_vertex(egui::pos2(fade_start, rect.top()), solid);
-        fmesh.colored_vertex(egui::pos2(fade_start, rect.bottom()), solid);
-        fmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), solid);
-        fmesh.add_triangle(0, 1, 2);
-        fmesh.add_triangle(0, 2, 3);
+        if fade_start > rect.left() {
+            fmesh.colored_vertex(egui::pos2(rect.left(), rect.top()), solid);
+            fmesh.colored_vertex(egui::pos2(fade_start + 1.0, rect.top()), solid);
+            fmesh.colored_vertex(egui::pos2(fade_start + 1.0, rect.bottom()), solid);
+            fmesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), solid);
+            fmesh.add_triangle(0, 1, 2);
+            fmesh.add_triangle(0, 2, 3);
+        }
         let b = fmesh.vertices.len() as u32;
         fmesh.colored_vertex(egui::pos2(fade_start, rect.top()), solid);
         fmesh.colored_vertex(egui::pos2(fade_end, rect.top()), clear);
@@ -639,7 +658,9 @@ pub fn paint_alpine_hero(
         fmesh.add_triangle(b, b + 2, b + 3);
         p.add(egui::Shape::mesh(fmesh));
     }
-    // Re-stroke rounded frame border cleanly inside corners.
+    // True rounded-corner cutout so sharp rectangular image edges never poke past radius 16.
+    paint_corner_cutout(&p, rect, RADIUS_FOCUS_CARD as f32, window_bg);
+    // Crisp rounded border on top.
     p.rect_stroke(
         rect,
         CornerRadius::same(RADIUS_FOCUS_CARD),

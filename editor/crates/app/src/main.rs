@@ -2019,8 +2019,8 @@ impl eframe::App for AppState {
                         // Figma Make split Run ▾ button (`#7453e6`)
                         ui.scope(|ui| {
                             let v = ui.visuals_mut();
-                            v.widgets.inactive.weak_bg_fill = theme::RUN_BG;
-                            v.widgets.inactive.bg_fill = theme::RUN_BG;
+                            v.widgets.inactive.weak_bg_fill = self.theme_preset.accent_color();
+                            v.widgets.inactive.bg_fill = self.theme_preset.accent_color();
                             v.widgets.hovered.weak_bg_fill = self.theme_preset.purple_color();
                             v.widgets.open.weak_bg_fill = self.theme_preset.purple_color();
                             ui.menu_button(
@@ -2426,7 +2426,7 @@ impl eframe::App for AppState {
                             .on_hover_text(tip);
                             if tab == LeftTab::Git && dirty_count > 0 {
                                 let bc = egui::pos2(resp.rect.right() - 6.0, resp.rect.bottom() - 6.0);
-                                ui.painter().circle_filled(bc, 7.5, theme::RUN_BG);
+                                ui.painter().circle_filled(bc, 7.5, self.theme_preset.accent_color());
                                 ui.painter().text(
                                     bc,
                                     egui::Align2::CENTER_CENTER,
@@ -3836,7 +3836,7 @@ impl eframe::App for AppState {
                                                                             theme::ACCENT_PILL_TEXT,
                                                                         ),
                                                                 )
-                                                                .fill(theme::RUN_BG)
+                                                                .fill(self.theme_preset.accent_color())
                                                                 .stroke(Stroke::NONE)
                                                                 .min_size(egui::vec2(0.0, 26.0)),
                                                             )

@@ -14,6 +14,8 @@ pub const HISTORY_LEN: usize = 36;
 pub struct SysSnapshot {
     pub cpu_pct: f32,
     pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
     pub gpu_pct: f32,
     #[allow(dead_code)]
     pub ssd_pct: f32,
@@ -68,7 +70,14 @@ mod imp {
         double_value: f64,
     }
 
+    #[repr(C)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *mut u16,
+        fmt_value: PdhFmtCounterValue,
+    }
+
     const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_MORE_DATA: u32 = 0x8000_07D2;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -92,10 +101,17 @@ mod imp {
             counter_type: *mut u32,
             value: *mut PdhFmtCounterValue,
         ) -> i32;
+        fn PdhGetFormattedCounterArrayW(
+            counter: *mut c_void,
+            format: u32,
+            buf_size: *mut u32,
+            item_count: *mut u32,
+            item_buffer: *mut PdhFmtCounterValueItemW,
+        ) -> i32;
         fn PdhCloseQuery(query: *mut c_void) -> i32;
     }
 
-    pub fn read_ram_pct() -> f32 {
+    pub fn read_ram_info() -> (f32, f32, f32) {
         let mut ms = MemoryStatusEx {
             dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
             dw_memory_load: 0,
@@ -109,10 +125,14 @@ mod imp {
         };
         unsafe {
             if GlobalMemoryStatusEx(&mut ms) != 0 && ms.ull_total_phys > 0 {
-                return ms.dw_memory_load as f32;
+                let total_gb = ms.ull_total_phys as f64 / (1024.0 * 1024.0 * 1024.0);
+                let used_gb = ms.ull_total_phys.saturating_sub(ms.ull_avail_phys) as f64
+                    / (1024.0 * 1024.0 * 1024.0);
+                let pct = ((used_gb / total_gb) * 100.0).clamp(0.0, 100.0) as f32;
+                return (pct, used_gb as f32, total_gb as f32);
             }
         }
-        0.0
+        (0.0, 0.0, 0.0)
     }
 
     pub fn read_cpu_times() -> Option<(u64, u64)> {
@@ -192,20 +212,44 @@ mod imp {
                     0.0
                 };
                 let gpu_pct = if !self.gpu_counter.is_null() {
-                    let mut val = PdhFmtCounterValue {
-                        c_status: 0,
-                        double_value: 0.0,
-                    };
-                    if PdhGetFormattedCounterValue(
+                    // Wildcard `*engtype_3D` has many instances (one per PID/adapter/engine).
+                    // Use PdhGetFormattedCounterArrayW and sum all active 3D engines!
+                    let mut buf_size: u32 = 0;
+                    let mut item_count: u32 = 0;
+                    let first = PdhGetFormattedCounterArrayW(
                         self.gpu_counter,
                         PDH_FMT_DOUBLE,
+                        &mut buf_size,
+                        &mut item_count,
                         ptr::null_mut(),
-                        &mut val,
-                    ) == 0
-                        && val.double_value.is_finite()
-                        && val.double_value >= 0.0
-                    {
-                        (val.double_value as f32).clamp(0.0, 100.0)
+                    ) as u32;
+                    if first == PDH_MORE_DATA && buf_size > 0 {
+                        let align = std::mem::align_of::<PdhFmtCounterValueItemW>();
+                        let cap = (buf_size as usize).div_ceil(align);
+                        let mut raw: Vec<usize> = vec![0; cap];
+                        let items_ptr = raw.as_mut_ptr() as *mut PdhFmtCounterValueItemW;
+                        if PdhGetFormattedCounterArrayW(
+                            self.gpu_counter,
+                            PDH_FMT_DOUBLE,
+                            &mut buf_size,
+                            &mut item_count,
+                            items_ptr,
+                        ) == 0
+                        {
+                            let mut sum = 0.0_f64;
+                            for i in 0..item_count as usize {
+                                let item = &*items_ptr.add(i);
+                                if item.fmt_value.c_status == 0
+                                    && item.fmt_value.double_value.is_finite()
+                                    && item.fmt_value.double_value > 0.0
+                                {
+                                    sum += item.fmt_value.double_value;
+                                }
+                            }
+                            (sum as f32).clamp(0.0, 100.0)
+                        } else {
+                            0.0
+                        }
                     } else {
                         0.0
                     }
@@ -241,9 +285,11 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
             let mut pdh = imp::PdhMonitor::new();
             // Seed RAM immediately and take a quick 200ms warm delta so CPU/GPU/SSD
             // don't sit at 0% on startup.
-            let initial_ram = imp::read_ram_pct();
+            let (initial_ram, initial_used, initial_total) = imp::read_ram_info();
             if let Ok(mut g) = bg.lock() {
                 g.ram_pct = initial_ram;
+                g.ram_used_gb = initial_used;
+                g.ram_total_gb = initial_total;
                 push_sample(&mut g.ram_hist, initial_ram / 100.0);
             }
             thread::sleep(Duration::from_millis(200));
@@ -263,7 +309,7 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
                     _ => 0.0,
                 };
                 prev = cur;
-                let ram_pct = imp::read_ram_pct();
+                let (ram_pct, ram_used_gb, ram_total_gb) = imp::read_ram_info();
                 let (ssd_mb_s, gpu_pct) = pdh
                     .as_mut()
                     .map(imp::PdhMonitor::sample)
@@ -271,6 +317,8 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
                 if let Ok(mut g) = bg.lock() {
                     g.cpu_pct = cpu_pct;
                     g.ram_pct = ram_pct;
+                    g.ram_used_gb = ram_used_gb;
+                    g.ram_total_gb = ram_total_gb;
                     g.gpu_pct = gpu_pct;
                     g.ssd_mb_s = ssd_mb_s;
                     push_sample(&mut g.cpu_hist, cpu_pct / 100.0);

@@ -246,24 +246,66 @@ pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
         });
 }
 
-/// Renders Figma Make's compact inline `CPU 8% ~~~ | RAM 57% ~~~ | GPU 3% ~~~` metrics
+/// Renders Figma Make's compact inline `CPU 8% ~~~ | RAM 57% (18G) ~~~ | GPU 3% ~~~` metrics
 /// inside the Agent Focus header bar (Image 3). Ordered left-to-right even inside a right-aligned bar.
 pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
-    let total_w = 108.0 * 3.0 + 14.0 * 2.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 22.0), Sense::hover());
+    let snap = app.sys_stats.lock().unwrap();
+    let ram_label = if snap.ram_total_gb > 0.0 {
+        format!("{:.0}% ({:.1}G)", snap.ram_pct, snap.ram_used_gb)
+    } else {
+        format!("{:.0}%", snap.ram_pct)
+    };
+    let gpu_label = if snap.gpu_pct > 0.0 && snap.gpu_pct < 1.0 {
+        format!("{:.1}%", snap.gpu_pct)
+    } else {
+        format!("{:.0}%", snap.gpu_pct)
+    };
+    struct HeaderStat<'a> {
+        label: &'static str,
+        value: String,
+        width: f32,
+        hist: &'a VecDeque<f32>,
+        color: Color32,
+        tip: String,
+    }
+    let items = [
+        HeaderStat {
+            label: "CPU",
+            value: format!("{:.0}%", snap.cpu_pct),
+            width: 110.0,
+            hist: &snap.cpu_hist,
+            color: theme::SPARK_CPU,
+            tip: format!("CPU utilization: {:.1}%", snap.cpu_pct),
+        },
+        HeaderStat {
+            label: "RAM",
+            value: ram_label,
+            width: 156.0,
+            hist: &snap.ram_hist,
+            color: theme::SPARK_RAM,
+            tip: format!(
+                "RAM used: {:.1} / {:.1} GB ({:.0}%)",
+                snap.ram_used_gb, snap.ram_total_gb, snap.ram_pct
+            ),
+        },
+        HeaderStat {
+            label: "GPU",
+            value: gpu_label,
+            width: 116.0,
+            hist: &snap.gpu_hist,
+            color: theme::SPARK_GPU,
+            tip: format!("GPU 3D utilization (all engines summed): {:.1}%", snap.gpu_pct),
+        },
+    ];
+    let total_w: f32 = items.iter().map(|i| i.width).sum::<f32>() + 14.0 * 2.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 24.0), Sense::hover());
     let mut row_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
     row_ui.spacing_mut().item_spacing.x = 0.0;
-    let snap = app.sys_stats.lock().unwrap();
-    let items: [(&str, String, &VecDeque<f32>, Color32); 3] = [
-        ("CPU", format!("{:.0}%", snap.cpu_pct), &snap.cpu_hist, theme::SPARK_CPU),
-        ("RAM", format!("{:.0}%", snap.ram_pct), &snap.ram_hist, theme::SPARK_RAM),
-        ("GPU", format!("{:.0}%", snap.gpu_pct), &snap.gpu_hist, theme::SPARK_GPU),
-    ];
-    for (idx, (lbl, val, hist, col)) in items.iter().enumerate() {
+    for (idx, st) in items.iter().enumerate() {
         if idx > 0 {
             let (dr, _) = row_ui.allocate_exact_size(egui::vec2(14.0, 20.0), Sense::hover());
             row_ui.painter().line_segment(
@@ -271,27 +313,30 @@ pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
                 Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
             );
         }
-        let (sr, _) = row_ui.allocate_exact_size(egui::vec2(108.0, 22.0), Sense::hover());
+        let (sr, s_resp) = row_ui.allocate_exact_size(egui::vec2(st.width, 24.0), Sense::hover());
         let p = row_ui.painter();
         p.text(
             egui::pos2(sr.left(), sr.center().y),
             egui::Align2::LEFT_CENTER,
-            lbl,
+            st.label,
             theme::ui_font(10.5),
             theme::TEXT_MUTED,
         );
-        p.text(
-            egui::pos2(sr.left() + 26.0, sr.center().y),
-            egui::Align2::LEFT_CENTER,
-            val,
-            theme::code_font(10.5),
+        let val_galley = p.layout_no_wrap(st.value.clone(), theme::code_font(10.5), theme::TEXT_PRIMARY);
+        let val_x = sr.left() + 28.0;
+        let val_w = val_galley.size().x;
+        p.galley(
+            egui::pos2(val_x, sr.center().y - val_galley.size().y * 0.5),
+            val_galley,
             theme::TEXT_PRIMARY,
         );
+        let graph_x = (val_x + val_w + 8.0).min(sr.right() - 28.0);
         let graph_r = Rect::from_min_max(
-            egui::pos2(sr.left() + 58.0, sr.top() + 1.0),
-            egui::pos2(sr.right(), sr.bottom() - 1.0),
+            egui::pos2(graph_x, sr.top() + 2.0),
+            egui::pos2(sr.right(), sr.bottom() - 2.0),
         );
-        paint_gradient_sparkline(p, graph_r, hist, *col);
+        paint_gradient_sparkline(p, graph_r, st.hist, st.color);
+        s_resp.on_hover_text(&st.tip);
     }
 }
 
@@ -338,7 +383,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
         .inner_margin(Margin::symmetric(24, 18))
         .show(ui, |ui| {
             let full_w = ui.available_width();
-            let card_h = 84.0_f32;
+            let card_h = 98.0_f32;
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
             // Unobstructed twilight alpine mountain hero banner artwork clipped to rounded card
@@ -359,7 +404,8 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
                     .max_rect(left_rect)
                     .layout(Layout::top_down(Align::Min)),
             );
-            left_ui.spacing_mut().item_spacing.y = 8.0;
+            left_ui.spacing_mut().item_spacing.y = 9.0;
+            left_ui.add_space(4.0);
 
             // Line 1: Sparkles + "Agent Focus" + Status pill badge
             left_ui.horizontal(|ui| {
@@ -439,8 +485,8 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
     let scroll_h = (total_h - head_h - chips_h - composer_h - 32.0).max(100.0);
 
     egui::Frame::new()
-        .fill(theme::DARK_PANEL_SOLID)
-        .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER))
+        .fill(app.theme_preset.panel_color())
+        .stroke(Stroke::new(1.0_f32, app.theme_preset.border_color()))
         .corner_radius(CornerRadius::same(theme::RADIUS_FOCUS_CARD))
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
@@ -614,7 +660,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                             .font(theme::ui_font(12.0))
                                                             .color(theme::ACCENT_PILL_TEXT),
                                                     )
-                                                    .fill(theme::RUN_BG)
+                                                    .fill(app.theme_preset.accent_color())
                                                     .stroke(Stroke::NONE)
                                                     .corner_radius(CornerRadius::same(6)),
                                                 )
@@ -908,7 +954,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                 Icon::ArrowUp,
                                                 30.0,
                                                 15.0,
-                                                theme::RUN_BG,
+                                                app.theme_preset.accent_color(),
                                                 app.theme_preset.purple_color(),
                                                 Stroke::NONE,
                                                 theme::TEXT_PRIMARY,
@@ -966,8 +1012,8 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
     let content_h = (total_h - tab_bar_h - footer_h - 4.0).max(80.0);
 
     egui::Frame::new()
-        .fill(theme::DARK_PANEL_SOLID)
-        .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER))
+        .fill(app.theme_preset.panel_color())
+        .stroke(Stroke::new(1.0_f32, app.theme_preset.border_color()))
         .corner_radius(CornerRadius::same(theme::RADIUS_FOCUS_CARD))
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
