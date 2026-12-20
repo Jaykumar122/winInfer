@@ -2759,7 +2759,7 @@ impl eframe::App for AppState {
                                 let mut to_open = None;
                                 ScrollArea::vertical()
                                     .id_salt("files_tree")
-                                    .max_height((ui.available_height() - 220.0).max(80.0))
+                                    .max_height((ui.available_height() - 244.0).max(80.0))
                                     .show(ui, |ui| {
                                         for entry in &self.entries {
                                             let depth = entry.rel_path.matches('/').count();
@@ -3059,46 +3059,70 @@ impl eframe::App for AppState {
                                 let total_s = self.pomo_remaining_s.ceil() as u64;
                                 let mins = total_s / 60;
                                 let secs = total_s % 60;
-                                let card_h = 74.0_f32;
+                                let card_h = 98.0_f32;
                                 let (card_r, _) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), card_h),
                                     Sense::hover(),
                                 );
-                                theme::paint_landscape_card(ctx, ui.painter(), card_r);
+                                theme::paint_landscape_card(
+                                    ctx,
+                                    ui.painter(),
+                                    card_r,
+                                    self.theme_preset,
+                                );
                                 ui.painter().rect_stroke(
                                     card_r,
                                     CornerRadius::same(10),
-                                    Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT),
+                                    Stroke::new(0.8_f32, self.theme_preset.border_color()),
                                     egui::StrokeKind::Inside,
                                 );
+                                let show_reset = total_s != 1500;
+                                let reset_w = if show_reset { 26.0 } else { 0.0 };
+                                let pill_gap = if show_reset { 5.0 } else { 0.0 };
                                 let bar_r = Rect::from_min_max(
-                                    egui::pos2(card_r.left() + 7.0, card_r.bottom() - 33.0),
-                                    egui::pos2(card_r.right() - 7.0, card_r.bottom() - 7.0),
+                                    egui::pos2(card_r.left() + 8.0, card_r.bottom() - 32.0),
+                                    egui::pos2(card_r.right() - 8.0 - reset_w - pill_gap, card_r.bottom() - 8.0),
                                 );
-                                let mut bar_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(bar_r)
-                                        .layout(Layout::left_to_right(Align::Center)),
+                                let btn_resp = ui.interact(
+                                    bar_r,
+                                    ui.id().with("pomo_pill_btn"),
+                                    Sense::click(),
                                 );
-                                bar_ui.spacing_mut().item_spacing.x = 4.0;
-                                let timer_lbl = format!("Focus  {mins:02}:{secs:02}");
-                                let timer_btn = bar_ui.add(
-                                    egui::Button::new(
-                                        RichText::new(format!("{timer_lbl}   "))
-                                            .font(theme::code_font(10.5))
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .fill(theme::FOCUS_BTN_GLASS)
-                                    .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT))
-                                    .corner_radius(CornerRadius::same(7)),
+                                ui.painter().rect_filled(
+                                    bar_r,
+                                    CornerRadius::same(7),
+                                    if btn_resp.hovered() {
+                                        theme::GLASS_FILL_SELECTED
+                                    } else {
+                                        theme::FOCUS_BTN_GLASS
+                                    },
                                 );
-                                let ic_rect = Rect::from_center_size(
-                                    egui::pos2(timer_btn.rect.right() - 10.0, timer_btn.rect.center().y),
-                                    egui::vec2(10.0, 10.0),
+                                ui.painter().rect_stroke(
+                                    bar_r,
+                                    CornerRadius::same(7),
+                                    Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(bar_r.left() + 10.0, bar_r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    "Focus",
+                                    theme::ui_font(11.0),
+                                    theme::TEXT_MUTED,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(bar_r.right() - 24.0, bar_r.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    format!("{mins:02}:{secs:02}"),
+                                    theme::code_font(11.0),
+                                    theme::TEXT_PRIMARY,
                                 );
                                 icons::paint_icon(
-                                    bar_ui.painter(),
-                                    ic_rect,
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        egui::pos2(bar_r.right() - 12.0, bar_r.center().y),
+                                        egui::vec2(10.0, 10.0),
+                                    ),
                                     if self.pomo_running {
                                         Icon::Pause
                                     } else {
@@ -3106,27 +3130,51 @@ impl eframe::App for AppState {
                                     },
                                     theme::TEXT_PRIMARY,
                                 );
-                                if timer_btn.clicked() {
+                                if btn_resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if btn_resp.on_hover_text("Start / pause 25m focus timer").clicked() {
                                     self.pomo_running = !self.pomo_running;
                                     self.pomo_last_tick = std::time::Instant::now();
                                 }
-                                if total_s != 1500
-                                    && icon_button(
-                                        &mut bar_ui,
-                                        Icon::History,
-                                        22.0,
-                                        11.0,
-                                        theme::FOCUS_BTN_GLASS,
-                                        theme::GLASS_FILL_HOVER,
+                                if show_reset {
+                                    let rr = Rect::from_min_max(
+                                        egui::pos2(bar_r.right() + pill_gap, bar_r.top()),
+                                        egui::pos2(card_r.right() - 8.0, bar_r.bottom()),
+                                    );
+                                    let rresp = ui.interact(
+                                        rr,
+                                        ui.id().with("pomo_reset_btn"),
+                                        Sense::click(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rr,
+                                        CornerRadius::same(7),
+                                        if rresp.hovered() {
+                                            theme::GLASS_FILL_SELECTED
+                                        } else {
+                                            theme::FOCUS_BTN_GLASS
+                                        },
+                                    );
+                                    ui.painter().rect_stroke(
+                                        rr,
+                                        CornerRadius::same(7),
                                         Stroke::new(0.6_f32, theme::GLASS_BORDER_BRIGHT),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    icons::paint_icon(
+                                        ui.painter(),
+                                        Rect::from_center_size(rr.center(), egui::vec2(11.0, 11.0)),
+                                        Icon::History,
                                         theme::TEXT_PRIMARY,
-                                        7.0,
-                                    )
-                                    .on_hover_text("Reset timer")
-                                    .clicked()
-                                {
-                                    self.pomo_running = false;
-                                    self.pomo_remaining_s = 25.0 * 60.0;
+                                    );
+                                    if rresp.hovered() {
+                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if rresp.on_hover_text("Reset timer").clicked() {
+                                        self.pomo_running = false;
+                                        self.pomo_remaining_s = 25.0 * 60.0;
+                                    }
                                 }
                                 }
                             }

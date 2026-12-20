@@ -732,8 +732,14 @@ fn build_landscape_sky(w: usize, h: usize) -> ColorImage {
     }
 }
 
-/// Paints Figma Make's exact `<Landscape />` sunset-twilight mountain card backdrop.
-pub fn paint_landscape_card(ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+/// Paints Figma Make's exact `<Landscape />` sunset-twilight mountain card backdrop
+/// with crisp rounded corners masked against `preset.panel_color()`.
+pub fn paint_landscape_card(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: ThemePreset,
+) {
     let p = painter.with_clip_rect(rect);
     let mut guard = LANDSCAPE_TEX.lock().unwrap();
     if guard.is_none() {
@@ -825,6 +831,7 @@ pub fn paint_landscape_card(ctx: &egui::Context, painter: &egui::Painter, rect: 
             Stroke::NONE,
         ));
     }
+    paint_corner_cutout(&p, rect, 10.0, preset.panel_color());
 }
 
 /// Paints the cached 128x80 atmospheric backdrop matching the selected Figma Make theme.
