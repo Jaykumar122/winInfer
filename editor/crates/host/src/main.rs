@@ -787,6 +787,105 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
         return;
     }
 
+    if method == "POST" && path == "/control/models/delete" {
+        let val: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+        let Some(shards) = val.get("shards").and_then(|v| v.as_array()) else {
+            write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"error": {"message": "missing shards array"}}),
+            );
+            return;
+        };
+        let root_canon = match std::fs::canonicalize(&state.models_root) {
+            Ok(p) => p,
+            Err(e) => {
+                write_json_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({"error": {"message": format!("models root error: {e}")}}),
+                );
+                return;
+            }
+        };
+        let active_model = {
+            let inner = state.inner.lock().unwrap();
+            if matches!(inner.state, EngineState::Ready | EngineState::Loading | EngineState::Generating)
+                && !inner.mock
+            {
+                inner.model_name.clone()
+            } else {
+                String::new()
+            }
+        };
+        let mut to_delete: Vec<PathBuf> = Vec::new();
+        for s in shards {
+            let Some(raw) = s.as_str() else { continue };
+            let p = PathBuf::from(raw);
+            if !active_model.is_empty() && raw.ends_with(&active_model) {
+                write_json_response(
+                    &mut stream,
+                    "409 Conflict",
+                    &json!({"error": {"message": "Unload this model before deleting it"}}),
+                );
+                return;
+            }
+            let canon = match std::fs::canonicalize(&p) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            if !canon.starts_with(&root_canon) || !canon.is_file() {
+                write_json_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({"error": {"message": "Refusing to delete file outside models directory"}}),
+                );
+                return;
+            }
+            to_delete.push(canon);
+        }
+        let mut deleted = 0usize;
+        let mut last_err: Option<String> = None;
+        for f in &to_delete {
+            match std::fs::remove_file(f) {
+                Ok(()) => {
+                    deleted += 1;
+                    if let Some(parent) = f.parent() {
+                        if parent != root_canon && parent.starts_with(&root_canon) {
+                            let _ = std::fs::remove_dir(parent);
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(format!("failed to delete {}: {e}", f.display()));
+                }
+            }
+        }
+        let (total_ram_mib, free_ram_mib) = query_system_ram_mib();
+        let max_seq = state.inner.lock().unwrap().config.max_seq as u64;
+        let models = scan_local_models(
+            &state.models_root,
+            &state.caps,
+            total_ram_mib,
+            free_ram_mib,
+            max_seq,
+        );
+        if let Some(err) = last_err {
+            write_json_response(
+                &mut stream,
+                "500 Internal Server Error",
+                &json!({"error": {"message": err}, "deleted": deleted, "models": models}),
+            );
+        } else {
+            write_json_response(
+                &mut stream,
+                "200 OK",
+                &json!({"deleted": deleted, "models": models}),
+            );
+        }
+        return;
+    }
+
     if method == "POST" && path == "/control/hf/search" {
         let val: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
         let query = val.get("query").and_then(|v| v.as_str()).unwrap_or("");

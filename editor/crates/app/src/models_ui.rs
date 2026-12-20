@@ -127,6 +127,7 @@ pub struct HubState {
     pub hf_results: Vec<HfSearchItem>,
     pub hf_selected_repo: Option<HfRepoDetail>,
     pub hf_status_msg: String,
+    pub confirm_delete_id: Option<String>,
     pub show_models_tab: bool,
     pub show_backend_popover: bool,
     pub cfg_threads: u32,
@@ -169,6 +170,7 @@ impl HubState {
             hf_results: Vec::new(),
             hf_selected_repo: None,
             hf_status_msg: String::new(),
+            confirm_delete_id: None,
             show_models_tab: open_tab,
             show_backend_popover: false,
             cfg_threads: 6,
@@ -380,6 +382,26 @@ impl HubState {
         thread::spawn(move || {
             let res = http_json(&addr, "POST", &path_s, &tok, Some(&body)).map(|v| parse_status(&v));
             let _ = tx.send(HubMsg::Status(res));
+        });
+    }
+
+    pub fn delete_local(&mut self, model: &LocalModel) {
+        self.confirm_delete_id = None;
+        self.busy = true;
+        self.hf_status_msg = format!("Deleting {}...", model.display_name);
+        let addr = self.host_addr.clone();
+        let tok = self.host_token.clone();
+        let shards = model.shards.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let body = json!({ "shards": shards });
+            let res = http_json(&addr, "POST", "/control/models/delete", &tok, Some(&body)).map(|v| {
+                v.get("models")
+                    .and_then(|a| a.as_array())
+                    .map(|arr| arr.iter().map(parse_local_model).collect())
+                    .unwrap_or_default()
+            });
+            let _ = tx.send(HubMsg::LocalModels(res));
         });
     }
 
@@ -940,6 +962,7 @@ pub fn render_models_tab(
     selected_model: &mut String,
 ) {
     let mut load_target: Option<LocalModel> = None;
+    let mut delete_target: Option<LocalModel> = None;
     let mut unload_clicked = false;
     let mut inspect_repo: Option<String> = None;
     let mut clear_selected_repo = false;
@@ -1296,31 +1319,73 @@ pub fn render_models_tab(
                                         });
 
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if m.role == "model" || m.role == "shard" {
-                                                let supported = m.compat != "unsupported";
-                                                if is_loaded {
-                                                    if hub_glass_btn(ui, "Unload").clicked() {
-                                                        unload_clicked = true;
-                                                    }
-                                                } else if supported {
-                                                    if hub_accent_btn(ui, "Load", preset).clicked() {
-                                                        load_target = Some(m.clone());
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let confirming = hub.confirm_delete_id.as_deref() == Some(m.id.as_str());
+                                            if confirming {
+                                                if hub_glass_btn(ui, "Cancel").clicked() {
+                                                    hub.confirm_delete_id = None;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Confirm Delete")
+                                                                .font(theme::ui_font(10.0))
+                                                                .strong()
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        )
+                                                        .fill(theme::CLOSE_HOVER)
+                                                        .stroke(Stroke::NONE)
+                                                        .corner_radius(CornerRadius::same(7))
+                                                        .min_size(egui::vec2(0.0, 25.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    delete_target = Some(m.clone());
+                                                }
+                                            } else if !is_loaded && !m.shards.is_empty()
+                                                && icon_button(
+                                                    ui,
+                                                    Icon::Trash,
+                                                    24.0,
+                                                    13.0,
+                                                    theme::GLASS_FILL,
+                                                    theme::REMOVED_LINE_BG,
+                                                    Stroke::new(0.6_f32, theme::GLASS_BORDER),
+                                                    theme::REMOVED,
+                                                    6.0,
+                                                )
+                                                .on_hover_text(format!("Delete {}", m.display_name))
+                                                .clicked()
+                                            {
+                                                hub.confirm_delete_id = Some(m.id.clone());
+                                            }
+                                            if !confirming {
+                                                if m.role == "model" || m.role == "shard" {
+                                                    let supported = m.compat != "unsupported";
+                                                    if is_loaded {
+                                                        if hub_glass_btn(ui, "Unload").clicked() {
+                                                            unload_clicked = true;
+                                                        }
+                                                    } else if supported {
+                                                        if hub_accent_btn(ui, "Load", preset).clicked() {
+                                                            load_target = Some(m.clone());
+                                                        }
+                                                    } else {
+                                                        ui.add_enabled(
+                                                            false,
+                                                            egui::Button::new(
+                                                                RichText::new("Unsupported")
+                                                                    .font(theme::ui_font(10.5))
+                                                                    .color(theme::TEXT_DIM),
+                                                            )
+                                                            .fill(theme::GLASS_FILL)
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                        )
+                                                        .on_hover_text(format!("Unsupported architecture: {}", m.arch));
                                                     }
                                                 } else {
-                                                    ui.add_enabled(
-                                                        false,
-                                                        egui::Button::new(
-                                                            RichText::new("Unsupported")
-                                                                .font(theme::ui_font(10.5))
-                                                                .color(theme::TEXT_DIM),
-                                                        )
-                                                        .fill(theme::GLASS_FILL)
-                                                        .corner_radius(CornerRadius::same(7)),
-                                                    )
-                                                    .on_hover_text(format!("Unsupported architecture: {}", m.arch));
+                                                    chip(ui, &m.role, theme::TEXT_DIM);
                                                 }
-                                            } else {
-                                                chip(ui, &m.role, theme::TEXT_DIM);
                                             }
                                         });
                                     });
@@ -1377,72 +1442,8 @@ pub fn render_models_tab(
                             });
                         });
 
-                    let visible: Vec<&HfSearchItem> = hub
-                        .hf_results
-                        .iter()
-                        .filter(|r| !hub.hf_compatible_only || r.compat == "compatible" || r.compat == "unknown")
-                        .collect();
-
-                    if visible.is_empty() {
-                        ui.label(
-                            RichText::new("Search Hugging Face above to inspect GGUF shards, check RAM fit, and download directly into D:\\WinInfer\\models.")
-                                .font(theme::ui_font(10.5))
-                                .color(theme::TEXT_DIM),
-                        );
-                    } else {
-                        for item in visible.iter().take(12) {
-                            let (cl, cc) = compat_color(&item.compat, preset);
-                            let is_selected = hub
-                                .hf_selected_repo
-                                .as_ref()
-                                .is_some_and(|d| d.id == item.id);
-                            let stroke = if is_selected {
-                                Stroke::new(1.0_f32, preset.purple_color())
-                            } else {
-                                Stroke::new(0.6_f32, theme::GLASS_BORDER)
-                            };
-                            egui::Frame::new()
-                                .fill(if is_selected {
-                                    theme::GLASS_FILL_ACTIVE
-                                } else {
-                                    theme::GLASS_FILL
-                                })
-                                .stroke(stroke)
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(12, 7))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                                            ui.label(
-                                                RichText::new(&item.id)
-                                                    .font(theme::code_font(11.0))
-                                                    .color(theme::TEXT_PRIMARY),
-                                            );
-                                            chip(ui, cl, cc);
-                                            if item.gated {
-                                                chip(ui, "Gated", preset.warn_color());
-                                            }
-                                            ui.label(
-                                                RichText::new(format!("{} dl", format_count(item.downloads)))
-                                                    .font(theme::code_font(10.0))
-                                                    .color(theme::TEXT_MUTED),
-                                            );
-                                        });
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            let btn_lbl = if is_selected { "Viewing" } else { "Inspect" };
-                                            if hub_glass_btn(ui, btn_lbl).clicked() {
-                                                inspect_repo = Some(item.id.clone());
-                                            }
-                                        });
-                                    });
-                                });
-                        }
-                    }
-
-                    // ── Details Drawer for Selected Repo ─────────────────────
+                    // ── Details Drawer for Selected Repo (shown right below search bar) ──
                     if let Some(ref detail) = hub.hf_selected_repo {
-                        ui.add_space(6.0);
                         egui::Frame::new()
                             .fill(theme::DARK_CODE_BOX)
                             .stroke(Stroke::new(1.0_f32, preset.purple_color()))
@@ -1532,6 +1533,69 @@ pub fn render_models_tab(
                                 }
                             });
                     }
+
+                    let visible: Vec<&HfSearchItem> = hub
+                        .hf_results
+                        .iter()
+                        .filter(|r| !hub.hf_compatible_only || r.compat == "compatible" || r.compat == "unknown")
+                        .collect();
+
+                    if visible.is_empty() {
+                        ui.label(
+                            RichText::new("Search Hugging Face above to inspect GGUF shards, check RAM fit, and download directly into D:\\WinInfer\\models.")
+                                .font(theme::ui_font(10.5))
+                                .color(theme::TEXT_DIM),
+                        );
+                    } else {
+                        for item in visible.iter().take(12) {
+                            let (cl, cc) = compat_color(&item.compat, preset);
+                            let is_selected = hub
+                                .hf_selected_repo
+                                .as_ref()
+                                .is_some_and(|d| d.id == item.id);
+                            let stroke = if is_selected {
+                                Stroke::new(1.0_f32, preset.purple_color())
+                            } else {
+                                Stroke::new(0.6_f32, theme::GLASS_BORDER)
+                            };
+                            egui::Frame::new()
+                                .fill(if is_selected {
+                                    theme::GLASS_FILL_ACTIVE
+                                } else {
+                                    theme::GLASS_FILL
+                                })
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(12, 7))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                                            ui.label(
+                                                RichText::new(&item.id)
+                                                    .font(theme::code_font(11.0))
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            chip(ui, cl, cc);
+                                            if item.gated {
+                                                chip(ui, "Gated", preset.warn_color());
+                                            }
+                                            ui.label(
+                                                RichText::new(format!("{} dl", format_count(item.downloads)))
+                                                    .font(theme::code_font(10.0))
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let btn_lbl = if is_selected { "Viewing" } else { "Inspect" };
+                                            if hub_glass_btn(ui, btn_lbl).clicked() {
+                                                inspect_repo = Some(item.id.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+                    }
                 });
         });
 
@@ -1540,6 +1604,9 @@ pub fn render_models_tab(
     }
     if unload_clicked {
         hub.post_control("/control/stop", json!({}));
+    }
+    if let Some(m) = delete_target {
+        hub.delete_local(&m);
     }
     if let Some(m) = load_target {
         *selected_model = m.id.clone();

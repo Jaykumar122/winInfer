@@ -3911,6 +3911,28 @@ impl eframe::App for AppState {
                                     self.right_tab = t;
                                 }
                             }
+                            let models_act = self.hub.show_models_tab;
+                            let m_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new("Models")
+                                        .font(theme::ui_font(12.0))
+                                        .strong()
+                                        .color(if models_act {
+                                            self.theme_preset.purple_color()
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        }),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Open Models Hub");
+                            if m_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if m_resp.clicked() {
+                                self.hub.show_models_tab = true;
+                                self.hub.refresh_local_models();
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 if icon_button(
