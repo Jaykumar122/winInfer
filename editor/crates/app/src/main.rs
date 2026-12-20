@@ -256,13 +256,9 @@ struct AppState {
     show_quick_open: bool,
     quick_open_query: String,
     show_find: bool,
-    #[allow(dead_code)]
     find_query: String,
-    #[allow(dead_code)]
     replace_query: String,
-    #[allow(dead_code)]
     find_regex: bool,
-    #[allow(dead_code)]
     find_status: String,
     show_goto_line: bool,
     goto_line_input: String,
@@ -1114,18 +1110,25 @@ impl AppState {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.run_menu_open {
                 self.run_menu_open = false;
-            } else if self.extensions.selected_id.is_some() {
-                self.extensions.selected_id = None;
             } else if self.show_themes_modal {
                 self.show_themes_modal = false;
             } else if self.show_review_modal {
                 self.show_review_modal = false;
-            } else {
+            } else if self.show_palette {
                 self.show_palette = false;
+            } else if self.show_quick_open {
                 self.show_quick_open = false;
+            } else if self.show_goto_line {
                 self.show_goto_line = false;
+            } else if self.show_settings {
                 self.show_settings = false;
+            } else if self.dev_tools.open {
                 self.dev_tools.open = false;
+            } else if self.show_find {
+                self.show_find = false;
+            } else if self.extensions.selected_id.is_some() {
+                self.extensions.selected_id = None;
+            } else if self.agent_focus_mode {
                 self.agent_focus_mode = false;
             }
         }
@@ -2500,7 +2503,7 @@ impl eframe::App for AppState {
                                 egui::Color32::TRANSPARENT
                             };
                             let fg = if act {
-                                theme::PURPLE
+                                self.theme_preset.purple_color()
                             } else {
                                 theme::TEXT_MUTED
                             };
@@ -3267,37 +3270,96 @@ impl eframe::App for AppState {
                                 let mut stage_p = None;
                                 let mut unstage_p = None;
                                 let mut diff_p = None;
-                                ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
-                                    for (p, st) in self.git_map.iter().take(12) {
-                                        let short = p.rsplit('/').next().unwrap_or(p);
+                                ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                                    for (p, st) in self.git_map.iter().take(24) {
+                                        let is_dir = p.ends_with('/');
+                                        let trimmed = p.trim_end_matches('/');
+                                        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                                        let display = if base.is_empty() {
+                                            p.as_str()
+                                        } else if is_dir {
+                                            trimmed
+                                        } else {
+                                            base
+                                        };
+                                        let short_label = if is_dir {
+                                            format!("{}/", truncate_chars(display.rsplit('/').next().unwrap_or(display), 16))
+                                        } else {
+                                            truncate_chars(display, 18)
+                                        };
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {}",
-                                                    theme::git_letter(Some(*st)),
-                                                    truncate_chars(short, 13)
-                                                ))
-                                                .font(theme::ui_font(10.5))
-                                                .color(theme::git_color(Some(*st))),
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            let row_w = ui.available_width();
+                                            let btns_w = 56.0;
+                                            let lbl_w = (row_w - btns_w - 4.0).max(60.0);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(lbl_w, 18.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} {}",
+                                                            theme::git_letter(Some(*st)),
+                                                            short_label
+                                                        ))
+                                                        .font(theme::ui_font(10.5))
+                                                        .color(theme::git_color(Some(*st))),
+                                                    )
+                                                    .on_hover_text(p);
+                                                },
                                             );
-                                            if ui.small_button("+").on_hover_text("Stage").clicked()
-                                            {
-                                                stage_p = Some(p.clone());
-                                            }
-                                            if ui
-                                                .small_button("-")
-                                                .on_hover_text("Unstage")
-                                                .clicked()
-                                            {
-                                                unstage_p = Some(p.clone());
-                                            }
-                                            if ui
-                                                .small_button("Δ")
-                                                .on_hover_text("View diff")
-                                                .clicked()
-                                            {
-                                                diff_p = Some(p.clone());
-                                            }
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Δ")
+                                                                .font(theme::code_font(10.0))
+                                                                .color(theme::TEXT_BODY),
+                                                        )
+                                                        .fill(theme::GLASS_FILL)
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(egui::vec2(17.0, 16.0)),
+                                                    )
+                                                    .on_hover_text("View diff")
+                                                    .clicked()
+                                                {
+                                                    diff_p = Some(p.clone());
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("-")
+                                                                .font(theme::code_font(10.0))
+                                                                .color(theme::TEXT_BODY),
+                                                        )
+                                                        .fill(theme::GLASS_FILL)
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(egui::vec2(17.0, 16.0)),
+                                                    )
+                                                    .on_hover_text("Unstage")
+                                                    .clicked()
+                                                {
+                                                    unstage_p = Some(p.clone());
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("+")
+                                                                .font(theme::code_font(10.0))
+                                                                .color(theme::TEXT_BODY),
+                                                        )
+                                                        .fill(theme::GLASS_FILL)
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(egui::vec2(17.0, 16.0)),
+                                                    )
+                                                    .on_hover_text("Stage")
+                                                    .clicked()
+                                                {
+                                                    stage_p = Some(p.clone());
+                                                }
+                                            });
                                         });
                                     }
                                 });
@@ -3693,7 +3755,12 @@ impl eframe::App for AppState {
                                         ui.add_space(8.0);
                                         // `Sparkles  WinInfer  ● Waiting` row (`Agent.tsx`)
                                         ui.horizontal(|ui| {
-                                            draw_icon(ui, Icon::Sparkles, 14.0, theme::PURPLE);
+                                            draw_icon(
+                                        ui,
+                                        Icon::Sparkles,
+                                        14.0,
+                                        self.theme_preset.purple_color(),
+                                    );
                                             ui.label(
                                                 RichText::new("WinInfer")
                                                     .font(theme::ui_font(12.5))
@@ -4234,7 +4301,7 @@ impl eframe::App for AppState {
                                 let est_s = self.context_budget as f64 / self.model_tok_per_s;
                                 ui.label(
                                     RichText::new(format!(
-                                        "first prefill about {est_s:.0} s ({:.0} tok/s)",
+                                        "est. full prefill ~{est_s:.0} s ({:.0} tok/s)",
                                         self.model_tok_per_s
                                     ))
                                     .font(theme::ui_font(10.5))
@@ -4595,6 +4662,116 @@ impl eframe::App for AppState {
                             });
                     }
 
+                    // In-editor Find & Replace bar (Ctrl+F)
+                    if self.show_find {
+                        egui::Frame::new()
+                            .fill(theme::DARK_CODE_BOX)
+                            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    draw_icon(ui, Icon::Search, 12.0, theme::TEXT_MUTED);
+                                    let f_resp = ui.add(
+                                        TextEdit::singleline(&mut self.find_query)
+                                            .hint_text("Find...")
+                                            .font(theme::code_font(11.0))
+                                            .desired_width(140.0),
+                                    );
+                                    if f_resp.changed() {
+                                        self.find_status.clear();
+                                    }
+                                    ui.toggle_value(&mut self.find_regex, ".*")
+                                        .on_hover_text("Use regular expression");
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.replace_query)
+                                            .hint_text("Replace...")
+                                            .font(theme::code_font(11.0))
+                                            .desired_width(120.0),
+                                    );
+                                    let count_label = if let Some(idx) = self.active_tab {
+                                        if self.find_query.is_empty() {
+                                            String::new()
+                                        } else if self.find_regex {
+                                            match self.tabs[idx].buffer.find_all(&self.find_query, true) {
+                                                Ok(v) => format!("{} matches", v.len()),
+                                                Err(_) => "bad regex".to_string(),
+                                            }
+                                        } else {
+                                            let c = self.tabs[idx].text_shadow.matches(&self.find_query).count();
+                                            format!("{c} matches")
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Replace All")
+                                                    .font(theme::ui_font(10.5))
+                                                    .color(theme::ACCENT_PILL_TEXT),
+                                            )
+                                            .fill(self.theme_preset.accent_color())
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(4)),
+                                        )
+                                        .clicked()
+                                        && !self.find_query.is_empty()
+                                    {
+                                        if let Some(idx) = self.active_tab {
+                                            match self.tabs[idx].buffer.replace_all(
+                                                &self.find_query,
+                                                &self.replace_query,
+                                                self.find_regex,
+                                            ) {
+                                                Ok(n) => {
+                                                    self.tabs[idx].text_shadow =
+                                                        self.tabs[idx].buffer.text().to_string();
+                                                    self.tabs[idx].cached_galley = None;
+                                                    self.tabs[idx].shadow_dirty = false;
+                                                    self.find_status = format!("Replaced {n}");
+                                                }
+                                                Err(e) => {
+                                                    self.find_status = e.to_string();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !self.find_status.is_empty() {
+                                        ui.label(
+                                            RichText::new(&self.find_status)
+                                                .font(theme::ui_font(10.5))
+                                                .color(theme::SUCCESS),
+                                        );
+                                    } else if !count_label.is_empty() {
+                                        ui.label(
+                                            RichText::new(count_label)
+                                                .font(theme::ui_font(10.5))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            16.0,
+                                            9.0,
+                                            egui::Color32::TRANSPARENT,
+                                            theme::GLASS_FILL_HOVER,
+                                            Stroke::NONE,
+                                            theme::TEXT_MUTED,
+                                            3.0,
+                                        )
+                                        .on_hover_text("Close (Esc)")
+                                        .clicked()
+                                        {
+                                            self.show_find = false;
+                                        }
+                                    });
+                                });
+                            });
+                    }
+
                     // Inline diff + code body + minimap
                     let review_reserve = if self.pending_hunks.is_empty() { 0.0 } else { 38.0 };
                     let body_h = (ui.available_height() - review_reserve).max(80.0);
@@ -4619,8 +4796,13 @@ impl eframe::App for AppState {
                             0.0
                         };
                         let main_w = (ui.available_width() - minimap_reserve - split_reserve).max(160.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(main_w);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(main_w, body_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(main_w);
+                                ui.set_max_width(main_w);
+                                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                             ScrollArea::both()
                                 .id_salt("editor_code_scroll")
                                 .max_height(code_h)
@@ -4929,58 +5111,68 @@ impl eframe::App for AppState {
                         // Figma Make side-by-side Split Editor read-only pane
                         if let Some(si) = self.split_tab.and_then(|i| (i < self.tabs.len()).then_some(i)) {
                             let sw = ui.available_width().max(140.0);
-                            egui::Frame::new()
-                                .fill(theme::DARK_CODE_BOX)
-                                .stroke(Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE))
-                                .inner_margin(Margin::symmetric(10, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(sw - 20.0);
-                                    ui.set_height((body_h - 12.0).max(80.0));
-                                    let mut close_split = false;
-                                    ui.horizontal(|ui| {
-                                        draw_icon(
-                                            ui,
-                                            file_icon(&self.tabs[si].rel_path),
-                                            11.0,
-                                            theme::file_icon_color(&self.tabs[si].rel_path),
-                                        );
-                                        ui.label(
-                                            RichText::new(&self.tabs[si].rel_path)
-                                                .font(theme::code_font(11.0))
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if icon_button(
-                                                ui,
-                                                Icon::Close,
-                                                16.0,
-                                                9.0,
-                                                egui::Color32::TRANSPARENT,
-                                                theme::GLASS_FILL_HOVER,
-                                                Stroke::NONE,
-                                                theme::TEXT_MUTED,
-                                                3.0,
-                                            )
-                                            .clicked()
-                                            {
-                                                close_split = true;
-                                            }
-                                        });
-                                    });
-                                    ui.separator();
-                                    ScrollArea::both()
-                                        .id_salt("split_editor_scroll")
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(sw, body_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                    egui::Frame::new()
+                                        .fill(theme::DARK_CODE_BOX)
+                                        .stroke(Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE))
+                                        .inner_margin(Margin::symmetric(10, 6))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(&self.tabs[si].text_shadow)
-                                                    .font(theme::code_font(self.code_font_size))
-                                                    .color(theme::TEXT_BODY),
-                                            );
+                                            ui.vertical(|ui| {
+                                                ui.set_width((sw - 22.0).max(80.0));
+                                                ui.set_height((body_h - 14.0).max(60.0));
+                                                let mut close_split = false;
+                                                ui.horizontal(|ui| {
+                                                    draw_icon(
+                                                        ui,
+                                                        file_icon(&self.tabs[si].rel_path),
+                                                        11.0,
+                                                        theme::file_icon_color(&self.tabs[si].rel_path),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&self.tabs[si].rel_path)
+                                                            .font(theme::code_font(11.0))
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Close,
+                                                            16.0,
+                                                            9.0,
+                                                            egui::Color32::TRANSPARENT,
+                                                            theme::GLASS_FILL_HOVER,
+                                                            Stroke::NONE,
+                                                            theme::TEXT_MUTED,
+                                                            3.0,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            close_split = true;
+                                                        }
+                                                    });
+                                                });
+                                                ui.separator();
+                                                ScrollArea::both()
+                                                    .id_salt("split_editor_scroll")
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new(&self.tabs[si].text_shadow)
+                                                                .font(theme::code_font(self.code_font_size))
+                                                                .color(theme::TEXT_BODY),
+                                                        );
+                                                    });
+                                                if close_split {
+                                                    self.split_tab = None;
+                                                }
+                                            });
                                         });
-                                    if close_split {
-                                        self.split_tab = None;
-                                    }
-                                });
+                                },
+                            );
                         }
                     });
 
@@ -5001,7 +5193,12 @@ impl eframe::App for AppState {
                             .inner_margin(Margin::symmetric(14, 7))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    draw_icon(ui, Icon::Sparkles, 14.0, theme::PURPLE);
+                                    draw_icon(
+                                        ui,
+                                        Icon::Sparkles,
+                                        14.0,
+                                        self.theme_preset.purple_color(),
+                                    );
                                     ui.label(
                                         RichText::new("Agent edits")
                                             .font(theme::ui_font(12.0))
@@ -5036,7 +5233,7 @@ impl eframe::App for AppState {
                                                     self.pending_hunks.len()
                                                 ))
                                                 .font(theme::ui_font(11.0))
-                                                .color(theme::PURPLE),
+                                                .color(self.theme_preset.purple_color()),
                                             )
                                             .sense(Sense::click()),
                                         )
@@ -5388,7 +5585,7 @@ impl eframe::App for AppState {
                                                     ui.label(
                                                         RichText::new("git:(")
                                                             .font(theme::code_font(11.5))
-                                                            .color(theme::PURPLE),
+                                                            .color(self.theme_preset.purple_color()),
                                                     );
                                                     ui.label(
                                                         RichText::new("main")
@@ -5591,8 +5788,16 @@ impl eframe::App for AppState {
         if self.show_quick_open {
             egui::Window::new("Quick Open (Ctrl+P)")
                 .collapsible(false)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
+                .fixed_size(egui::vec2(420.0, 320.0))
                 .show(ctx, |ui| {
-                    ui.text_edit_singleline(&mut self.quick_open_query);
+                    let te = ui.add(
+                        TextEdit::singleline(&mut self.quick_open_query)
+                            .hint_text("Type a file name...")
+                            .desired_width(f32::INFINITY),
+                    );
+                    te.request_focus();
+                    ui.separator();
                     let candidates: Vec<String> = self
                         .entries
                         .iter()
@@ -5601,11 +5806,13 @@ impl eframe::App for AppState {
                         .collect();
                     let hits = fuzzy_filter(&self.quick_open_query, &candidates);
                     let mut chosen = None;
-                    for (rel, _) in hits.into_iter().take(12) {
-                        if ui.button(rel).clicked() {
-                            chosen = Some(self.root.join(rel));
+                    ScrollArea::vertical().show(ui, |ui| {
+                        for (rel, _) in hits.into_iter().take(24) {
+                            if ui.selectable_label(false, rel.as_str()).clicked() {
+                                chosen = Some(self.root.join(rel));
+                            }
                         }
-                    }
+                    });
                     if let Some(p) = chosen {
                         self.open_file(p);
                         self.show_quick_open = false;
@@ -5618,9 +5825,16 @@ impl eframe::App for AppState {
             let mut jump = None;
             egui::Window::new("Go to Line (Ctrl+G)")
                 .collapsible(false)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
+                .fixed_size(egui::vec2(300.0, 74.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        let resp = ui.text_edit_singleline(&mut self.goto_line_input);
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.goto_line_input)
+                                .hint_text("Line number...")
+                                .desired_width(210.0),
+                        );
+                        resp.request_focus();
                         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if (ui.button("Go").clicked() || enter)
                             && self.goto_line_input.trim().parse::<usize>().is_ok()
@@ -5637,8 +5851,10 @@ impl eframe::App for AppState {
 
         // Settings modal
         if self.show_settings {
+            let mut picked_theme = None;
             egui::Window::new("Settings")
                 .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
                     ui.label(format!("Host: {}", self.host_addr));
                     ui.label(format!("Model: {}", self.selected_model));
@@ -5653,7 +5869,7 @@ impl eframe::App for AppState {
                         ] {
                             let sel = self.theme_preset == preset;
                             if ui.selectable_label(sel, preset.label()).clicked() {
-                                self.theme_preset = preset;
+                                picked_theme = Some(preset);
                             }
                         }
                     });
@@ -5667,6 +5883,8 @@ impl eframe::App for AppState {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui.button("Reset layout").clicked() {
+                            self.focus_mode = false;
+                            self.agent_focus_mode = false;
                             self.left_panel_open = true;
                             self.right_panel_open = true;
                             self.bottom_panel_open = true;
@@ -5684,6 +5902,10 @@ impl eframe::App for AppState {
                         }
                     });
                 });
+            if let Some(p) = picked_theme {
+                self.theme_preset = p;
+                theme::apply_theme_preset(ctx, p);
+            }
         }
 
         // Themes chooser dialog (Figma Make `Themes` popup with 31x23 gradient swatches)
@@ -5694,6 +5916,7 @@ impl eframe::App for AppState {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_size([260.0, 160.0])
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
@@ -5770,11 +5993,13 @@ impl eframe::App for AppState {
         // Review Agent Edits modal (Figma Make `Review` popup)
         if self.show_review_modal {
             let mut open = self.show_review_modal;
-            let mut resolve_one: Option<usize> = None;
+            let mut resolve_one: Option<(usize, bool)> = None;
             let mut accept_all = false;
+            let mut reject_all = false;
             egui::Window::new("Review agent edits")
                 .open(&mut open)
                 .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_size([400.0, 220.0])
                 .show(ctx, |ui| {
                     if self.pending_hunks.is_empty() {
@@ -5801,39 +6026,69 @@ impl eframe::App for AppState {
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.small_button("Accept").clicked() {
-                                        resolve_one = Some(h.id);
+                                        resolve_one = Some((h.id, true));
                                     }
                                     if ui.small_button("Reject").clicked() {
-                                        resolve_one = Some(h.id);
+                                        resolve_one = Some((h.id, false));
                                     }
                                 });
                             });
                         }
                         ui.add_space(8.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Accept all")
-                                        .color(theme::FOCUS_ACCEPT_FG),
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Accept all")
+                                            .color(theme::FOCUS_ACCEPT_FG),
+                                    )
+                                    .fill(self.theme_preset.purple_color()),
                                 )
-                                .fill(self.theme_preset.purple_color()),
-                            )
-                            .clicked()
-                        {
-                            accept_all = true;
-                        }
+                                .clicked()
+                            {
+                                accept_all = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Reject all")
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::GLASS_FILL_STRONG),
+                                )
+                                .clicked()
+                            {
+                                reject_all = true;
+                            }
+                        });
                     }
                 });
             self.show_review_modal = open;
-            if let Some(id) = resolve_one {
+            if let Some((id, accepted)) = resolve_one {
                 let _ = resolve_hunk(&mut self.pending_hunks, id);
+                self.status_msg = if accepted {
+                    "Accepted hunk".to_string()
+                } else {
+                    "Rejected hunk".to_string()
+                };
                 if self.pending_hunks.is_empty() {
-                    self.agent_status = AgentStatus::Done;
+                    self.agent_status = if accepted {
+                        AgentStatus::Done
+                    } else {
+                        AgentStatus::Paused
+                    };
                 }
             }
             if accept_all {
                 self.pending_hunks.clear();
                 self.agent_status = AgentStatus::Done;
+                self.status_msg = "Accepted all hunks".to_string();
+                self.show_review_modal = false;
+            }
+            if reject_all {
+                self.pending_hunks.clear();
+                self.agent_status = AgentStatus::Paused;
+                self.status_msg = "Rejected all hunks".to_string();
                 self.show_review_modal = false;
             }
         }

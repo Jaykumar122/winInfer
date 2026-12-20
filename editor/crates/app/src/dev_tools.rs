@@ -42,6 +42,8 @@ impl DevToolsState {
         let mut open = self.open;
         egui::Window::new("Developer Tools")
             .open(&mut open)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .resizable(true)
             .default_size([560.0, 420.0])
             .min_size([420.0, 300.0])
