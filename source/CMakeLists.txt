@@ -288,3 +288,7 @@ add_test(NAME wininfer_test_serve_protocol COMMAND wininfer_test_serve_protocol 
 add_executable(wininfer_test_serve_warm tests/test_serve_warm.cpp)
 target_link_libraries(wininfer_test_serve_warm PRIVATE wininfer_core)
 add_test(NAME wininfer_test_serve_warm COMMAND wininfer_test_serve_warm $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_caps tests/test_caps.cpp)
+target_link_libraries(wininfer_test_caps PRIVATE wininfer_core)
+add_test(NAME wininfer_test_caps COMMAND wininfer_test_caps $<TARGET_FILE:wininfer_cli>)

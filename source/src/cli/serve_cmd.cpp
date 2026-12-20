@@ -917,4 +917,41 @@ int cmd_serve(int argc, char** argv) {
     return 0;
 }
 
+int cmd_caps(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    std::cout
+        << "{"
+        << "\"engine_version\":\"0.1.0\","
+        << "\"architectures\":[\"qwen4exp\"],"
+        << "\"tensor_types_by_role\":{"
+        << "\"routed_experts\":[\"Q4_K\",\"Q8_0\",\"Q2_K\",\"Q3_K\",\"Q5_K\",\"Q6_K\",\"Q4_0\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"deltanet\":[\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"attention\":[\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"shared_experts\":[\"Q8_0\",\"Q4_K\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"lm_head\":[\"Q8_0\",\"Q4_0\",\"Q4_K\",\"Q6_K\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"embedding\":[\"Q8_0\",\"Q4_K\",\"Q4_0\",\"Q6_K\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"mtp_draft\":[\"Q4_0\",\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"norm\":[\"F32\"]"
+        << "},"
+        << "\"max_context\":16384,"
+        << "\"vram_tier_mib\":2560,"
+        << "\"kv_bytes_per_token_fp32\":40960,"
+        << "\"features\":["
+        << "\"serve_ndjson\","
+        << "\"mtp_k2\","
+        << "\"avx2_q4k_moe_split_exact\","
+        << "\"avx2_q8_0_singlepass\","
+        << "\"avx2_bf16_singlepass\","
+        << "\"prefix_cache\","
+        << "\"kv_hierarchy_ssd\","
+        << "\"cuda_hybrid_optional\""
+#ifdef WININFER_ENABLE_CUDA
+        << ",\"cuda_compiled\""
+#endif
+        << "]"
+        << "}\n";
+    return 0;
+}
+
 }  // namespace wininfer::cli

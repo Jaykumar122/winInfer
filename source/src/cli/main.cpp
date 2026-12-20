@@ -26,6 +26,7 @@ void print_usage() {
     std::cout << "WinInfer v0.1.0 - Independent Windows-Native Qwen4 Inference Runtime\n"
               << "Usage:\n"
               << "  wininfer_cli sysinfo\n"
+              << "  wininfer_cli caps\n"
               << "  wininfer_cli inspect-gguf [--tensors] <path> [shard2 ...]\n"
               << "  wininfer_cli run --model <shard1> [--model <shard2> ...] --prompt <text> [options]\n\n"
               << "Run options:\n"
@@ -796,6 +797,9 @@ int main(int argc, char** argv) {
     }
     if (cmd == "serve") {
         return wininfer::cli::cmd_serve(argc, argv);
+    }
+    if (cmd == "caps") {
+        return wininfer::cli::cmd_caps(argc, argv);
     }
 
     diag::Logger::instance().log(diag::LogLevel::Error, "CLI",
