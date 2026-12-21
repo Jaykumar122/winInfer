@@ -267,8 +267,13 @@ impl ExtensionsState {
                 );
                 self.icon_textures.insert(id, tex);
             }
+            ctx.request_repaint();
         }
-        if self.icon_textures.contains_key(&ext.id) || self.icon_requested.contains(&ext.id) {
+        if self.icon_textures.contains_key(&ext.id) {
+            return;
+        }
+        if self.icon_requested.contains(&ext.id) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
             return;
         }
         if let Some(ref p) = ext.icon_path {
@@ -276,9 +281,11 @@ impl ExtensionsState {
             let id = ext.id.clone();
             let path = p.clone();
             let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
             thread::spawn(move || {
                 if let Some(img) = vsx::decode_icon_file(&path) {
                     let _ = tx.send(ExtBgMsg::IconLoaded(id, img));
+                    ctx_c.request_repaint();
                 }
             });
         } else if let Some(ref url) = ext.icon_url {
@@ -287,9 +294,11 @@ impl ExtensionsState {
             let url = url.clone();
             let local_dir = self.local_dir.clone();
             let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
             thread::spawn(move || {
                 if let Some(img) = vsx::fetch_and_decode_icon(&id, &url, &local_dir) {
                     let _ = tx.send(ExtBgMsg::IconLoaded(id, img));
+                    ctx_c.request_repaint();
                 }
             });
         }
@@ -1090,10 +1099,8 @@ fn render_ext_row(
                     } else {
                         egui::Color32::WHITE
                     };
-                    egui::Image::new(tex)
-                        .corner_radius(CornerRadius::same(6))
-                        .tint(tint)
-                        .paint_at(ui, ir);
+                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().image(tex.id(), ir, uv, tint);
                 } else {
                     paint_icon(
                         ui.painter(),
@@ -1249,9 +1256,8 @@ pub fn render_extension_details_panel(
                 ui.painter()
                     .rect_filled(ir, CornerRadius::same(12), badge_bg);
                 if let Some(ref tex) = detail_icon_tex {
-                    egui::Image::new(tex)
-                        .corner_radius(CornerRadius::same(12))
-                        .paint_at(ui, ir);
+                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().image(tex.id(), ir, uv, egui::Color32::WHITE);
                 } else {
                     paint_icon(
                         ui.painter(),

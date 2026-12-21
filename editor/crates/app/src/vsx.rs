@@ -620,4 +620,18 @@ mod tests {
         assert_eq!(safe_ext_dir_name("ms-python.python"), "ms-python.python");
         assert_eq!(safe_ext_dir_name("bad/name:1"), "bad_name_1");
     }
+
+    #[test]
+    fn decode_minimal_png_icon() {
+        let mut buf = Vec::new();
+        let dyn_img = image::DynamicImage::new_rgba8(4, 4);
+        dyn_img
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode test png");
+        let tmp = std::env::temp_dir().join("wininfer_test_icon.png");
+        fs::write(&tmp, &buf).expect("write test png");
+        let img = decode_icon_file(&tmp);
+        let _ = fs::remove_file(&tmp);
+        assert!(img.is_some(), "should decode valid 4x4 PNG");
+    }
 }
