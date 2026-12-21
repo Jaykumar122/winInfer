@@ -3,6 +3,7 @@
 
 use crate::extensions::{ExtCategory, Extension};
 use crate::icons::Icon;
+use eframe::egui::ColorImage;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,6 +154,11 @@ pub fn parse_search_json(raw: &str) -> Result<Vec<Extension>, String> {
             .and_then(|f| f.get("download"))
             .and_then(|s| s.as_str())
             .map(|s| s.to_string());
+        let icon_url = item
+            .get("files")
+            .and_then(|f| f.get("icon"))
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string());
         let cat = guess_category(&id, &display, &desc);
         let mut features = vec!["Open VSX / VS Code compatible (.vsix)".to_string()];
         if verified {
@@ -174,6 +180,8 @@ pub fn parse_search_json(raw: &str) -> Result<Vec<Extension>, String> {
             changelog: format!("v{version} — Latest release on Open VSX."),
             custom_command: None,
             download_url: dl_url,
+            icon_url,
+            icon_path: None,
             vsx_dir: None,
             verified,
             needs_js_host: false,
@@ -454,6 +462,13 @@ pub fn parse_vsx_package_json(raw: &str, install_dir: &Path) -> Result<Extension
         long_desc.push_str(&readme_excerpt);
     }
 
+    let icon_path = v
+        .get("icon")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|rel| install_dir.join("extension").join(rel))
+        .filter(|p| p.is_file());
+
     Ok(Extension {
         id,
         name: display,
@@ -470,6 +485,8 @@ pub fn parse_vsx_package_json(raw: &str, install_dir: &Path) -> Result<Extension
         changelog: format!("v{version} — Installed from .vsix package."),
         custom_command: None,
         download_url: None,
+        icon_url: None,
+        icon_path,
         vsx_dir: Some(install_dir.to_path_buf()),
         verified: false,
         needs_js_host,
@@ -511,6 +528,46 @@ pub fn load_installed_vsx(local_dir: &Path, out: &mut Vec<Extension>) -> usize {
 
 pub fn remove_vsx_dir(dir: &PathBuf) {
     let _ = fs::remove_dir_all(dir);
+}
+
+/// Download an extension PNG icon to cache and decode it into an `egui::ColorImage`.
+pub fn fetch_and_decode_icon(id: &str, url: &str, local_dir: &Path) -> Option<ColorImage> {
+    let cache_dir = local_dir.join("vsx").join("_icons");
+    let _ = fs::create_dir_all(&cache_dir);
+    let safe = safe_ext_dir_name(id);
+    let icon_file = cache_dir.join(format!("{safe}.png"));
+    if !icon_file.is_file() {
+        let mut cmd = Command::new("curl.exe");
+        cmd.args([
+            "-sSL",
+            "--fail",
+            "--max-time",
+            "10",
+            "-o",
+            icon_file.to_str()?,
+            url,
+        ]);
+        let out = run_hidden(cmd).ok()?;
+        if !out.status.success() {
+            let _ = fs::remove_file(&icon_file);
+            return None;
+        }
+    }
+    decode_icon_file(&icon_file)
+}
+
+/// Decode a local PNG icon file and resize it down to at most 96x96 RGBA for low RAM.
+pub fn decode_icon_file(path: &Path) -> Option<ColorImage> {
+    let bytes = fs::read(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let resized = if img.width() > 96 || img.height() > 96 {
+        img.resize_to_fill(96, 96, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
 #[cfg(test)]

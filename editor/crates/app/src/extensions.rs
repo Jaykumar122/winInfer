@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Layout, Margin, Rect, RichText, ScrollArea, Sense,
     Stroke, TextEdit, Ui,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -80,6 +80,8 @@ pub struct Extension {
     pub changelog: String,
     pub custom_command: Option<String>,
     pub download_url: Option<String>,
+    pub icon_url: Option<String>,
+    pub icon_path: Option<PathBuf>,
     pub vsx_dir: Option<PathBuf>,
     pub verified: bool,
     pub needs_js_host: bool,
@@ -106,6 +108,7 @@ impl Extension {
 enum ExtBgMsg {
     SearchDone(Result<Vec<Extension>, String>),
     InstallDone(Result<Box<Extension>, String>),
+    IconLoaded(String, egui::ColorImage),
 }
 
 pub const VSX_CATEGORIES: &[(&str, &str)] = &[
@@ -139,6 +142,9 @@ pub struct ExtensionsState {
     pub show_online_sec: bool,
     pub state_path: PathBuf,
     pub local_dir: PathBuf,
+    pending_icons: Vec<(String, egui::ColorImage)>,
+    icon_textures: HashMap<String, egui::TextureHandle>,
+    icon_requested: HashSet<String>,
     tx: Sender<ExtBgMsg>,
     rx: Receiver<ExtBgMsg>,
 }
@@ -202,6 +208,9 @@ impl ExtensionsState {
             show_online_sec: true,
             state_path,
             local_dir,
+            pending_icons: Vec::new(),
+            icon_textures: HashMap::new(),
+            icon_requested: HashSet::new(),
             tx,
             rx,
         }
@@ -240,8 +249,54 @@ impl ExtensionsState {
                     self.market_busy = false;
                     self.market_status = format!("Install error: {e}");
                 }
+                ExtBgMsg::IconLoaded(id, img) => {
+                    self.pending_icons.push((id, img));
+                }
             }
         }
+    }
+
+    /// Uploads any decoded extension logo images to GPU textures and queues background fetches.
+    pub fn ensure_icon_texture(&mut self, ctx: &egui::Context, ext: &Extension) {
+        if !self.pending_icons.is_empty() {
+            for (id, img) in self.pending_icons.drain(..) {
+                let tex = ctx.load_texture(
+                    format!("ext_icon_{id}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.icon_textures.insert(id, tex);
+            }
+        }
+        if self.icon_textures.contains_key(&ext.id) || self.icon_requested.contains(&ext.id) {
+            return;
+        }
+        if let Some(ref p) = ext.icon_path {
+            self.icon_requested.insert(ext.id.clone());
+            let id = ext.id.clone();
+            let path = p.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Some(img) = vsx::decode_icon_file(&path) {
+                    let _ = tx.send(ExtBgMsg::IconLoaded(id, img));
+                }
+            });
+        } else if let Some(ref url) = ext.icon_url {
+            self.icon_requested.insert(ext.id.clone());
+            let id = ext.id.clone();
+            let url = url.clone();
+            let local_dir = self.local_dir.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Some(img) = vsx::fetch_and_decode_icon(&id, &url, &local_dir) {
+                    let _ = tx.send(ExtBgMsg::IconLoaded(id, img));
+                }
+            });
+        }
+    }
+
+    pub fn icon_texture(&self, id: &str) -> Option<&egui::TextureHandle> {
+        self.icon_textures.get(id)
     }
 
     pub fn search_marketplace(&mut self) {
@@ -522,6 +577,8 @@ pub fn parse_manifest(raw: &str) -> Option<Extension> {
         changelog: "v0.1.0 — Initial local extension.".to_string(),
         custom_command: cmd,
         download_url: None,
+        icon_url: None,
+        icon_path: None,
         vsx_dir: None,
         verified: false,
         needs_js_host: false,
@@ -818,13 +875,15 @@ pub fn render_extensions_sidebar(
                 }
                 if state.show_installed_sec {
                     for id in &installed_ids {
-                        let Some(ext) = state.catalog.iter().find(|e| e.id == *id) else {
+                        let Some(ext) = state.catalog.iter().find(|e| e.id == *id).cloned() else {
                             continue;
                         };
+                        state.ensure_icon_texture(ui.ctx(), &ext);
+                        let tex = state.icon_texture(id).cloned();
                         let enabled = state.is_enabled(id);
                         let selected = state.selected_id.as_deref() == Some(id.as_str());
                         let (clicked, btn) =
-                            render_ext_row(ui, ext, true, enabled, selected, preset);
+                            render_ext_row(ui, &ext, tex.as_ref(), true, enabled, selected, preset);
                         if clicked {
                             state.selected_id = Some(id.clone());
                             state.detail_tab = ExtDetailTab::Details;
@@ -848,12 +907,15 @@ pub fn render_extensions_sidebar(
                     state.show_online_sec = !state.show_online_sec;
                 }
                 if state.show_online_sec {
-                    for ext in &state.online_results {
+                    let online_snap = state.online_results.clone();
+                    for ext in &online_snap {
+                        state.ensure_icon_texture(ui.ctx(), ext);
+                        let tex = state.icon_texture(&ext.id).cloned();
                         let inst = state.is_installed(&ext.id);
                         let en = state.is_enabled(&ext.id);
                         let selected = state.selected_id.as_deref() == Some(ext.id.as_str());
                         let (clicked, btn) =
-                            render_ext_row(ui, ext, inst, en, selected, preset);
+                            render_ext_row(ui, ext, tex.as_ref(), inst, en, selected, preset);
                         if clicked {
                             state.selected_id = Some(ext.id.clone());
                             state.detail_tab = ExtDetailTab::Details;
@@ -877,12 +939,14 @@ pub fn render_extensions_sidebar(
                 }
                 if state.show_recommended_sec {
                     for id in &market_ids {
-                        let Some(ext) = state.catalog.iter().find(|e| e.id == *id) else {
+                        let Some(ext) = state.catalog.iter().find(|e| e.id == *id).cloned() else {
                             continue;
                         };
+                        state.ensure_icon_texture(ui.ctx(), &ext);
+                        let tex = state.icon_texture(id).cloned();
                         let selected = state.selected_id.as_deref() == Some(id.as_str());
                         let (clicked, btn) =
-                            render_ext_row(ui, ext, false, false, selected, preset);
+                            render_ext_row(ui, &ext, tex.as_ref(), false, false, selected, preset);
                         if clicked {
                             state.selected_id = Some(id.clone());
                             state.detail_tab = ExtDetailTab::Details;
@@ -982,6 +1046,7 @@ enum RowBtn {
 fn render_ext_row(
     ui: &mut Ui,
     ext: &Extension,
+    icon_tex: Option<&egui::TextureHandle>,
     installed: bool,
     enabled: bool,
     selected: bool,
@@ -1009,7 +1074,7 @@ fn render_ext_row(
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                // Square icon badge
+                // Square icon badge (real PNG logo when available, vector fallback otherwise)
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
                 let badge_bg = egui::Color32::from_rgba_unmultiplied(
                     badge_col.r(),
@@ -1019,16 +1084,28 @@ fn render_ext_row(
                 );
                 ui.painter()
                     .rect_filled(ir, CornerRadius::same(6), badge_bg);
-                paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(ir.center(), egui::vec2(14.0, 14.0)),
-                    ext.icon,
-                    if installed && !enabled {
-                        theme::TEXT_DIM
+                if let Some(tex) = icon_tex {
+                    let tint = if installed && !enabled {
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 130)
                     } else {
-                        badge_col
-                    },
-                );
+                        egui::Color32::WHITE
+                    };
+                    egui::Image::new(tex)
+                        .corner_radius(CornerRadius::same(6))
+                        .tint(tint)
+                        .paint_at(ui, ir);
+                } else {
+                    paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(ir.center(), egui::vec2(14.0, 14.0)),
+                        ext.icon,
+                        if installed && !enabled {
+                            theme::TEXT_DIM
+                        } else {
+                            badge_col
+                        },
+                    );
+                }
 
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -1142,6 +1219,8 @@ pub fn render_extension_details_panel(
         state.selected_id = None;
         return (action, status_msg, custom_cmd);
     };
+    state.ensure_icon_texture(ui.ctx(), &ext);
+    let detail_icon_tex = state.icon_texture(&ext.id).cloned();
 
     let installed = state.is_installed(&ext.id);
     let enabled = state.is_enabled(&ext.id);
@@ -1169,12 +1248,18 @@ pub fn render_extension_details_panel(
                 );
                 ui.painter()
                     .rect_filled(ir, CornerRadius::same(12), badge_bg);
-                paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(ir.center(), egui::vec2(32.0, 32.0)),
-                    ext.icon,
-                    badge_col,
-                );
+                if let Some(ref tex) = detail_icon_tex {
+                    egui::Image::new(tex)
+                        .corner_radius(CornerRadius::same(12))
+                        .paint_at(ui, ir);
+                } else {
+                    paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(ir.center(), egui::vec2(32.0, 32.0)),
+                        ext.icon,
+                        badge_col,
+                    );
+                }
 
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
@@ -1500,6 +1585,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Bundled built-in Rust tokenizer & symbol extractor.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1524,6 +1611,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Local host integration with live TTFT/tok/s telemetry.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1548,6 +1637,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Full Twilight/Lagoon/Rosewood panoramic Agent Focus view.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1572,6 +1663,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Built-in workspace search engine.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1596,6 +1689,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Native Dev Tools dialog with one-click copy.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1620,6 +1715,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.1.0 — Auto-syncs with Settings minimap checkbox.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1644,6 +1741,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.2 — Vector icons replacing Unicode glyphs.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1668,6 +1767,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v2.3.1 — Dynamic theme accent badge color.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1692,6 +1793,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.2.0 — Full Focus card & CTA theme support.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1716,6 +1819,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.2.0 — Full Focus card & CTA theme support.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1740,6 +1845,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.0.0 — Initial release.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1764,6 +1871,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.4.0 — Improved nested quote handling.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
@@ -1788,6 +1897,8 @@ fn builtin_catalog() -> Vec<Extension> {
             changelog: "v1.1.3 — Initial marketplace release.".into(),
             custom_command: None,
             download_url: None,
+            icon_url: None,
+            icon_path: None,
             vsx_dir: None,
             verified: true,
             needs_js_host: false,
