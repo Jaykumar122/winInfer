@@ -3,6 +3,7 @@
 
 use crate::icons::{draw_icon, paint_icon, Icon};
 use crate::theme::{self, ThemePreset};
+use crate::vsx;
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Layout, Margin, Rect, RichText, ScrollArea, Sense,
     Stroke, TextEdit, Ui,
@@ -10,6 +11,8 @@ use eframe::egui::{
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtCategory {
@@ -76,6 +79,14 @@ pub struct Extension {
     pub features: Vec<String>,
     pub changelog: String,
     pub custom_command: Option<String>,
+    pub download_url: Option<String>,
+    pub vsx_dir: Option<PathBuf>,
+    pub verified: bool,
+    pub needs_js_host: bool,
+    pub contributed_themes: Vec<String>,
+    pub contributed_languages: Vec<String>,
+    pub contributed_snippets: usize,
+    pub contributed_commands: Vec<String>,
 }
 
 impl Extension {
@@ -92,22 +103,49 @@ impl Extension {
     }
 }
 
+enum ExtBgMsg {
+    SearchDone(Result<Vec<Extension>, String>),
+    InstallDone(Result<Box<Extension>, String>),
+}
+
+pub const VSX_CATEGORIES: &[(&str, &str)] = &[
+    ("All", "All"),
+    ("Languages", "Programming Languages"),
+    ("Themes", "Themes"),
+    ("Formatters", "Formatters"),
+    ("Linters", "Linters"),
+    ("Snippets", "Snippets"),
+    ("Debuggers", "Debuggers"),
+    ("AI", "Machine Learning"),
+    ("Git", "SCM Providers"),
+];
+
 pub struct ExtensionsState {
     pub catalog: Vec<Extension>,
+    pub online_results: Vec<Extension>,
     pub installed: HashSet<String>,
     pub disabled: HashSet<String>,
     pub query: String,
     pub filter: ExtFilter,
+    pub market_category: String,
+    pub market_status: String,
+    pub market_busy: bool,
+    pub show_vsix_input: bool,
+    pub vsix_path_input: String,
     pub selected_id: Option<String>,
     pub detail_tab: ExtDetailTab,
     pub show_installed_sec: bool,
     pub show_recommended_sec: bool,
+    pub show_online_sec: bool,
     pub state_path: PathBuf,
     pub local_dir: PathBuf,
+    tx: Sender<ExtBgMsg>,
+    rx: Receiver<ExtBgMsg>,
 }
 
 impl ExtensionsState {
     pub fn new(workspace_root: &Path) -> Self {
+        let (tx, rx) = mpsc::channel();
         let mut catalog = builtin_catalog();
         let state_dir = if workspace_root.join("Cargo.toml").exists() {
             workspace_root.to_path_buf()
@@ -117,8 +155,9 @@ impl ExtensionsState {
         let state_path = state_dir.join(".extensions.state");
         let local_dir = state_dir.join("extensions");
 
-        // Load user-created local extensions from `<root>/extensions/*/manifest.txt`.
+        // Load user-created local extensions and previously installed `.vsix` packages.
         load_local_manifests(&local_dir, &mut catalog);
+        vsx::load_installed_vsx(&local_dir, &mut catalog);
 
         let mut installed: HashSet<String> = catalog
             .iter()
@@ -146,17 +185,123 @@ impl ExtensionsState {
 
         Self {
             catalog,
+            online_results: Vec::new(),
             installed,
             disabled,
             query: String::new(),
             filter: ExtFilter::All,
+            market_category: "All".to_string(),
+            market_status: String::new(),
+            market_busy: false,
+            show_vsix_input: false,
+            vsix_path_input: String::new(),
             selected_id: None,
             detail_tab: ExtDetailTab::Details,
             show_installed_sec: true,
             show_recommended_sec: true,
+            show_online_sec: true,
             state_path,
             local_dir,
+            tx,
+            rx,
         }
+    }
+
+    pub fn poll(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                ExtBgMsg::SearchDone(Ok(list)) => {
+                    self.market_busy = false;
+                    self.market_status = format!("{} Open VSX result(s)", list.len());
+                    self.online_results = list;
+                    self.show_online_sec = true;
+                }
+                ExtBgMsg::SearchDone(Err(e)) => {
+                    self.market_busy = false;
+                    self.market_status = e;
+                }
+                ExtBgMsg::InstallDone(Ok(ext_box)) => {
+                    let ext = *ext_box;
+                    self.market_busy = false;
+                    let id = ext.id.clone();
+                    let name = ext.name.clone();
+                    if let Some(pos) = self.catalog.iter().position(|x| x.id == id) {
+                        self.catalog[pos] = ext;
+                    } else {
+                        self.catalog.push(ext);
+                    }
+                    self.installed.insert(id.clone());
+                    self.disabled.remove(&id);
+                    self.selected_id = Some(id);
+                    self.save();
+                    self.market_status = format!("Installed {name} (.vsix)");
+                }
+                ExtBgMsg::InstallDone(Err(e)) => {
+                    self.market_busy = false;
+                    self.market_status = format!("Install error: {e}");
+                }
+            }
+        }
+    }
+
+    pub fn search_marketplace(&mut self) {
+        if self.market_busy {
+            return;
+        }
+        let q = self.query.trim().to_string();
+        let cat = self.market_category.clone();
+        let tx = self.tx.clone();
+        self.market_busy = true;
+        self.market_status = if q.is_empty() {
+            format!("Browsing Open VSX ({cat})...")
+        } else {
+            format!("Searching Open VSX for \"{q}\"...")
+        };
+        thread::spawn(move || {
+            let cat_opt = if cat == "All" { None } else { Some(cat.as_str()) };
+            let res = vsx::search_open_vsx(&q, cat_opt, 25);
+            let _ = tx.send(ExtBgMsg::SearchDone(res));
+        });
+    }
+
+    pub fn install_online(&mut self, ext: &Extension) {
+        let Some(url) = ext.download_url.clone() else {
+            self.market_status = format!("No .vsix download URL for {}", ext.id);
+            return;
+        };
+        let id = ext.id.clone();
+        let local_dir = self.local_dir.clone();
+        let tx = self.tx.clone();
+        self.market_busy = true;
+        self.market_status = format!("Downloading {} v{}...", ext.name, ext.version);
+        thread::spawn(move || {
+            let res = vsx::download_and_install_vsix(&id, &url, &local_dir).map(Box::new);
+            let _ = tx.send(ExtBgMsg::InstallDone(res));
+        });
+    }
+
+    pub fn install_from_vsix_path(&mut self, raw_path: &str) {
+        let trimmed = raw_path.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            self.market_status = "Enter a path to a .vsix file".to_string();
+            return;
+        }
+        let path = PathBuf::from(trimmed);
+        let vsx_root = self.local_dir.join("vsx");
+        let tx = self.tx.clone();
+        self.market_busy = true;
+        self.market_status = format!("Installing {}...", path.display());
+        thread::spawn(move || {
+            let res = vsx::install_local_vsix(&path, &vsx_root, None).map(Box::new);
+            let _ = tx.send(ExtBgMsg::InstallDone(res));
+        });
+    }
+
+    pub fn find_any(&self, id: &str) -> Option<&Extension> {
+        self.catalog
+            .iter()
+            .find(|e| e.id == id)
+            .or_else(|| self.online_results.iter().find(|e| e.id == id))
     }
 
     pub fn is_installed(&self, id: &str) -> bool {
@@ -174,10 +319,16 @@ impl ExtensionsState {
     }
 
     pub fn uninstall(&mut self, id: &str) {
+        let mut remove_dir: Option<PathBuf> = None;
         if let Some(ext) = self.catalog.iter().find(|e| e.id == id) {
             if ext.builtin {
                 return;
             }
+            remove_dir = ext.vsx_dir.clone();
+        }
+        if let Some(ref d) = remove_dir {
+            vsx::remove_vsx_dir(d);
+            self.catalog.retain(|e| e.id != id);
         }
         self.installed.remove(id);
         self.disabled.remove(id);
@@ -197,13 +348,14 @@ impl ExtensionsState {
     pub fn reload_local(&mut self) -> usize {
         let mut fresh = builtin_catalog();
         let added = load_local_manifests(&self.local_dir, &mut fresh);
+        let vsx_added = vsx::load_installed_vsx(&self.local_dir, &mut fresh);
         for e in &fresh {
             if e.builtin {
                 self.installed.insert(e.id.clone());
             }
         }
         self.catalog = fresh;
-        added
+        added + vsx_added
     }
 
     pub fn scaffold_sample(&mut self) -> Option<PathBuf> {
@@ -369,6 +521,14 @@ pub fn parse_manifest(raw: &str) -> Option<Extension> {
         features: vec!["Local manifest extension".to_string()],
         changelog: "v0.1.0 — Initial local extension.".to_string(),
         custom_command: cmd,
+        download_url: None,
+        vsx_dir: None,
+        verified: false,
+        needs_js_host: false,
+        contributed_themes: Vec::new(),
+        contributed_languages: Vec::new(),
+        contributed_snippets: 0,
+        contributed_commands: Vec::new(),
     })
 }
 
@@ -393,7 +553,7 @@ pub fn render_extensions_sidebar(
     let mut status_msg = None;
     let mut custom_cmd = None;
 
-    // Header bar: EXTENSIONS + Reload + Create Local
+    // Header bar: EXTENSIONS + Reload + .vsix + Create Local
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("EXTENSIONS")
@@ -423,6 +583,30 @@ pub fn render_extensions_sidebar(
             if ui
                 .add(
                     egui::Button::new(
+                        RichText::new("+ .vsix")
+                            .font(theme::ui_font(9.5))
+                            .color(if state.show_vsix_input {
+                                theme::ACCENT_PILL_TEXT
+                            } else {
+                                theme::SUCCESS
+                            }),
+                    )
+                    .fill(if state.show_vsix_input {
+                        preset.accent_color()
+                    } else {
+                        theme::GLASS_FILL_HOVER
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(4)),
+                )
+                .on_hover_text("Install a local VS Code .vsix package")
+                .clicked()
+            {
+                state.show_vsix_input = !state.show_vsix_input;
+            }
+            if ui
+                .add(
+                    egui::Button::new(
                         RichText::new("Reload")
                             .font(theme::ui_font(9.5))
                             .color(theme::TEXT_MUTED),
@@ -430,17 +614,44 @@ pub fn render_extensions_sidebar(
                     .fill(egui::Color32::TRANSPARENT)
                     .stroke(Stroke::NONE),
                 )
-                .on_hover_text("Reload local extensions folder")
+                .on_hover_text("Reload local & .vsix extensions folder")
                 .clicked()
             {
                 let n = state.reload_local();
-                status_msg = Some(format!("Reloaded extensions ({n} local)"));
+                status_msg = Some(format!("Reloaded extensions ({n} local/.vsix)"));
             }
         });
     });
 
+    if state.show_vsix_input {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(theme::DARK_CODE_BOX)
+            .stroke(Stroke::new(0.8_f32, theme::SUCCESS))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(6, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let te = ui.add(
+                        TextEdit::singleline(&mut state.vsix_path_input)
+                            .frame(false)
+                            .font(theme::code_font(10.0))
+                            .text_color(theme::TEXT_PRIMARY)
+                            .desired_width((ui.available_width() - 52.0).max(60.0))
+                            .hint_text("Path to .vsix file..."),
+                    );
+                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.small_button("Install").clicked() || enter) && !state.market_busy {
+                        let p = state.vsix_path_input.clone();
+                        state.install_from_vsix_path(&p);
+                    }
+                });
+            });
+    }
+
     ui.add_space(4.0);
-    // VS Code-style Search Extensions input
+    // VS Code-style Search Extensions input (Enter searches Open VSX live!)
+    let mut trigger_online_search = false;
     egui::Frame::new()
         .fill(theme::DARK_CODE_BOX)
         .stroke(Stroke::new(0.8_f32, preset.border_color()))
@@ -449,20 +660,83 @@ pub fn render_extensions_sidebar(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 draw_icon(ui, Icon::Search, 11.0, theme::TEXT_MUTED);
-                ui.add(
+                let te = ui.add(
                     TextEdit::singleline(&mut state.query)
                         .frame(false)
                         .font(theme::ui_font(11.0))
                         .text_color(theme::TEXT_PRIMARY)
-                        .desired_width(f32::INFINITY)
+                        .desired_width((ui.available_width() - 48.0).max(60.0))
                         .hint_text(
-                            RichText::new("Search Extensions...")
-                                .font(theme::ui_font(11.0))
+                            RichText::new("Search Open VSX / local...")
+                                .font(theme::ui_font(10.5))
                                 .color(theme::TEXT_DIM),
                         ),
                 );
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    trigger_online_search = true;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(if state.market_busy { "..." } else { "Web" })
+                                .font(theme::ui_font(9.5))
+                                .color(theme::ACCENT_PILL_TEXT),
+                        )
+                        .fill(preset.accent_color())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(4)),
+                    )
+                    .on_hover_text("Search live Open VSX Marketplace (all VS Code extensions)")
+                    .clicked()
+                {
+                    trigger_online_search = true;
+                }
             });
         });
+
+    ui.add_space(4.0);
+    // Category chips covering all VS Code extension types
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+        for &(short, api_cat) in VSX_CATEGORIES {
+            let act = state.market_category == api_cat;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(short)
+                            .font(theme::ui_font(9.0))
+                            .color(if act {
+                                theme::ACCENT_PILL_TEXT
+                            } else {
+                                theme::TEXT_DIM
+                            }),
+                    )
+                    .fill(if act {
+                        preset.purple_color()
+                    } else {
+                        theme::GLASS_FILL
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(4)),
+                )
+                .clicked()
+            {
+                state.market_category = api_cat.to_string();
+                trigger_online_search = true;
+            }
+        }
+    });
+    if trigger_online_search {
+        state.search_marketplace();
+    }
+    if !state.market_status.is_empty() {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(&state.market_status)
+                .font(theme::code_font(9.0))
+                .color(theme::TEXT_MUTED),
+        );
+    }
 
     ui.add_space(5.0);
     // Filter chips: All | Installed | Market | Off
@@ -566,7 +840,36 @@ pub fn render_extensions_sidebar(
                 ui.add_space(8.0);
             }
 
-            // Section 2: MARKETPLACE / RECOMMENDED
+            // Section 2: LIVE OPEN VSX MARKETPLACE RESULTS
+            let mut do_install_online: Option<Extension> = None;
+            if !state.online_results.is_empty() && !matches!(filter, ExtFilter::Installed | ExtFilter::Disabled) {
+                let hdr = format!("OPEN VSX  ({})", state.online_results.len());
+                if section_header(ui, &hdr, state.show_online_sec) {
+                    state.show_online_sec = !state.show_online_sec;
+                }
+                if state.show_online_sec {
+                    for ext in &state.online_results {
+                        let inst = state.is_installed(&ext.id);
+                        let en = state.is_enabled(&ext.id);
+                        let selected = state.selected_id.as_deref() == Some(ext.id.as_str());
+                        let (clicked, btn) =
+                            render_ext_row(ui, ext, inst, en, selected, preset);
+                        if clicked {
+                            state.selected_id = Some(ext.id.clone());
+                            state.detail_tab = ExtDetailTab::Details;
+                        }
+                        match btn {
+                            RowBtn::Install => do_install_online = Some(ext.clone()),
+                            RowBtn::Toggle => do_toggle = Some(ext.id.clone()),
+                            RowBtn::Uninstall => do_uninstall = Some(ext.id.clone()),
+                            RowBtn::None => {}
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+            }
+
+            // Section 3: MARKETPLACE / RECOMMENDED
             if !market_ids.is_empty() {
                 let hdr = format!("RECOMMENDED  ({})", market_ids.len());
                 if section_header(ui, &hdr, state.show_recommended_sec) {
@@ -591,15 +894,18 @@ pub fn render_extensions_sidebar(
                 }
             }
 
-            if installed_ids.is_empty() && market_ids.is_empty() {
+            if installed_ids.is_empty() && market_ids.is_empty() && state.online_results.is_empty() {
                 ui.add_space(16.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("No matching extensions")
-                            .font(theme::ui_font(11.0))
+                        RichText::new("No local match — press Enter or Web to search Open VSX")
+                            .font(theme::ui_font(10.5))
                             .color(theme::TEXT_MUTED),
                     );
                 });
+            }
+            if let Some(ext) = do_install_online {
+                state.install_online(&ext);
             }
         });
 
@@ -832,7 +1138,7 @@ pub fn render_extension_details_panel(
     let Some(sel_id) = state.selected_id.clone() else {
         return (action, status_msg, custom_cmd);
     };
-    let Some(ext) = state.catalog.iter().find(|e| e.id == sel_id).cloned() else {
+    let Some(ext) = state.find_any(&sel_id).cloned() else {
         state.selected_id = None;
         return (action, status_msg, custom_cmd);
     };
@@ -881,7 +1187,7 @@ pub fn render_extension_details_panel(
                     // Clean wrapped metadata pills (never splits mid-badge)
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                        for chip in [
+                        let mut meta_chips = vec![
                             ext.publisher.clone(),
                             ext.id.clone(),
                             format!("v{}", ext.version),
@@ -891,7 +1197,14 @@ pub fn render_extension_details_panel(
                                 format!("{} installs", ext.downloads)
                             },
                             format!("Rating {}", ext.rating),
-                        ] {
+                        ];
+                        if ext.verified {
+                            meta_chips.push("Verified".to_string());
+                        }
+                        if ext.needs_js_host {
+                            meta_chips.push("JS/TS Host Metadata".to_string());
+                        }
+                        for chip in meta_chips {
                             egui::Frame::new()
                                 .fill(theme::GLASS_FILL_HOVER)
                                 .corner_radius(CornerRadius::same(4))
@@ -1065,6 +1378,62 @@ pub fn render_extension_details_panel(
                                 );
                             });
                         }
+                        if !ext.contributed_themes.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("THEMES")
+                                    .font(theme::ui_font(10.0))
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            for t in &ext.contributed_themes {
+                                ui.label(
+                                    RichText::new(format!("• {t}"))
+                                        .font(theme::code_font(11.5))
+                                        .color(theme::TEXT_BODY),
+                                );
+                            }
+                        }
+                        if !ext.contributed_languages.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("LANGUAGES")
+                                    .font(theme::ui_font(10.0))
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            for l in &ext.contributed_languages {
+                                ui.label(
+                                    RichText::new(format!("• {l}"))
+                                        .font(theme::code_font(11.5))
+                                        .color(theme::TEXT_BODY),
+                                );
+                            }
+                        }
+                        if ext.contributed_snippets > 0 {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("SNIPPETS: {} pack(s)", ext.contributed_snippets))
+                                    .font(theme::code_font(11.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        }
+                        if !ext.contributed_commands.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("COMMANDS")
+                                    .font(theme::ui_font(10.0))
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            for c in &ext.contributed_commands {
+                                ui.label(
+                                    RichText::new(format!("• {c}"))
+                                        .font(theme::code_font(11.5))
+                                        .color(theme::TEXT_BODY),
+                                );
+                            }
+                        }
                     }
                     ExtDetailTab::Changelog => {
                         ui.label(
@@ -1077,12 +1446,17 @@ pub fn render_extension_details_panel(
         });
 
     if do_install {
-        state.install(&ext.id);
-        let eff = state.side_effect_for(&ext.id, true);
-        if eff != ExtAction::None {
-            action = eff;
+        if ext.download_url.is_some() {
+            state.install_online(&ext);
+            status_msg = Some(format!("Downloading {}...", ext.name));
+        } else {
+            state.install(&ext.id);
+            let eff = state.side_effect_for(&ext.id, true);
+            if eff != ExtAction::None {
+                action = eff;
+            }
+            status_msg = Some(format!("Installed {}", ext.name));
         }
-        status_msg = Some(format!("Installed {}", ext.name));
     }
     if do_uninstall {
         let eff = state.side_effect_for(&ext.id, false);
@@ -1125,6 +1499,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Zero-RAM pure Rust tokenizer".into(), "Live Outline symbols".into(), "Foldable code context".into()],
             changelog: "v1.0.0 — Bundled built-in Rust tokenizer & symbol extractor.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.local-host".into(),
@@ -1141,6 +1523,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["SSE token streaming".into(), "MTP K=2 speculative decoding".into(), "Deterministic prefix context packing".into()],
             changelog: "v1.0.0 — Local host integration with live TTFT/tok/s telemetry.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.agent-focus".into(),
@@ -1157,6 +1547,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Ctrl+Shift+Space toggle".into(), "Live CPU/RAM/GPU sparklines".into(), "Per-hunk & batch diff review".into()],
             changelog: "v1.0.0 — Full Twilight/Lagoon/Rosewood panoramic Agent Focus view.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.search-pro".into(),
@@ -1173,6 +1571,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec![".gitignore aware scanning".into(), "Regex & literal toggles".into(), "Binary file safety guard".into()],
             changelog: "v1.0.0 — Built-in workspace search engine.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.dev-tools".into(),
@@ -1189,6 +1595,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["JSON prettify & minify".into(), "Base64 encode/decode".into(), "URL encode/decode".into()],
             changelog: "v1.0.0 — Native Dev Tools dialog with one-click copy.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.code-minimap".into(),
@@ -1205,6 +1619,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Zero-allocation viewport preview".into(), "Auto-hides in Split Editor".into(), "Toggle live via Enable/Disable".into()],
             changelog: "v1.1.0 — Auto-syncs with Settings minimap checkbox.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.pomodoro-focus".into(),
@@ -1221,6 +1643,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Sunset twilight pine landscape card".into(), "Play/pause & reset timer".into(), "Status bar completion message".into()],
             changelog: "v1.0.2 — Vector icons replacing Unicode glyphs.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.git-lens".into(),
@@ -1237,6 +1667,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Activity Bar dirty count badge".into(), "One-click stage & unstage".into(), "Quick open Source Control view".into()],
             changelog: "v2.3.1 — Dynamic theme accent badge color.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.theme-lagoon".into(),
@@ -1253,6 +1691,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Full panel & border recoloring".into(), "Cohesive teal Agent Focus banner".into(), "WCAG AA verified contrast".into()],
             changelog: "v1.2.0 — Full Focus card & CTA theme support.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.theme-rosewood".into(),
@@ -1269,6 +1715,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Full panel & border recoloring".into(), "Rose-tinted panoramic alpine hero".into(), "Warm gradient CTAs".into()],
             changelog: "v1.2.0 — Full Focus card & CTA theme support.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.prettier-wrap".into(),
@@ -1285,6 +1739,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Instant Alt+Z toggle sync".into(), "Auto-invalidates galley cache".into()],
             changelog: "v1.0.0 — Initial release.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.python-pack".into(),
@@ -1301,6 +1763,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["Triple-quote multiline tokens".into(), "Function/class outline".into()],
             changelog: "v1.4.0 — Improved nested quote handling.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
         Extension {
             id: "wininfer.json-toml".into(),
@@ -1317,6 +1787,14 @@ fn builtin_catalog() -> Vec<Extension> {
             features: vec!["JSON/TOML syntax colors".into(), "One-click format & minify".into()],
             changelog: "v1.1.3 — Initial marketplace release.".into(),
             custom_command: None,
+            download_url: None,
+            vsx_dir: None,
+            verified: true,
+            needs_js_host: false,
+            contributed_themes: Vec::new(),
+            contributed_languages: Vec::new(),
+            contributed_snippets: 0,
+            contributed_commands: Vec::new(),
         },
     ]
 }

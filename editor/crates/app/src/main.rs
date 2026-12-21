@@ -10,6 +10,7 @@ mod icons;
 mod models_ui;
 mod sys_stats;
 mod theme;
+mod vsx;
 mod win32_snap;
 
 use agent::{
@@ -1743,6 +1744,7 @@ impl eframe::App for AppState {
         self.poll_chat();
         self.poll_command();
         self.hub.poll();
+        self.extensions.poll();
         self.handle_shortcuts(ctx);
 
         if !self.snap_hook_installed {
