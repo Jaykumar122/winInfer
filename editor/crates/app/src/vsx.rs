@@ -561,7 +561,7 @@ pub fn decode_icon_file(path: &Path) -> Option<ColorImage> {
     let bytes = fs::read(path).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
     let resized = if img.width() > 96 || img.height() > 96 {
-        img.resize_to_fill(96, 96, image::imageops::FilterType::Triangle)
+        img.resize(96, 96, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };

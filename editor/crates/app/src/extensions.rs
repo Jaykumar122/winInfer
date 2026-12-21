@@ -1083,25 +1083,28 @@ fn render_ext_row(
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                // Square icon badge (real PNG logo when available, vector fallback otherwise)
+                // Square icon badge (real PNG logo cleanly with rounded corners, tinted badge only for vector fallback)
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-                let badge_bg = egui::Color32::from_rgba_unmultiplied(
-                    badge_col.r(),
-                    badge_col.g(),
-                    badge_col.b(),
-                    36,
-                );
-                ui.painter()
-                    .rect_filled(ir, CornerRadius::same(6), badge_bg);
                 if let Some(tex) = icon_tex {
                     let tint = if installed && !enabled {
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 130)
                     } else {
                         egui::Color32::WHITE
                     };
-                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    ui.painter().image(tex.id(), ir, uv, tint);
+                    egui::Image::new(tex)
+                        .maintain_aspect_ratio(true)
+                        .corner_radius(CornerRadius::same(6))
+                        .tint(tint)
+                        .paint_at(ui, ir);
                 } else {
+                    let badge_bg = egui::Color32::from_rgba_unmultiplied(
+                        badge_col.r(),
+                        badge_col.g(),
+                        badge_col.b(),
+                        36,
+                    );
+                    ui.painter()
+                        .rect_filled(ir, CornerRadius::same(6), badge_bg);
                     paint_icon(
                         ui.painter(),
                         Rect::from_center_size(ir.center(), egui::vec2(14.0, 14.0)),
@@ -1247,18 +1250,20 @@ pub fn render_extension_details_panel(
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());
-                let badge_bg = egui::Color32::from_rgba_unmultiplied(
-                    badge_col.r(),
-                    badge_col.g(),
-                    badge_col.b(),
-                    42,
-                );
-                ui.painter()
-                    .rect_filled(ir, CornerRadius::same(12), badge_bg);
                 if let Some(ref tex) = detail_icon_tex {
-                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    ui.painter().image(tex.id(), ir, uv, egui::Color32::WHITE);
+                    egui::Image::new(tex)
+                        .maintain_aspect_ratio(true)
+                        .corner_radius(CornerRadius::same(10))
+                        .paint_at(ui, ir);
                 } else {
+                    let badge_bg = egui::Color32::from_rgba_unmultiplied(
+                        badge_col.r(),
+                        badge_col.g(),
+                        badge_col.b(),
+                        42,
+                    );
+                    ui.painter()
+                        .rect_filled(ir, CornerRadius::same(12), badge_bg);
                     paint_icon(
                         ui.painter(),
                         Rect::from_center_size(ir.center(), egui::vec2(32.0, 32.0)),
