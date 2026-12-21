@@ -5567,6 +5567,50 @@ impl eframe::App for AppState {
                                             self.split_tab = Some(next);
                                         }
                                     }
+                                    if let Some(ai) = self.active_tab {
+                                        let is_html = self.tabs[ai]
+                                            .path
+                                            .extension()
+                                            .and_then(|e| e.to_str())
+                                            .is_some_and(|e| {
+                                                e.eq_ignore_ascii_case("html")
+                                                    || e.eq_ignore_ascii_case("htm")
+                                            });
+                                        if is_html
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Live")
+                                                            .font(theme::ui_font(10.5))
+                                                            .strong()
+                                                            .color(theme::ACCENT_PILL_TEXT),
+                                                    )
+                                                    .fill(self.theme_preset.accent_color())
+                                                    .corner_radius(CornerRadius::same(5))
+                                                    .min_size(egui::vec2(0.0, 20.0)),
+                                                )
+                                                .on_hover_text("Save & open HTML Live Preview in browser")
+                                                .clicked()
+                                        {
+                                            let p = self.tabs[ai].path.clone();
+                                            if self.tabs[ai].buffer.is_dirty() {
+                                                let txt = self.tabs[ai].buffer.text().to_string();
+                                                let _ = save_utf8_file(&p, &txt);
+                                            }
+                                            #[cfg(windows)]
+                                            {
+                                                let _ = std::process::Command::new("cmd")
+                                                    .args(["/C", "start", "", &p.to_string_lossy()])
+                                                    .spawn();
+                                            }
+                                            self.status_msg = format!(
+                                                "Opened Live Preview: {}",
+                                                p.file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_default()
+                                            );
+                                        }
+                                    }
                                 });
                             });
                         });
