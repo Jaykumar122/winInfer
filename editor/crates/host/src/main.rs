@@ -117,6 +117,7 @@ struct SharedInner {
 
 pub struct HostState {
     inner: Mutex<SharedInner>,
+    lifecycle_mu: Mutex<()>,
     token: String,
     models_root: PathBuf,
     caps: EngineCaps,
@@ -277,7 +278,7 @@ fn query_engine_caps(cli_path: &str) -> EngineCaps {
     EngineCaps::default()
 }
 
-fn stop_engine(state: &Arc<HostState>) {
+fn stop_engine_locked(state: &Arc<HostState>) {
     let eng_opt = {
         let mut inner = state.inner.lock().unwrap();
         let e = inner.engine.take();
@@ -298,8 +299,14 @@ fn stop_engine(state: &Arc<HostState>) {
     notify_status(state);
 }
 
+fn stop_engine(state: &Arc<HostState>) {
+    let _lifecycle = state.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
+    stop_engine_locked(state);
+}
+
 fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> Result<(), String> {
-    stop_engine(state);
+    let _lifecycle = state.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
+    stop_engine_locked(state);
     let cfg = {
         let mut inner = state.inner.lock().unwrap();
         if let Some(c) = override_cfg {
