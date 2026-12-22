@@ -66,6 +66,8 @@ pub struct PermissionRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentToolCall {
     ReadFile { path: String },
+    CreateFile { path: String, content: String },
+    CreateDir { path: String },
     SearchWorkspace { query: String, regex: bool },
     GitStatus,
     GitDiff { path: Option<String> },
@@ -132,6 +134,13 @@ pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> 
     };
     let call = match name {
         "read_file" => AgentToolCall::ReadFile {
+            path: string_arg("path")?,
+        },
+        "create_file" | "write_file" => AgentToolCall::CreateFile {
+            path: string_arg("path")?,
+            content: string_arg("content")?,
+        },
+        "create_dir" | "mkdir" => AgentToolCall::CreateDir {
             path: string_arg("path")?,
         },
         "search_workspace" => {
