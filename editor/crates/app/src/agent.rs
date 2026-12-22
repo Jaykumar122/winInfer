@@ -103,24 +103,72 @@ impl AgentToolCall {
     }
 }
 
-/// Read one explicit JSON tool request wrapped in `<tool_call>...</tool_call>`.
+/// Read one explicit JSON tool request wrapped in `<tool_call>...</tool_call>`,
+/// or a bare `{"name": "<known_tool>", "arguments": {...}}` JSON object emitted
+/// by local models that omit the XML wrapper.
 /// Only one tool call is accepted per model response.
 pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> {
     const OPEN: &str = "<tool_call>";
     const CLOSE: &str = "</tool_call>";
-    let Some(start) = response.find(OPEN) else {
-        return Ok(None);
-    };
-    let body_start = start + OPEN.len();
-    let Some(end_rel) = response[body_start..].find(CLOSE) else {
-        return Err("Incomplete tool call; expected </tool_call>".to_string());
-    };
-    if response[end_rel + body_start + CLOSE.len()..].contains(OPEN) {
-        return Err("Only one tool call is allowed per response".to_string());
-    }
-    let value: serde_json::Value =
+    const KNOWN_TOOLS: &[&str] = &[
+        "read_file",
+        "create_file",
+        "write_file",
+        "create_dir",
+        "mkdir",
+        "rename_file",
+        "move_file",
+        "rename",
+        "delete_file",
+        "remove_file",
+        "search_workspace",
+        "git_status",
+        "git_diff",
+        "run_command",
+        "git_stage",
+        "git_commit",
+    ];
+    let value: serde_json::Value = if let Some(start) = response.find(OPEN) {
+        let body_start = start + OPEN.len();
+        let Some(end_rel) = response[body_start..].find(CLOSE) else {
+            return Err("Incomplete tool call; expected </tool_call>".to_string());
+        };
+        if response[end_rel + body_start + CLOSE.len()..].contains(OPEN) {
+            return Err("Only one tool call is allowed per response".to_string());
+        }
         serde_json::from_str(response[body_start..body_start + end_rel].trim())
-            .map_err(|e| format!("Invalid tool-call JSON: {e}"))?;
+            .map_err(|e| format!("Invalid tool-call JSON: {e}"))?
+    } else {
+        // Fallback: detect a bare JSON tool call matching one of our exact known tools.
+        let mut found: Option<serde_json::Value> = None;
+        for (idx, _) in response.match_indices('{') {
+            let slice = &response[idx..];
+            if !slice.contains("\"name\"") || !slice.contains("\"arguments\"") {
+                continue;
+            }
+            if let Some(Ok(val)) = serde_json::Deserializer::from_str(slice)
+                .into_iter::<serde_json::Value>()
+                .next()
+            {
+                let is_known = val
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|n| KNOWN_TOOLS.contains(&n))
+                    && val
+                        .get("arguments")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some();
+                if is_known {
+                    found = Some(val);
+                    break;
+                }
+            }
+        }
+        match found {
+            Some(v) => v,
+            None => return Ok(None),
+        }
+    };
     let name = value
         .get("name")
         .and_then(serde_json::Value::as_str)
@@ -468,6 +516,22 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(del.approval_prompt().as_deref(), Some("delete old.html"));
+        // Exact unwrapped format emitted by Qwen4-35B-A3B in live IDE screenshot:
+        assert_eq!(
+            parse_tool_call(
+                "I'll rename the file from `login.html` to `hello.html`.\n\n{\"name\": \"rename_file\", \"arguments\": {\"from\": \"login.html\", \"to\": \"hello.html\"}}"
+            )
+            .unwrap(),
+            Some(AgentToolCall::RenameFile {
+                from: "login.html".to_string(),
+                to: "hello.html".to_string(),
+            })
+        );
+        // Non-tool JSON with unknown name is ignored:
+        assert_eq!(
+            parse_tool_call(r#"{"name": "example", "arguments": {"a": 1}}"#).unwrap(),
+            None
+        );
     }
 
     #[test]
