@@ -1657,6 +1657,82 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
     return cudaGetLastError();
 }
 
+__global__ void kernel_hc_silu_scale_inject_batch(const f32* __restrict__ down_batch,
+                                                  f32* __restrict__ lo_batch,
+                                                  f32* __restrict__ inject_batch,
+                                                  u32 batch_m,
+                                                  u32 down_rows,
+                                                  u32 lr,
+                                                  u32 hc,
+                                                  f32 inv_hc,
+                                                  bool has_inject) {
+    const u32 idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const u32 m = blockIdx.y;
+    if (m >= batch_m) return;
+    const f32* dm = down_batch + static_cast<size_t>(m) * down_rows;
+    if (idx < lr) {
+        const f32 v = dm[idx] * inv_hc;
+        lo_batch[static_cast<size_t>(m) * lr + idx] = v / (1.0f + expf(-v));
+    }
+    if (has_inject && idx < hc) {
+        inject_batch[static_cast<size_t>(m) * hc + idx] = dm[lr + idx];
+    }
+}
+
+__global__ void kernel_hc_gated_sum_batch(const f32* __restrict__ xn_batch,
+                                          const f32* __restrict__ gate_batch,
+                                          f32* __restrict__ out_batch,
+                                          u32 batch_m,
+                                          u32 hs,
+                                          u32 hc,
+                                          f32 inv_hc) {
+    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    const u32 m = blockIdx.y;
+    if (m >= batch_m || i >= hs) return;
+    const u32 hc_dim = hc * hs;
+    const f32* xm = xn_batch + static_cast<size_t>(m) * hc_dim;
+    const f32* gm = gate_batch + static_cast<size_t>(m) * hc_dim;
+    f32 sum = 0.0f;
+    for (u32 c = 0; c < hc; ++c) {
+        const u32 off = c * hs + i;
+        const f32 g = 1.0f / (1.0f + expf(-gm[off]));
+        sum += xm[off] * g;
+    }
+    out_batch[static_cast<size_t>(m) * hs + i] = sum * inv_hc;
+}
+
+cudaError_t launch_hc_silu_scale_inject_batch(const f32* down_batch,
+                                              f32* lo_batch,
+                                              f32* inject_batch,
+                                              u32 batch_m,
+                                              u32 down_rows,
+                                              u32 lr,
+                                              u32 hc,
+                                              f32 inv_hc,
+                                              bool has_inject,
+                                              cudaStream_t stream) {
+    const u32 threads = 256;
+    const dim3 grid((lr + threads - 1) / threads, batch_m);
+    kernel_hc_silu_scale_inject_batch<<<grid, threads, 0, stream>>>(
+        down_batch, lo_batch, inject_batch, batch_m, down_rows, lr, hc, inv_hc, has_inject);
+    return cudaGetLastError();
+}
+
+cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
+                                      const f32* gate_batch,
+                                      f32* out_batch,
+                                      u32 batch_m,
+                                      u32 hs,
+                                      u32 hc,
+                                      f32 inv_hc,
+                                      cudaStream_t stream) {
+    const u32 threads = 256;
+    const dim3 grid((hs + threads - 1) / threads, batch_m);
+    kernel_hc_gated_sum_batch<<<grid, threads, 0, stream>>>(
+        xn_batch, gate_batch, out_batch, batch_m, hs, hc, inv_hc);
+    return cudaGetLastError();
+}
+
 __global__ void kernel_swiglu_mul(const f32* __restrict__ gate,
                                   const f32* __restrict__ up,
                                   f32* __restrict__ out,

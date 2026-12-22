@@ -112,6 +112,24 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
                                 u32 hc,
                                 f32 inv_hc,
                                 cudaStream_t stream);
+cudaError_t launch_hc_silu_scale_inject_batch(const f32* down_batch,
+                                              f32* lo_batch,
+                                              f32* inject_batch,
+                                              u32 batch_m,
+                                              u32 down_rows,
+                                              u32 lr,
+                                              u32 hc,
+                                              f32 inv_hc,
+                                              bool has_inject,
+                                              cudaStream_t stream);
+cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
+                                      const f32* gate_batch,
+                                      f32* out_batch,
+                                      u32 batch_m,
+                                      u32 hs,
+                                      u32 hc,
+                                      f32 inv_hc,
+                                      cudaStream_t stream);
 cudaError_t launch_swiglu_mul(const f32* gate,
                               const f32* up,
                               f32* out,
@@ -1060,6 +1078,112 @@ Status CudaBackend::hc_mix_fused_sync(const VramAllocation& down_vram,
     (void)down_vram; (void)down_type_id; (void)up_vram; (void)up_type_id;
     (void)has_inject; (void)host_xn; (void)host_layer_in; (void)host_inject;
     (void)hc; (void)hs; (void)lr;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::hc_mix_fused_batch_sync(const VramAllocation& down_vram,
+                                            u32 down_type_id,
+                                            const VramAllocation& up_vram,
+                                            u32 up_type_id,
+                                            bool has_inject,
+                                            const f32* host_xn_batch,
+                                            f32* host_layer_in_batch,
+                                            f32* host_inject_batch,
+                                            u32 batch_m,
+                                            u32 hc,
+                                            u32 hs,
+                                            u32 lr) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!down_vram.valid() || !up_vram.valid() || !host_xn_batch || !host_layer_in_batch ||
+        batch_m == 0 || batch_m > 4u || hc == 0 || hs == 0 || lr == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for hc_mix_fused_batch_sync");
+    }
+    if (batch_m == 1u) {
+        return hc_mix_fused_sync(down_vram, down_type_id, up_vram, up_type_id,
+                                 has_inject, host_xn_batch, host_layer_in_batch, host_inject_batch,
+                                 hc, hs, lr);
+    }
+    const u32 hc_dim = hc * hs;
+    const u32 down_rows = has_inject ? (lr + hc) : lr;
+    const u64 total_x = static_cast<u64>(batch_m) * hc_dim;
+    const u64 total_out = static_cast<u64>(batch_m) * hs;
+    const u64 total_inj = has_inject ? static_cast<u64>(batch_m) * hc : 0ULL;
+    const u64 total_down = static_cast<u64>(batch_m) * down_rows;
+    const u64 total_lo = static_cast<u64>(batch_m) * lr;
+    const u64 total_gate = static_cast<u64>(batch_m) * hc_dim;
+    const u64 need_y = total_out + total_inj + total_down + total_lo + total_gate;
+    if (total_x > kScratchMaxXFloats || need_y > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "hc_mix_fused_batch_sync exceeds scratch buffers");
+    }
+
+    const u64 x_bytes = total_x * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_xn_batch, static_cast<size_t>(x_bytes));
+    Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+    if (!st.is_ok()) return st;
+
+    const f32* d_xn_base = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_out_base = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_inj_base = d_out_base + total_out;
+    f32* d_down_all = d_inj_base + total_inj;
+    f32* d_lo_all = d_down_all + total_down;
+    f32* d_gate_all = d_lo_all + total_lo;
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+
+    auto launch_gemm = [&](const VramAllocation& w, u32 tid, const f32* x_ptr, f32* y_ptr, u32 r, u32 c) -> cudaError_t {
+        switch (tid) {
+            case kGgmlTypeQ8_0: return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            case kGgmlTypeBF16: return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            case kGgmlTypeQ4_0: return kernels::launch_gemm_batch_q4_0(static_cast<const BlockQ4_0*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            default: {
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const f32* xm = x_ptr + static_cast<size_t>(m) * c;
+                    f32* ym = y_ptr + static_cast<size_t>(m) * r;
+                    cudaError_t err = cudaErrorInvalidValue;
+                    switch (tid) {
+                        case kGgmlTypeF32:  err = kernels::launch_gemv_f32(static_cast<const f32*>(w.ptr), xm, ym, r, c, stream); break;
+                        case kGgmlTypeF16:  err = kernels::launch_vec_dot_f16(static_cast<const u16*>(w.ptr), xm, ym, r, c, stream); break;
+                        case kGgmlTypeQ4_K: err = kernels::launch_vec_dot_q4_k(static_cast<const BlockQ4_K*>(w.ptr), xm, ym, r, c, stream); break;
+                        default: break;
+                    }
+                    if (err != cudaSuccess) return err;
+                }
+                return cudaSuccess;
+            }
+        }
+    };
+
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    st = cuda_status(launch_gemm(down_vram, down_type_id, d_xn_base, d_down_all, down_rows, hc_dim), "hc_batch_down");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_hc_silu_scale_inject_batch(
+        d_down_all, d_lo_all, has_inject ? d_inj_base : d_lo_all, batch_m, down_rows, lr, hc, inv_hc, has_inject, stream), "hc_batch_silu");
+    if (!st.is_ok()) return st;
+    st = cuda_status(launch_gemm(up_vram, up_type_id, d_lo_all, d_gate_all, hc_dim, lr), "hc_batch_up");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_hc_gated_sum_batch(d_xn_base, d_gate_all, d_out_base, batch_m, hs, hc, inv_hc, stream), "hc_batch_sum");
+    if (!st.is_ok()) return st;
+
+    const u64 out_floats = total_out + total_inj;
+    const u64 out_bytes = out_floats * sizeof(f32);
+    st = copy_d2h_async(h_pinned_y_.ptr, d_out_base, out_bytes);
+    if (!st.is_ok()) return st;
+    st = synchronize();
+    if (!st.is_ok()) return st;
+
+    const f32* hy = static_cast<const f32*>(h_pinned_y_.ptr);
+    std::memcpy(host_layer_in_batch, hy, static_cast<size_t>(total_out) * sizeof(f32));
+    if (has_inject && host_inject_batch != nullptr) {
+        std::memcpy(host_inject_batch, hy + total_out, static_cast<size_t>(total_inj) * sizeof(f32));
+    }
+    return Status::ok();
+#else
+    (void)down_vram; (void)down_type_id; (void)up_vram; (void)up_type_id;
+    (void)has_inject; (void)host_xn_batch; (void)host_layer_in_batch; (void)host_inject_batch;
+    (void)batch_m; (void)hc; (void)hs; (void)lr;
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
 #endif
 }

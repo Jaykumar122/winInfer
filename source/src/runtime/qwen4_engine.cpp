@@ -2467,6 +2467,28 @@ Status Qwen4Engine::forward_tokens_batch(
                 norm_token(m);
             }
         }
+        static const bool kGpuChainE2 = []() {
+            const char* v = std::getenv("WININFER_GPU_CHAIN_E2");
+            return v != nullptr && v[0] == '1';
+        }();
+        // Campaign E2: when enabled and batch_m <= 4, run the fused HC mix chain on GPU
+        // in one H2D + one D2H + one sync instead of two separate CPU GEMMs + barriers.
+        if (kGpuChainE2 && batch_m <= 4u &&
+            down_ref.vram.ptr != nullptr && up_ref.vram.ptr != nullptr &&
+            cuda_ && cuda_->is_available()) {
+            gpu_ops_ += 2u * batch_m;
+            Status st = cuda_->hc_mix_fused_batch_sync(
+                down_ref.vram, down_ref.type_id,
+                up_ref.vram, up_ref.type_id,
+                has_inject,
+                hc_xn_batch_.data(),
+                layer_in_batch_.data(),
+                has_inject ? inject_w_batch_.data() : nullptr,
+                batch_m, hc, hs, lr);
+            if (!st.is_ok()) return st;
+            if (prof_prefill) active_profile_.prefill_hc_ms += elapsed_ms(t_hc0);
+            return Status::ok();
+        }
         // Prefill-only GPU HC (Campaign E2 Part 3a): use VRAM-resident HC projections for
         // prefill chunks (batch_m >= 16) to cut TTFT, and keep CPU AVX2 for decode (batch_m < 16)
         // to avoid synchronous WDDM H2D/D2H roundtrips per verify step.

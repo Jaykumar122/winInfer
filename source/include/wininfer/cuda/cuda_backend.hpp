@@ -257,6 +257,21 @@ public:
                              u32 hs,
                              u32 lr);
 
+    // Batched fused Hyper-Connection mix (Campaign E2): one H2D, per-token fused kernels on
+    // stream, one D2H + single synchronize for batch_m <= 4.
+    Status hc_mix_fused_batch_sync(const VramAllocation& down_vram,
+                                   u32 down_type_id,
+                                   const VramAllocation& up_vram,
+                                   u32 up_type_id,
+                                   bool has_inject,
+                                   const f32* host_xn_batch,
+                                   f32* host_layer_in_batch,
+                                   f32* host_inject_batch,
+                                   u32 batch_m,
+                                   u32 hc,
+                                   u32 hs,
+                                   u32 lr);
+
     // Asynchronous GPU shared-expert execution (gate+up -> SwiGLU -> down -> D2H)
     // Designed to overlap concurrently behind CPU routed-expert execution.
     Status shared_expert_async(const VramAllocation& gate_vram, u32 gate_type,
