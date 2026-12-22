@@ -68,6 +68,8 @@ pub enum AgentToolCall {
     ReadFile { path: String },
     CreateFile { path: String, content: String },
     CreateDir { path: String },
+    RenameFile { from: String, to: String },
+    DeleteFile { path: String },
     SearchWorkspace { query: String, regex: bool },
     GitStatus,
     GitDiff { path: Option<String> },
@@ -82,6 +84,7 @@ impl AgentToolCall {
             Self::RunCommand { command } => Some(command.clone()),
             Self::GitStage { path } => Some(format!("git add -- {path}")),
             Self::GitCommit { message } => Some(format!("git commit -m {message:?}")),
+            Self::DeleteFile { path } => Some(format!("delete {path}")),
             _ => None,
         }
     }
@@ -141,6 +144,26 @@ pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> 
             content: string_arg("content")?,
         },
         "create_dir" | "mkdir" => AgentToolCall::CreateDir {
+            path: string_arg("path")?,
+        },
+        "rename_file" | "move_file" | "rename" => {
+            let from = args
+                .get("from")
+                .or_else(|| args.get("old_path"))
+                .or_else(|| args.get("source"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("Tool `{name}` requires a string `from`"))?;
+            let to = args
+                .get("to")
+                .or_else(|| args.get("new_path"))
+                .or_else(|| args.get("destination"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("Tool `{name}` requires a string `to`"))?;
+            AgentToolCall::RenameFile { from, to }
+        }
+        "delete_file" | "remove_file" => AgentToolCall::DeleteFile {
             path: string_arg("path")?,
         },
         "search_workspace" => {
@@ -396,6 +419,55 @@ mod tests {
         };
         assert!(allowed.is_bounded_test_command());
         assert!(!chained.is_bounded_test_command());
+    }
+
+    #[test]
+    fn parses_file_and_folder_tools() {
+        assert_eq!(
+            parse_tool_call(
+                r#"<tool_call>{"name":"create_file","arguments":{"path":"src/hello.html","content":"<h1>Hi</h1>"}}</tool_call>"#
+            )
+            .unwrap(),
+            Some(AgentToolCall::CreateFile {
+                path: "src/hello.html".to_string(),
+                content: "<h1>Hi</h1>".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_tool_call(
+                r#"<tool_call>{"name":"create_dir","arguments":{"path":"assets/css"}}</tool_call>"#
+            )
+            .unwrap(),
+            Some(AgentToolCall::CreateDir {
+                path: "assets/css".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_tool_call(
+                r#"<tool_call>{"name":"rename_file","arguments":{"from":"login.html","to":"hello.html"}}</tool_call>"#
+            )
+            .unwrap(),
+            Some(AgentToolCall::RenameFile {
+                from: "login.html".to_string(),
+                to: "hello.html".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_tool_call(
+                r#"<tool_call>{"name":"move_file","arguments":{"old_path":"a.txt","new_path":"b.txt"}}</tool_call>"#
+            )
+            .unwrap(),
+            Some(AgentToolCall::RenameFile {
+                from: "a.txt".to_string(),
+                to: "b.txt".to_string(),
+            })
+        );
+        let del = parse_tool_call(
+            r#"<tool_call>{"name":"delete_file","arguments":{"path":"old.html"}}</tool_call>"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(del.approval_prompt().as_deref(), Some("delete old.html"));
     }
 
     #[test]
