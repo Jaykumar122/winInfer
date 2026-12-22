@@ -2,8 +2,7 @@
 //! Uses only `theme::` design tokens and `icons::` vector icons.
 
 use crate::agent::{
-    apply_permission_decision, hunk_totals, resolve_hunk, AgentStatus, PermissionDecision,
-    StepState,
+    apply_permission_decision, hunk_totals, AgentStatus, PermissionDecision, StepState,
 };
 use crate::icons::{draw_icon, icon_button, paint_icon, Icon};
 use crate::{plural_files, theme, truncate_chars, AgentMode, AppState, FocusRightTab};
@@ -561,497 +560,364 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
             );
 
             // Body scroll area (timeline + command approval + chat)
-            let mut pending_perm_cmd: Option<String> = None;
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(20, 14))
-                .show(ui, |ui| {
-                    let scroll_out = ScrollArea::vertical()
-                        .id_salt("agent_focus_timeline")
-                        .auto_shrink([false, false])
-                        .max_height(scroll_h)
-                        .stick_to_bottom(app.focus_autoscroll && app.agent_status == AgentStatus::Working)
-                        .show(ui, |ui| {
-                            if app.agent_fresh && app.plan_steps.is_empty() && app.chat_history.is_empty() {
-                                ui.add_space(48.0);
-                                ui.vertical_centered(|ui| {
-                                    draw_icon(ui, Icon::Sparkles, 28.0, app.theme_preset.purple_color());
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new("What would you like to build?")
-                                            .font(theme::ui_font(15.0))
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("Ask about this folder, code, or pick a slash command below.")
-                                            .font(theme::ui_font(12.0))
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    ui.add_space(14.0);
-                                    let st = app.hub.status.state.as_str();
-                                    let is_loading = matches!(st, "starting" | "loading") || app.hub.busy;
-                                    let is_ready = app.hub.status.reachable && matches!(st, "ready" | "generating");
-                                    if is_ready {
-                                        ui.label(
-                                            RichText::new("LLM Ready")
-                                                .font(theme::ui_font(11.5))
-                                                .color(theme::SUCCESS),
-                                        );
-                                    } else if is_loading {
-                                        ui.label(
-                                            RichText::new("Loading LLM...")
-                                                .font(theme::ui_font(11.5))
-                                                .color(theme::WARNING),
-                                        );
-                                    } else if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Load LLM")
-                                                    .font(theme::ui_font(12.5))
-                                                    .strong()
-                                                    .color(theme::ACCENT_PILL_TEXT),
-                                            )
-                                            .fill(app.theme_preset.accent_color())
-                                            .corner_radius(CornerRadius::same(7))
-                                            .min_size(egui::vec2(132.0, 32.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.hub.quick_load_first(&mut app.selected_model);
-                                    }
-                                });
-                            }
-                            let step_count = app.plan_steps.len();
-                            for (idx, step) in app.plan_steps.iter().enumerate() {
-                                let is_last = idx + 1 == step_count;
-                                let row_w = ui.available_width();
-                                let row_h = 34.0_f32;
-                                let (rr, _) =
-                                    ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::hover());
-                                let dot_c = egui::pos2(rr.left() + 11.0, rr.center().y);
-                                let p = ui.painter();
-                                if !is_last {
-                                    p.line_segment(
-                                        [
-                                            egui::pos2(dot_c.x, dot_c.y + 10.0),
-                                            egui::pos2(dot_c.x, rr.bottom() + 4.0),
-                                        ],
-                                        Stroke::new(1.2_f32, theme::TIMELINE_LINE),
-                                    );
-                                }
-                                match step.state {
-                                    StepState::Done => {
-                                        p.circle_filled(dot_c, 8.5, theme::FOCUS_OK_DOT);
-                                        paint_icon(
-                                            p,
-                                            Rect::from_center_size(dot_c, egui::vec2(10.5, 10.5)),
-                                            Icon::Check,
-                                            theme::SUCCESS_DARK_TEXT,
-                                        );
-                                    }
-                                    StepState::Running => {
-                                        p.circle_filled(dot_c, 8.5, theme::WARNING);
-                                        let icon = if app.agent_status == AgentStatus::Waiting {
-                                            Icon::Pause
-                                        } else {
-                                            Icon::Loader
-                                        };
-                                        paint_icon(
-                                            p,
-                                            Rect::from_center_size(dot_c, egui::vec2(10.5, 10.5)),
-                                            icon,
-                                            theme::FOCUS_ACCEPT_FG,
-                                        );
-                                    }
-                                    StepState::Pending => {
-                                        p.circle_stroke(
-                                            dot_c,
-                                            7.5,
-                                            Stroke::new(1.2_f32, theme::TIMELINE_LINE),
-                                        );
-                                    }
-                                }
-                                p.text(
-                                    egui::pos2(rr.left() + 30.0, rr.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    &step.title,
-                                    theme::ui_font(13.0),
-                                    if step.state == StepState::Pending {
-                                        theme::TEXT_MUTED
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    },
-                                );
-                                // Compact right-aligned monospace detail pill (fixed height 22px)
-                                let dg = p.layout_no_wrap(
-                                    step.tool_detail.clone(),
-                                    theme::code_font(11.0),
-                                    theme::TEXT_MUTED,
-                                );
-                                let pill_w = dg.size().x + 14.0;
-                                let pill_r = Rect::from_center_size(
-                                    egui::pos2(rr.right() - pill_w * 0.5, rr.center().y),
-                                    egui::vec2(pill_w, 22.0),
-                                );
-                                p.rect_filled(
-                                    pill_r,
-                                    CornerRadius::same(5),
-                                    theme::GLASS_FILL_HOVER,
-                                );
-                                p.galley(
-                                    egui::pos2(
-                                        pill_r.left() + 7.0,
-                                        pill_r.center().y - dg.size().y * 0.5,
-                                    ),
-                                    dg,
-                                    theme::TEXT_MUTED,
-                                );
-                            }
-
-                            // Command approval card (`focus.css` .approval)
-                            if let Some(perm) = app.permission.clone() {
-                                ui.add_space(6.0);
-                                let mut decision: Option<PermissionDecision> = None;
-                                egui::Frame::new()
-                                    .fill(theme::GLASS_FILL_HOVER)
-                                    .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
-                                    .corner_radius(CornerRadius::same(11))
-                                    .inner_margin(Margin::symmetric(16, 14))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            draw_icon(ui, Icon::ShieldLock, 15.0, theme::WARNING);
-                                            ui.label(
-                                                RichText::new("Run command?")
-                                                    .font(theme::ui_font(13.5))
-                                                    .strong()
-                                                    .color(theme::TEXT_PRIMARY),
-                                            );
-                                        });
-                                        ui.label(
-                                            RichText::new(&perm.reason)
-                                                .font(theme::ui_font(11.5))
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.add_space(8.0);
-                                        egui::Frame::new()
-                                            .fill(theme::DARK_CODE_BOX)
-                                            .stroke(Stroke::new(0.8_f32, app.theme_preset.border_color()))
-                                            .corner_radius(CornerRadius::same(6))
-                                            .inner_margin(Margin::symmetric(12, 8))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                                    draw_icon(
-                                                        ui,
-                                                        Icon::ChevronRight,
-                                                        12.0,
-                                                        app.theme_preset.purple_color(),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&perm.command)
-                                                            .font(theme::code_font(12.5))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            let is_copied = app
-                                                                .copied_cmd_until
-                                                                .map(|t| {
-                                                                    std::time::Instant::now() < t
-                                                                })
-                                                                .unwrap_or(false);
-                                                            if icon_button(
-                                                                ui,
-                                                                if is_copied {
-                                                                    Icon::Check
-                                                                } else {
-                                                                    Icon::Copy
-                                                                },
-                                                                20.0,
-                                                                12.0,
-                                                                Color32::TRANSPARENT,
-                                                                theme::GLASS_FILL_HOVER,
-                                                                Stroke::NONE,
-                                                                if is_copied {
-                                                                    theme::SUCCESS
-                                                                } else {
-                                                                    theme::TEXT_MUTED
-                                                                },
-                                                                4.0,
-                                                            )
-                                                            .on_hover_text(if is_copied {
-                                                                "Copied!"
-                                                            } else {
-                                                                "Copy command"
-                                                            })
-                                                            .clicked()
-                                                            {
-                                                                ui.ctx().copy_text(
-                                                                    perm.command.clone(),
-                                                                );
-                                                                app.copied_cmd_until = Some(
-                                                                    std::time::Instant::now()
-                                                                        + std::time::Duration::from_millis(1500),
-                                                                );
-                                                                ui.ctx().request_repaint_after(
-                                                                    std::time::Duration::from_millis(1550),
-                                                                );
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                            });
-                                        ui.add_space(10.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            let (allow_r, allow_resp) = ui.allocate_exact_size(
-                                                egui::vec2(82.0, 28.0),
-                                                Sense::click(),
-                                            );
-                                            theme::paint_glow_pill(
-                                                ui.painter(),
-                                                allow_r,
-                                                6,
-                                                app.theme_preset,
-                                                allow_resp.hovered(),
-                                            );
-                                            ui.painter().text(
-                                                allow_r.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "Allow once",
-                                                theme::ui_font(12.0),
-                                                theme::ACCENT_PILL_TEXT,
-                                            );
-                                            if allow_resp.hovered() {
-                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            if allow_resp.clicked() {
-                                                decision = Some(PermissionDecision::AllowOnce);
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Always")
-                                                            .font(theme::ui_font(12.0))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    )
-                                                    .fill(theme::GLASS_FILL_STRONG)
-                                                    .stroke(Stroke::new(0.8_f32, app.theme_preset.border_color()))
-                                                    .corner_radius(CornerRadius::same(6))
-                                                    .min_size(egui::vec2(64.0, 28.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                decision = Some(PermissionDecision::Always);
-                                            }
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new("Deny")
-                                                                .font(theme::ui_font(12.0))
-                                                                .color(theme::REMOVED),
-                                                        )
-                                                        .fill(theme::GLASS_FILL_STRONG)
-                                                        .stroke(Stroke::new(0.8_f32, theme::FOCUS_DIFF_MINUS_BAR))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .min_size(egui::vec2(58.0, 28.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    decision = Some(PermissionDecision::Deny);
-                                                }
-                                            });
-                                        });
-                                    });
-                                if let Some(d) = decision {
-                                    let (run, st) = apply_permission_decision(
-                                        d,
-                                        &perm.command,
-                                        &mut app.allowed_commands,
-                                    );
-                                    app.agent_status = st;
-                                    app.permission = None;
-                                    if run {
-                                        app.denied_perm = None;
-                                        app.perm_decision_note =
-                                            Some(("Allowed, running".to_string(), true));
-                                        app.focus_right_tab = FocusRightTab::Terminal;
-                                        pending_perm_cmd = Some(perm.command);
-                                    } else {
-                                        app.denied_perm = Some(perm);
-                                        app.perm_decision_note =
-                                            Some(("Denied, agent paused".to_string(), false));
-                                    }
-                                }
-                            } else if let Some((note, ok)) = app.perm_decision_note.clone() {
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    draw_icon(
-                                        ui,
-                                        if ok { Icon::Check } else { Icon::Pause },
-                                        13.0,
-                                        if ok { theme::SUCCESS } else { theme::REMOVED },
-                                    );
-                                    ui.label(
-                                        RichText::new(note)
-                                            .font(theme::ui_font(12.0))
-                                            .color(if ok { theme::SUCCESS } else { theme::REMOVED }),
-                                    );
-                                    if !ok {
-                                        if let Some(denied) = app.denied_perm.clone() {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Review command")
-                                                            .font(theme::ui_font(11.0))
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    )
-                                                    .fill(theme::GLASS_FILL_STRONG)
-                                                    .corner_radius(CornerRadius::same(6)),
-                                                )
-                                                .clicked()
-                                            {
-                                                app.permission = Some(denied);
-                                                app.denied_perm = None;
-                                                app.perm_decision_note = None;
-                                                app.agent_status = AgentStatus::Waiting;
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-
-                            if let Some((done, total, tok_s, eta_s)) = app.prefill_progress {
-                                ui.add_space(6.0);
-                                let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                                ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Prefill {done}/{total} · {tok_s:.1} tok/s · ETA {eta_s:.0} s"
-                                    ))
-                                    .font(theme::code_font(10.5))
-                                    .color(theme::TEXT_MUTED),
-                                );
-                            }
-
-                            let chat_len = app.chat_history.len();
-                            let is_streaming_now = app.active_stream_rx.is_some();
-                            let live_tok_s = if let (Some(t0), cnt) =
-                                (app.stream_first_tok_at, app.stream_tok_count)
-                            {
-                                let dt = t0.elapsed().as_secs_f64();
-                                if dt > 0.05 && cnt > 0 {
-                                    cnt as f64 / dt
-                                } else {
-                                    0.0
-                                }
-                            } else {
-                                0.0
-                            };
-                            for (ci, entry) in app.chat_history.iter().enumerate() {
+            let mut pending_perm_action: Option<crate::agent::AgentToolCall> = None;
+            egui::Frame::new().inner_margin(Margin::symmetric(20, 14)).show(ui, |ui| {
+                let scroll_out = ScrollArea::vertical()
+                    .id_salt("agent_focus_timeline")
+                    .auto_shrink([false, false])
+                    .max_height(scroll_h)
+                    .stick_to_bottom(app.focus_autoscroll && app.agent_status == AgentStatus::Working)
+                    .show(ui, |ui| {
+                        if app.agent_fresh && app.plan_steps.is_empty() && app.chat_history.is_empty() {
+                            ui.add_space(48.0);
+                            ui.vertical_centered(|ui| {
+                                draw_icon(ui, Icon::Sparkles, 28.0, app.theme_preset.purple_color());
                                 ui.add_space(8.0);
-                                let is_user = entry.role == "user";
-                                let is_last_assistant =
-                                    !is_user && ci + 1 == chat_len && is_streaming_now;
-                                let fill = if is_user {
-                                    theme::GLASS_FILL_SELECTED
+                                ui.label(
+                                    RichText::new("What would you like to build?")
+                                        .font(theme::ui_font(15.0))
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Ask about this folder, code, or pick a slash command below.")
+                                        .font(theme::ui_font(12.0))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(14.0);
+                                let st = app.hub.status.state.as_str();
+                                let is_loading = matches!(st, "starting" | "loading") || app.hub.busy;
+                                let is_ready = app.hub.status.reachable && matches!(st, "ready" | "generating");
+                                if is_ready {
+                                    ui.label(RichText::new("LLM Ready").font(theme::ui_font(11.5)).color(theme::SUCCESS));
+                                } else if is_loading {
+                                    ui.label(RichText::new("Loading LLM...").font(theme::ui_font(11.5)).color(theme::WARNING));
+                                } else if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Load LLM")
+                                                .font(theme::ui_font(12.5))
+                                                .strong()
+                                                .color(theme::ACCENT_PILL_TEXT),
+                                        )
+                                        .fill(app.theme_preset.accent_color())
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(egui::vec2(132.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    app.hub.quick_load_first(&mut app.selected_model);
+                                }
+                            });
+                        }
+                        let step_count = app.plan_steps.len();
+                        for (idx, step) in app.plan_steps.iter().enumerate() {
+                            let is_last = idx + 1 == step_count;
+                            let row_w = ui.available_width();
+                            let row_h = 34.0_f32;
+                            let (rr, _) = ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::hover());
+                            let dot_c = egui::pos2(rr.left() + 11.0, rr.center().y);
+                            let p = ui.painter();
+                            if !is_last {
+                                p.line_segment(
+                                    [egui::pos2(dot_c.x, dot_c.y + 10.0), egui::pos2(dot_c.x, rr.bottom() + 4.0)],
+                                    Stroke::new(1.2_f32, theme::TIMELINE_LINE),
+                                );
+                            }
+                            match step.state {
+                                StepState::Done => {
+                                    p.circle_filled(dot_c, 8.5, theme::FOCUS_OK_DOT);
+                                    paint_icon(
+                                        p,
+                                        Rect::from_center_size(dot_c, egui::vec2(10.5, 10.5)),
+                                        Icon::Check,
+                                        theme::SUCCESS_DARK_TEXT,
+                                    );
+                                }
+                                StepState::Running => {
+                                    p.circle_filled(dot_c, 8.5, theme::WARNING);
+                                    let icon = if app.agent_status == AgentStatus::Waiting {
+                                        Icon::Pause
+                                    } else {
+                                        Icon::Loader
+                                    };
+                                    paint_icon(
+                                        p,
+                                        Rect::from_center_size(dot_c, egui::vec2(10.5, 10.5)),
+                                        icon,
+                                        theme::FOCUS_ACCEPT_FG,
+                                    );
+                                }
+                                StepState::Pending => {
+                                    p.circle_stroke(dot_c, 7.5, Stroke::new(1.2_f32, theme::TIMELINE_LINE));
+                                }
+                            }
+                            p.text(
+                                egui::pos2(rr.left() + 30.0, rr.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &step.title,
+                                theme::ui_font(13.0),
+                                if step.state == StepState::Pending {
+                                    theme::TEXT_MUTED
                                 } else {
-                                    theme::DARK_CODE_BOX
-                                };
-                                theme::pill_frame(fill).show(ui, |ui| {
+                                    theme::TEXT_PRIMARY
+                                },
+                            );
+                            // Compact right-aligned monospace detail pill (fixed height 22px)
+                            let dg = p.layout_no_wrap(step.tool_detail.clone(), theme::code_font(11.0), theme::TEXT_MUTED);
+                            let pill_w = dg.size().x + 14.0;
+                            let pill_r =
+                                Rect::from_center_size(egui::pos2(rr.right() - pill_w * 0.5, rr.center().y), egui::vec2(pill_w, 22.0));
+                            p.rect_filled(pill_r, CornerRadius::same(5), theme::GLASS_FILL_HOVER);
+                            p.galley(
+                                egui::pos2(pill_r.left() + 7.0, pill_r.center().y - dg.size().y * 0.5),
+                                dg,
+                                theme::TEXT_MUTED,
+                            );
+                        }
+
+                        // Command approval card (`focus.css` .approval)
+                        if let Some(perm) = app.permission.clone() {
+                            ui.add_space(6.0);
+                            let mut decision: Option<PermissionDecision> = None;
+                            egui::Frame::new()
+                                .fill(theme::GLASS_FILL_HOVER)
+                                .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
+                                .corner_radius(CornerRadius::same(11))
+                                .inner_margin(Margin::symmetric(16, 14))
+                                .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
+                                        draw_icon(ui, Icon::ShieldLock, 15.0, theme::WARNING);
                                         ui.label(
-                                            RichText::new(if is_user { "You" } else { "WinInfer" })
-                                                .font(theme::ui_font(10.0))
+                                            RichText::new("Approve agent action?")
+                                                .font(theme::ui_font(13.5))
                                                 .strong()
-                                                .color(if is_user {
-                                                    app.theme_preset.purple_color()
-                                                } else {
-                                                    theme::SUCCESS
-                                                }),
+                                                .color(theme::TEXT_PRIMARY),
                                         );
-                                        if !is_user {
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    if let Some(ref st) = entry.stats {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{:.1} tok/s",
-                                                                st.decode_tok_s
-                                                            ))
-                                                            .font(theme::code_font(10.0))
-                                                            .strong()
-                                                            .color(theme::SUCCESS),
-                                                        );
-                                                    } else if is_last_assistant
-                                                        && app.stream_tok_count > 0
-                                                    {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{live_tok_s:.1} tok/s · {} tok",
-                                                                app.stream_tok_count
-                                                            ))
-                                                            .font(theme::code_font(10.0))
-                                                            .color(theme::WARNING),
-                                                        );
-                                                    } else if is_last_assistant {
-                                                        let wait_s = app
-                                                            .stream_started_at
-                                                            .map(|t| t.elapsed().as_secs_f64())
-                                                            .unwrap_or(0.0);
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "prefill {wait_s:.1}s"
-                                                            ))
-                                                            .font(theme::code_font(10.0))
-                                                            .color(theme::WARNING),
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        }
                                     });
-                                    ui.label(
-                                        RichText::new(&entry.content)
-                                            .font(theme::ui_font(12.5))
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    if let Some(ref st) = entry.stats {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
-                                                st.decode_tok_s,
-                                                st.ttft_ms,
-                                                st.completion_tokens,
-                                                st.reused_tokens
-                                            ))
-                                            .font(theme::code_font(9.5))
-                                            .color(theme::TEXT_MUTED),
+                                    ui.label(RichText::new(&perm.reason).font(theme::ui_font(11.5)).color(theme::TEXT_MUTED));
+                                    ui.add_space(8.0);
+                                    egui::Frame::new()
+                                        .fill(theme::DARK_CODE_BOX)
+                                        .stroke(Stroke::new(0.8_f32, app.theme_preset.border_color()))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                draw_icon(ui, Icon::ChevronRight, 12.0, app.theme_preset.purple_color());
+                                                ui.label(
+                                                    RichText::new(&perm.command).font(theme::code_font(12.5)).color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    let is_copied =
+                                                        app.copied_cmd_until.map(|t| std::time::Instant::now() < t).unwrap_or(false);
+                                                    if icon_button(
+                                                        ui,
+                                                        if is_copied { Icon::Check } else { Icon::Copy },
+                                                        20.0,
+                                                        12.0,
+                                                        Color32::TRANSPARENT,
+                                                        theme::GLASS_FILL_HOVER,
+                                                        Stroke::NONE,
+                                                        if is_copied { theme::SUCCESS } else { theme::TEXT_MUTED },
+                                                        4.0,
+                                                    )
+                                                    .on_hover_text(if is_copied { "Copied!" } else { "Copy command" })
+                                                    .clicked()
+                                                    {
+                                                        ui.ctx().copy_text(perm.command.clone());
+                                                        app.copied_cmd_until =
+                                                            Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+                                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1550));
+                                                    }
+                                                });
+                                            });
+                                        });
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let (allow_r, allow_resp) = ui.allocate_exact_size(egui::vec2(82.0, 28.0), Sense::click());
+                                        theme::paint_glow_pill(ui.painter(), allow_r, 6, app.theme_preset, allow_resp.hovered());
+                                        ui.painter().text(
+                                            allow_r.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "Allow once",
+                                            theme::ui_font(12.0),
+                                            theme::ACCENT_PILL_TEXT,
                                         );
+                                        if allow_resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if allow_resp.clicked() {
+                                            decision = Some(PermissionDecision::AllowOnce);
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Deny").font(theme::ui_font(12.0)).color(theme::REMOVED),
+                                                    )
+                                                    .fill(theme::GLASS_FILL_STRONG)
+                                                    .stroke(Stroke::new(0.8_f32, theme::FOCUS_DIFF_MINUS_BAR))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .min_size(egui::vec2(58.0, 28.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                decision = Some(PermissionDecision::Deny);
+                                            }
+                                        });
+                                    });
+                                });
+                            if let Some(d) = decision {
+                                let (run, st) = apply_permission_decision(d);
+                                app.agent_status = st;
+                                app.permission = None;
+                                if run {
+                                    app.denied_perm = None;
+                                    app.perm_decision_note = Some(("Allowed, running".to_string(), true));
+                                    app.focus_right_tab = FocusRightTab::Terminal;
+                                    pending_perm_action = app.pending_agent_tool.take();
+                                } else {
+                                    app.denied_perm = Some(perm);
+                                    app.perm_decision_note = Some(("Denied, agent paused".to_string(), false));
+                                }
+                            }
+                        } else if let Some((note, ok)) = app.perm_decision_note.clone() {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                draw_icon(
+                                    ui,
+                                    if ok { Icon::Check } else { Icon::Pause },
+                                    13.0,
+                                    if ok { theme::SUCCESS } else { theme::REMOVED },
+                                );
+                                ui.label(RichText::new(note).font(theme::ui_font(12.0)).color(if ok {
+                                    theme::SUCCESS
+                                } else {
+                                    theme::REMOVED
+                                }));
+                                if !ok {
+                                    if let Some(denied) = app.denied_perm.clone() {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Review command")
+                                                        .font(theme::ui_font(11.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .fill(theme::GLASS_FILL_STRONG)
+                                                .corner_radius(CornerRadius::same(6)),
+                                            )
+                                            .clicked()
+                                        {
+                                            app.permission = Some(denied);
+                                            app.denied_perm = None;
+                                            app.perm_decision_note = None;
+                                            app.agent_status = AgentStatus::Waiting;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        if let Some((done, total, tok_s, eta_s)) = app.prefill_progress {
+                            ui.add_space(6.0);
+                            let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                            ui.add(egui::ProgressBar::new(frac).fill(theme::SUCCESS));
+                            ui.label(
+                                RichText::new(format!("Prefill {done}/{total} · {tok_s:.1} tok/s · ETA {eta_s:.0} s"))
+                                    .font(theme::code_font(10.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        }
+
+                        let chat_len = app.chat_history.len();
+                        let is_streaming_now = app.active_stream_rx.is_some();
+                        let live_tok_s = if let (Some(t0), cnt) = (app.stream_first_tok_at, app.stream_tok_count) {
+                            let dt = t0.elapsed().as_secs_f64();
+                            if dt > 0.05 && cnt > 0 {
+                                cnt as f64 / dt
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        for (ci, entry) in app.chat_history.iter().enumerate() {
+                            ui.add_space(8.0);
+                            let is_user = entry.role == "user";
+                            let is_last_assistant = !is_user && ci + 1 == chat_len && is_streaming_now;
+                            let fill = if is_user {
+                                theme::GLASS_FILL_SELECTED
+                            } else {
+                                theme::DARK_CODE_BOX
+                            };
+                            theme::pill_frame(fill).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if is_user { "You" } else { "WinInfer" })
+                                            .font(theme::ui_font(10.0))
+                                            .strong()
+                                            .color(if is_user { app.theme_preset.purple_color() } else { theme::SUCCESS }),
+                                    );
+                                    if !is_user {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if let Some(ref st) = entry.stats {
+                                                ui.label(
+                                                    RichText::new(format!("{:.1} tok/s", st.decode_tok_s))
+                                                        .font(theme::code_font(10.0))
+                                                        .strong()
+                                                        .color(theme::SUCCESS),
+                                                );
+                                            } else if is_last_assistant && app.stream_tok_count > 0 {
+                                                ui.label(
+                                                    RichText::new(format!("{live_tok_s:.1} tok/s · {} tok", app.stream_tok_count))
+                                                        .font(theme::code_font(10.0))
+                                                        .color(theme::WARNING),
+                                                );
+                                            } else if is_last_assistant {
+                                                let wait_s = app.stream_started_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                                                ui.label(
+                                                    RichText::new(format!("prefill {wait_s:.1}s"))
+                                                        .font(theme::code_font(10.0))
+                                                        .color(theme::WARNING),
+                                                );
+                                            }
+                                        });
                                     }
                                 });
-                            }
-                        });
+                                ui.label(RichText::new(&entry.content).font(theme::ui_font(12.5)).color(theme::TEXT_PRIMARY));
+                                if let Some(ref st) = entry.stats {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
+                                            st.decode_tok_s, st.ttft_ms, st.completion_tokens, st.reused_tokens
+                                        ))
+                                        .font(theme::code_font(9.5))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                            });
+                        }
+                    });
 
-                    let max_scroll =
-                        (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-                    if max_scroll > 4.0 && scroll_out.state.offset.y < max_scroll - 16.0 {
-                        app.focus_autoscroll = false;
-                    } else if max_scroll <= 4.0 || scroll_out.state.offset.y >= max_scroll - 8.0 {
-                        app.focus_autoscroll = true;
-                    }
-                });
+                let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                if max_scroll > 4.0 && scroll_out.state.offset.y < max_scroll - 16.0 {
+                    app.focus_autoscroll = false;
+                } else if max_scroll <= 4.0 || scroll_out.state.offset.y >= max_scroll - 8.0 {
+                    app.focus_autoscroll = true;
+                }
+            });
 
-            if let Some(cmd) = pending_perm_cmd {
-                app.start_command(cmd);
+            if let Some(action) = pending_perm_action {
+                app.start_agent_action(action);
             }
 
             // Bottom pinned slash chips + composer
@@ -1097,27 +963,14 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 2.0;
-                                                    for (mode, lbl) in [
-                                                        (AgentMode::Act, "Act"),
-                                                        (AgentMode::Plan, "Plan"),
-                                                    ] {
+                                                    for (mode, lbl) in [(AgentMode::Act, "Act"), (AgentMode::Plan, "Plan")] {
                                                         let sel = app.agent_mode == mode;
                                                         if ui
                                                             .add(
-                                                                egui::Button::new(
-                                                                    RichText::new(lbl)
-                                                                        .font(theme::ui_font(11.5))
-                                                                        .color(if sel {
-                                                                            app.theme_preset.purple_color()
-                                                                        } else {
-                                                                            theme::TEXT_MUTED
-                                                                        }),
-                                                                )
-                                                                .fill(if sel {
-                                                                    theme::GLASS_FILL_ACTIVE
-                                                                } else {
-                                                                    Color32::TRANSPARENT
-                                                                })
+                                                                egui::Button::new(RichText::new(lbl).font(theme::ui_font(11.5)).color(
+                                                                    if sel { app.theme_preset.purple_color() } else { theme::TEXT_MUTED },
+                                                                ))
+                                                                .fill(if sel { theme::GLASS_FILL_ACTIVE } else { Color32::TRANSPARENT })
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(5)),
                                                             )
@@ -1131,16 +984,12 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
 
                                         ui.scope(|ui| {
                                             let v = ui.visuals_mut();
-                                            v.widgets.inactive.weak_bg_fill =
-                                                theme::GLASS_FILL_STRONG;
+                                            v.widgets.inactive.weak_bg_fill = theme::GLASS_FILL_STRONG;
                                             v.widgets.inactive.bg_fill = theme::GLASS_FILL_STRONG;
-                                            v.widgets.hovered.weak_bg_fill =
-                                                theme::GLASS_FILL_ACTIVE;
+                                            v.widgets.hovered.weak_bg_fill = theme::GLASS_FILL_ACTIVE;
                                             let model_lbl = truncate_chars(&app.selected_model, 20);
                                             ui.menu_button(
-                                                RichText::new(model_lbl)
-                                                    .font(theme::ui_font(11.5))
-                                                    .color(theme::TEXT_PRIMARY),
+                                                RichText::new(model_lbl).font(theme::ui_font(11.5)).color(theme::TEXT_PRIMARY),
                                                 |ui| {
                                                     for preset in [
                                                         "qwen4-35b-a3b-q4km",
@@ -1148,13 +997,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                         "deepseek-coder-v2-lite",
                                                         "custom-local",
                                                     ] {
-                                                        if ui
-                                                            .selectable_label(
-                                                                app.selected_model == preset,
-                                                                preset,
-                                                            )
-                                                            .clicked()
-                                                        {
+                                                        if ui.selectable_label(app.selected_model == preset, preset).clicked() {
                                                             app.selected_model = preset.to_string();
                                                             ui.close_menu();
                                                         }
@@ -1162,9 +1005,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                 },
                                             );
                                             ui.menu_button(
-                                                RichText::new("@ file")
-                                                    .font(theme::ui_font(11.5))
-                                                    .color(theme::TEXT_MUTED),
+                                                RichText::new("@ file").font(theme::ui_font(11.5)).color(theme::TEXT_MUTED),
                                                 |ui| {
                                                     let mut attached: Option<String> = None;
                                                     for tab in &app.tabs {
@@ -1173,23 +1014,14 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                                         }
                                                     }
                                                     if attached.is_none() {
-                                                        for entry in app
-                                                            .entries
-                                                            .iter()
-                                                            .filter(|e| !e.is_dir)
-                                                            .take(10)
-                                                        {
-                                                            if ui.button(&entry.rel_path).clicked()
-                                                            {
-                                                                attached =
-                                                                    Some(entry.rel_path.clone());
+                                                        for entry in app.entries.iter().filter(|e| !e.is_dir).take(10) {
+                                                            if ui.button(&entry.rel_path).clicked() {
+                                                                attached = Some(entry.rel_path.clone());
                                                             }
                                                         }
                                                     }
                                                     if let Some(rel) = attached {
-                                                        if !app.chat_input.is_empty()
-                                                            && !app.chat_input.ends_with(' ')
-                                                        {
+                                                        if !app.chat_input.is_empty() && !app.chat_input.ends_with(' ') {
                                                             app.chat_input.push(' ');
                                                         }
                                                         app.chat_input.push('@');
@@ -1202,31 +1034,18 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                         });
 
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            let (send_r, send_resp) = ui.allocate_exact_size(
-                                                egui::vec2(32.0, 30.0),
-                                                Sense::click(),
-                                            );
-                                            theme::paint_glow_pill(
-                                                ui.painter(),
-                                                send_r,
-                                                8,
-                                                app.theme_preset,
-                                                send_resp.hovered(),
-                                            );
+                                            let (send_r, send_resp) = ui.allocate_exact_size(egui::vec2(32.0, 30.0), Sense::click());
+                                            theme::paint_glow_pill(ui.painter(), send_r, 8, app.theme_preset, send_resp.hovered());
                                             paint_icon(
                                                 ui.painter(),
-                                                Rect::from_center_size(
-                                                    send_r.center(),
-                                                    egui::vec2(15.0, 15.0),
-                                                ),
+                                                Rect::from_center_size(send_r.center(), egui::vec2(15.0, 15.0)),
                                                 Icon::ArrowUp,
                                                 theme::ACCENT_PILL_TEXT,
                                             );
                                             if send_resp.hovered() {
                                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                             }
-                                            if send_resp.on_hover_text("Send").clicked()
-                                            {
+                                            if send_resp.on_hover_text("Send").clicked() {
                                                 app.send_chat();
                                             }
                                         });
@@ -1246,14 +1065,10 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                             ] {
                                 if ui
                                     .add(
-                                        egui::Button::new(
-                                            RichText::new(chip)
-                                                .font(theme::ui_font(11.5))
-                                                .color(dot_col),
-                                        )
-                                        .fill(theme::GLASS_FILL_HOVER)
-                                        .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
-                                        .corner_radius(CornerRadius::same(7)),
+                                        egui::Button::new(RichText::new(chip).font(theme::ui_font(11.5)).color(dot_col))
+                                            .fill(theme::GLASS_FILL_HOVER)
+                                            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER))
+                                            .corner_radius(CornerRadius::same(7)),
                                     )
                                     .clicked()
                                 {
@@ -1405,8 +1220,7 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                     )
                     .clicked()
                 {
-                    app.pending_hunks.clear();
-                    app.agent_status = AgentStatus::Done;
+                    app.accept_all_hunks();
                 }
                 if ui
                     .add(
@@ -1421,8 +1235,7 @@ fn render_inspector_card(app: &mut AppState, ui: &mut Ui, panel_w: f32, total_h:
                     )
                     .clicked()
                 {
-                    app.pending_hunks.clear();
-                    app.agent_status = AgentStatus::Paused;
+                    app.reject_all_hunks();
                 }
             });
         });
@@ -1443,7 +1256,7 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
         return;
     }
 
-    let mut resolve_id: Option<usize> = None;
+    let mut resolve_id: Option<(usize, bool)> = None;
     let mut toggle_collapse: Option<String> = None;
     for hunk in &app.pending_hunks {
         let is_collapsed = app.collapsed_diffs.contains(&hunk.file_rel);
@@ -1511,7 +1324,7 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
             .on_hover_text("Accept hunk")
             .clicked()
             {
-                resolve_id = Some(hunk.id);
+                resolve_id = Some((hunk.id, true));
                 action_clicked = true;
             }
             if icon_button(
@@ -1528,7 +1341,7 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
             .on_hover_text("Reject hunk")
             .clicked()
             {
-                resolve_id = Some(hunk.id);
+                resolve_id = Some((hunk.id, false));
                 action_clicked = true;
             }
         });
@@ -1577,11 +1390,8 @@ fn render_live_diff_tab(app: &mut AppState, ui: &mut Ui, panel_w: f32) {
             app.collapsed_diffs.insert(rel);
         }
     }
-    if let Some(id) = resolve_id {
-        let _ = resolve_hunk(&mut app.pending_hunks, id);
-        if app.pending_hunks.is_empty() {
-            app.agent_status = AgentStatus::Done;
-        }
+    if let Some((id, accepted)) = resolve_id {
+        app.apply_hunk_action(id, accepted);
     }
 }
 

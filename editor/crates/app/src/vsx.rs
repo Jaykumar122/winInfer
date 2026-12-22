@@ -441,7 +441,9 @@ pub fn parse_vsx_package_json(raw: &str, install_dir: &Path) -> Result<Extension
         features.push(format!("{} command(s)", contributed_commands.len()));
     }
     if needs_js_host {
-        features.push("Includes JS/TS extension host entrypoint (metadata & assets active; Node.js runtime not bundled)".to_string());
+        features.push(
+            "WinInfer does not execute this extension's JavaScript/TypeScript code".to_string(),
+        );
     }
     if features.is_empty() {
         features.push("Installed .vsix package".to_string());
@@ -455,7 +457,7 @@ pub fn parse_vsx_package_json(raw: &str, install_dir: &Path) -> Result<Extension
 
     let mut long_desc = desc.clone();
     if needs_js_host {
-        long_desc.push_str("\n\nNote: This extension declares a JavaScript/TypeScript `main` entrypoint for VS Code's Node.js extension host. WinInfer IDE unpacks and registers its manifest, themes, languages, grammars, snippets, and commands natively (no Node.js runtime is bundled).");
+        long_desc.push_str("\n\nNote: This extension requires the VS Code JavaScript/TypeScript extension host. WinInfer currently reads its manifest and displays declared contributions, but does not execute the extension code or apply those contributions to editor behavior.");
     }
     if !readme_excerpt.is_empty() {
         long_desc.push_str("\n\n---\n");
@@ -608,6 +610,8 @@ mod tests {
         assert_eq!(ext.id, "acme.sample-lang");
         assert_eq!(ext.category, ExtCategory::Languages);
         assert!(ext.needs_js_host);
+        assert!(ext.features.iter().any(|f| f.contains("does not execute")));
+        assert!(ext.long_desc.contains("does not execute"));
         assert_eq!(ext.contributed_themes, vec!["Sample Dark"]);
         assert_eq!(ext.contributed_languages, vec!["sample (.smp, .sm)"]);
         assert_eq!(ext.contributed_snippets, 1);

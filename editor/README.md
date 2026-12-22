@@ -15,6 +15,16 @@ Pure Rust VS Code-inspired code editor frontend for **WinInfer** (`Qwen4-35B-A3B
 
 > **UI stack note:** `eframe`/`egui` (`wgpu` low-power adapter) is used as the Campaign 069 fallback UI stack isolated inside `crates/app` so the editor builds reliably on Windows 11 x64 MSVC and stays off the GTX 1650 VRAM budget (`<= 50 MiB`).
 
+## Local Agent Tools
+
+The local model can request workspace file reads/searches, Git status/diffs, terminal commands, and Git stage/commit actions through explicit tool-call messages. File reads and edits are workspace-bounded; edits stay in the review queue. Terminal commands and Git writes require per-action approval. The **Auto tests** toggle opts into only these exact commands: `cargo test --workspace`, `cargo test -p llm`, `cargo check --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings`. Tool calls are limited to eight per task, and tool output is capped before it is sent back to the model.
+
+## Terminal & Extensions
+
+The integrated terminal runs each submitted command from the workspace root using non-interactive PowerShell on Windows (or `sh` elsewhere); use **Open External Terminal** for an interactive shell. Each integrated command is a separate process, so shell variables and directory changes do not persist between commands.
+
+Built-in WinInfer extensions and local manifest commands are supported. VSIX packages can be installed and their manifest contributions inspected, but extensions that require VS Code's JavaScript/TypeScript extension host are not executed by WinInfer yet.
+
 ## Quick Start (Mock Mode — no 30 GB model required)
 
 ```powershell

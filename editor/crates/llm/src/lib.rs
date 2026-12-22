@@ -54,6 +54,8 @@ pub struct UsageStats {
     pub ttft_ms: f64,
     pub decode_tok_s: f64,
     pub elapsed_ms: f64,
+    #[serde(default)]
+    pub truncated_by_context: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,7 @@
 //! Agent state, diff-review hunks, permissions, checkpoints, and `AgentBackend` trait.
 //! Strictly decoupled from egui so all state transitions are unit-testable.
 
-use std::collections::HashSet;
+const MAX_TOOL_COMMAND_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentStatus {
@@ -61,6 +61,119 @@ pub struct PermissionRequest {
     pub command: String,
     #[allow(dead_code)]
     pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentToolCall {
+    ReadFile { path: String },
+    SearchWorkspace { query: String, regex: bool },
+    GitStatus,
+    GitDiff { path: Option<String> },
+    RunCommand { command: String },
+    GitStage { path: String },
+    GitCommit { message: String },
+}
+
+impl AgentToolCall {
+    pub fn approval_prompt(&self) -> Option<String> {
+        match self {
+            Self::RunCommand { command } => Some(command.clone()),
+            Self::GitStage { path } => Some(format!("git add -- {path}")),
+            Self::GitCommit { message } => Some(format!("git commit -m {message:?}")),
+            _ => None,
+        }
+    }
+
+    pub fn is_bounded_test_command(&self) -> bool {
+        let Self::RunCommand { command } = self else {
+            return false;
+        };
+        matches!(
+            command.trim(),
+            "cargo test --workspace"
+                | "cargo test -p llm"
+                | "cargo check --workspace"
+                | "cargo clippy --workspace --all-targets -- -D warnings"
+        )
+    }
+}
+
+/// Read one explicit JSON tool request wrapped in `<tool_call>...</tool_call>`.
+/// Only one tool call is accepted per model response.
+pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let Some(start) = response.find(OPEN) else {
+        return Ok(None);
+    };
+    let body_start = start + OPEN.len();
+    let Some(end_rel) = response[body_start..].find(CLOSE) else {
+        return Err("Incomplete tool call; expected </tool_call>".to_string());
+    };
+    if response[end_rel + body_start + CLOSE.len()..].contains(OPEN) {
+        return Err("Only one tool call is allowed per response".to_string());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(response[body_start..body_start + end_rel].trim())
+            .map_err(|e| format!("Invalid tool-call JSON: {e}"))?;
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("Tool call is missing a string `name`")?;
+    let args = value
+        .get("arguments")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("Tool call is missing an `arguments` object")?;
+    let string_arg = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Tool `{name}` requires a string `{key}`"))
+    };
+    let call = match name {
+        "read_file" => AgentToolCall::ReadFile {
+            path: string_arg("path")?,
+        },
+        "search_workspace" => {
+            let query = string_arg("query")?;
+            if query.is_empty() || query.len() > 512 {
+                return Err("Search query must contain 1-512 bytes".to_string());
+            }
+            AgentToolCall::SearchWorkspace {
+                query,
+                regex: args
+                    .get("regex")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            }
+        }
+        "git_status" => AgentToolCall::GitStatus,
+        "git_diff" => AgentToolCall::GitDiff {
+            path: args
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+        },
+        "run_command" => {
+            let command = string_arg("command")?;
+            if command.trim().is_empty() || command.len() > MAX_TOOL_COMMAND_BYTES {
+                return Err("Command must contain 1-4096 bytes".to_string());
+            }
+            AgentToolCall::RunCommand { command }
+        }
+        "git_stage" => AgentToolCall::GitStage {
+            path: string_arg("path")?,
+        },
+        "git_commit" => {
+            let message = string_arg("message")?;
+            if message.trim().is_empty() || message.len() > 200 {
+                return Err("Commit message must contain 1–200 bytes".to_string());
+            }
+            AgentToolCall::GitCommit { message }
+        }
+        _ => return Err(format!("Unsupported tool `{name}`")),
+    };
+    Ok(Some(call))
 }
 
 #[derive(Debug, Clone)]
@@ -208,21 +321,12 @@ pub fn resolve_hunk(hunks: &mut Vec<PendingHunk>, hunk_id: usize) -> Option<Pend
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionDecision {
     AllowOnce,
-    Always,
     Deny,
 }
 
-pub fn apply_permission_decision(
-    decision: PermissionDecision,
-    command: &str,
-    allowed_commands: &mut HashSet<String>,
-) -> (bool, AgentStatus) {
+pub fn apply_permission_decision(decision: PermissionDecision) -> (bool, AgentStatus) {
     match decision {
         PermissionDecision::AllowOnce => (true, AgentStatus::Working),
-        PermissionDecision::Always => {
-            allowed_commands.insert(command.to_string());
-            (true, AgentStatus::Working)
-        }
         PermissionDecision::Deny => (false, AgentStatus::Paused),
     }
 }
@@ -242,24 +346,47 @@ mod tests {
     }
 
     #[test]
-    fn permission_allow_always_and_deny() {
-        let mut allowed = HashSet::new();
-        let (run1, st1) =
-            apply_permission_decision(PermissionDecision::AllowOnce, "cargo test", &mut allowed);
+    fn permission_allow_once_and_deny() {
+        let (run1, st1) = apply_permission_decision(PermissionDecision::AllowOnce);
         assert!(run1);
         assert_eq!(st1, AgentStatus::Working);
-        assert!(!allowed.contains("cargo test"));
 
-        let (run2, st2) =
-            apply_permission_decision(PermissionDecision::Always, "cargo test", &mut allowed);
-        assert!(run2);
-        assert_eq!(st2, AgentStatus::Working);
-        assert!(allowed.contains("cargo test"));
+        let (run2, st2) = apply_permission_decision(PermissionDecision::Deny);
+        assert!(!run2);
+        assert_eq!(st2, AgentStatus::Paused);
+    }
 
-        let (run3, st3) =
-            apply_permission_decision(PermissionDecision::Deny, "rm -rf /", &mut allowed);
-        assert!(!run3);
-        assert_eq!(st3, AgentStatus::Paused);
+    #[test]
+    fn parses_tool_calls_and_rejects_multiple_or_malformed_requests() {
+        assert_eq!(
+            parse_tool_call(r#"Need context. <tool_call>{"name":"read_file","arguments":{"path":"src/lib.rs"}}</tool_call>"#).unwrap(),
+            Some(AgentToolCall::ReadFile {
+                path: "src/lib.rs".to_string()
+            })
+        );
+        assert!(
+            parse_tool_call(r#"<tool_call>{"name":"run_command","arguments":{"command":"cargo test --workspace"}}</tool_call>"#)
+                .unwrap()
+                .unwrap()
+                .is_bounded_test_command()
+        );
+        assert!(parse_tool_call(
+            r#"<tool_call>{"name":"git_status","arguments":{}}</tool_call><tool_call>{"name":"git_status","arguments":{}}</tool_call>"#
+        )
+        .is_err());
+        assert!(parse_tool_call("<tool_call>{").is_err());
+    }
+
+    #[test]
+    fn only_exact_workspace_test_commands_are_allowlisted() {
+        let allowed = AgentToolCall::RunCommand {
+            command: "cargo test --workspace".to_string(),
+        };
+        let chained = AgentToolCall::RunCommand {
+            command: "cargo test --workspace && del important.txt".to_string(),
+        };
+        assert!(allowed.is_bounded_test_command());
+        assert!(!chained.is_bounded_test_command());
     }
 
     #[test]

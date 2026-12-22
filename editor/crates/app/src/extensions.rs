@@ -422,11 +422,9 @@ impl ExtensionsState {
         added + vsx_added
     }
 
-    pub fn scaffold_sample(&mut self) -> Option<PathBuf> {
+    pub fn scaffold_sample(&mut self) -> Result<PathBuf, String> {
         let dir = self.local_dir.join("hello-wininfer");
-        if fs::create_dir_all(&dir).is_err() {
-            return None;
-        }
+        fs::create_dir_all(&dir).map_err(|e| format!("create extension directory failed: {e}"))?;
         let manifest = dir.join("manifest.txt");
         if !manifest.exists() {
             let content = "\
@@ -438,11 +436,16 @@ category=Tools
 description=Sample local extension loaded from extensions/
 command=cargo check -p llm
 ";
-            let _ = fs::write(&manifest, content);
+            fs::write(&manifest, content)
+                .map_err(|e| format!("write extension manifest failed: {e}"))?;
         }
+        let raw = fs::read_to_string(&manifest)
+            .map_err(|e| format!("read extension manifest failed: {e}"))?;
+        let ext = parse_manifest(&raw)
+            .ok_or_else(|| "sample extension manifest is invalid".to_string())?;
         self.reload_local();
-        self.install("local.hello-wininfer");
-        Some(manifest)
+        self.install(&ext.id);
+        Ok(manifest)
     }
 
     pub fn save(&self) {
@@ -642,8 +645,9 @@ pub fn render_extensions_sidebar(
                 .on_hover_text("Create sample local extension manifest")
                 .clicked()
             {
-                if let Some(p) = state.scaffold_sample() {
-                    status_msg = Some(format!("Created {}", p.display()));
+                match state.scaffold_sample() {
+                    Ok(p) => status_msg = Some(format!("Created {}", p.display())),
+                    Err(e) => status_msg = Some(format!("Create local extension failed: {e}")),
                 }
             }
             if ui
@@ -706,7 +710,8 @@ pub fn render_extensions_sidebar(
                             .desired_width((ui.available_width() - 52.0).max(60.0))
                             .hint_text("Path to .vsix file..."),
                     );
-                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = (te.has_focus() || te.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (ui.small_button("Install").clicked() || enter) && !state.market_busy {
                         let p = state.vsix_path_input.clone();
                         state.install_from_vsix_path(&p);
@@ -738,7 +743,9 @@ pub fn render_extensions_sidebar(
                                 .color(theme::TEXT_DIM),
                         ),
                 );
-                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if (te.has_focus() || te.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     trigger_online_search = true;
                 }
                 if ui
@@ -1298,7 +1305,7 @@ pub fn render_extension_details_panel(
                             meta_chips.push("Verified".to_string());
                         }
                         if ext.needs_js_host {
-                            meta_chips.push("JS/TS Host Metadata".to_string());
+                            meta_chips.push("Requires unsupported JS host".to_string());
                         }
                         for chip in meta_chips {
                             egui::Frame::new()
@@ -1466,7 +1473,22 @@ pub fn render_extension_details_panel(
                         for f in &ext.features {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                draw_icon(ui, Icon::Check, 13.0, theme::SUCCESS);
+                                let is_host_warning =
+                                    ext.needs_js_host && f.contains("does not execute");
+                                draw_icon(
+                                    ui,
+                                    if is_host_warning {
+                                        Icon::AlertTriangle
+                                    } else {
+                                        Icon::Check
+                                    },
+                                    13.0,
+                                    if is_host_warning {
+                                        theme::WARNING
+                                    } else {
+                                        theme::SUCCESS
+                                    },
+                                );
                                 ui.label(
                                     RichText::new(f)
                                         .font(theme::ui_font(12.5))
