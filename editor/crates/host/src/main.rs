@@ -106,6 +106,7 @@ struct SharedInner {
     model_name: String,
     mock: bool,
     load_ms: u64,
+    free_vram_mib: u64,
     tok_s_last: f64,
     last_error: Option<String>,
     config: EngineConfig,
@@ -147,7 +148,7 @@ fn status_json(inner: &SharedInner, caps: &EngineCaps) -> Value {
         "model": inner.model_name,
         "mock": inner.mock,
         "load_ms": inner.load_ms,
-        "free_vram_mib": 0,
+        "free_vram_mib": inner.free_vram_mib,
         "rss_mb": query_self_rss_mb(),
         "total_ram_mib": total_ram_mib,
         "free_ram_mib": free_ram_mib,
@@ -335,34 +336,34 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         cmd.env_remove("WININFER_GPU_DENSE_V2_C056");
         cmd.env("WININFER_PREFAULT_C053", "1");
         cmd.env("WININFER_GPU_LMHEAD_C057", "1");
+        cmd.env("WININFER_GPU_KERNELS_C060", "preq");
         cmd.env("WININFER_GPU_SHARED_C062", "1");
         cmd.env("WININFER_GPU_DELTANET_C064", "1");
         cmd.env("WININFER_DN_GRAPHS_C065", "1");
         cmd.env("WININFER_DN_KICK_C065", "1");
         cmd.env("WININFER_GPU_HC_C066", "1");
-        cmd.env("WININFER_PREFETCH_V3_C058", "nta256");
-        cmd.env("WININFER_Q8_PREFETCH_C058", "nta256");
-        cmd.env("WININFER_HC_PREFETCH_C059", "nta512");
-        cmd.env("WININFER_ENABLE_MOE_DYNAMIC_SCHED_C048", "1");
-        cmd.env("WININFER_ENABLE_SWIGLU_AMAX_C048", "1");
-        cmd.env("WININFER_ENABLE_Q4K_VEC_EPILOGUE_C047", "1");
-        cmd.env("WININFER_ENABLE_C039_OPT", "1");
-        cmd.env("WININFER_ENABLE_SNAKE_LPT", "1");
+        cmd.env("WININFER_GPU_CHAIN_E2", "1");
     } else {
         cmd.env_remove("WININFER_GPU_DENSE_V2_C056");
         cmd.env("WININFER_PREFAULT_C053", "1");
         cmd.env_remove("WININFER_GPU_LMHEAD_C057");
+        cmd.env_remove("WININFER_GPU_KERNELS_C060");
         cmd.env_remove("WININFER_GPU_SHARED_C062");
         cmd.env_remove("WININFER_GPU_DELTANET_C064");
         cmd.env_remove("WININFER_DN_GRAPHS_C065");
         cmd.env_remove("WININFER_DN_KICK_C065");
         cmd.env_remove("WININFER_GPU_HC_C066");
-        cmd.env_remove("WININFER_ENABLE_MOE_DYNAMIC_SCHED_C048");
-        cmd.env_remove("WININFER_ENABLE_SWIGLU_AMAX_C048");
-        cmd.env_remove("WININFER_ENABLE_Q4K_VEC_EPILOGUE_C047");
-        cmd.env_remove("WININFER_ENABLE_C039_OPT");
-        cmd.env_remove("WININFER_ENABLE_SNAKE_LPT");
+        cmd.env_remove("WININFER_GPU_CHAIN_E2");
     }
+    // Pure-CPU prefetch and MoE scheduling optimizations stay enabled in both CUDA and CPU-only modes.
+    cmd.env("WININFER_PREFETCH_V3_C058", "nta256");
+    cmd.env("WININFER_Q8_PREFETCH_C058", "nta256");
+    cmd.env("WININFER_HC_PREFETCH_C059", "nta512");
+    cmd.env("WININFER_ENABLE_MOE_DYNAMIC_SCHED_C048", "1");
+    cmd.env("WININFER_ENABLE_SWIGLU_AMAX_C048", "1");
+    cmd.env("WININFER_ENABLE_Q4K_VEC_EPILOGUE_C047", "1");
+    cmd.env("WININFER_ENABLE_C039_OPT", "1");
+    cmd.env("WININFER_ENABLE_SNAKE_LPT", "1");
     if let Some(tk) = cfg.moe_topk {
         cmd.env("WININFER_MOE_TOPK_C058", tk.to_string());
     } else {
@@ -458,62 +459,99 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         .unwrap_or("qwen4-35b-a3b")
         .to_string();
     let is_mock = val.get("mock").and_then(|v| v.as_bool()).unwrap_or(cfg.mock);
+    let free_vram_mib = val.get("vram_free_mib").and_then(|v| v.as_u64()).unwrap_or(0);
     let load_ms = t0.elapsed().as_millis() as u64;
     let active_tx: Arc<Mutex<Option<Sender<Value>>>> = Arc::new(Mutex::new(None));
     let active_tx_reader = Arc::clone(&active_tx);
     let st_reader = Arc::clone(state);
 
     // Background stdout reader thread keeps stdin/cancel 100% non-blocking during generation.
+    // Read raw bytes with `read_until(b'\n')` so partial multi-byte UTF-8 tokens (e.g. emojis)
+    // can never trigger `InvalidData` and be mistaken for `engine EOF`.
     thread::spawn(move || {
-        let mut line = String::new();
+        let mut raw_line: Vec<u8> = Vec::with_capacity(256);
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => {
+            raw_line.clear();
+            let line = match reader.read_until(b'\n', &mut raw_line) {
+                Ok(0) => {
                     if let Some(tx) = active_tx_reader.lock().unwrap().take() {
                         let _ = tx.send(json!({"event": "error", "message": "engine EOF"}));
                     }
-                    let mut inner = st_reader.inner.lock().unwrap();
-                    if inner.state != EngineState::Stopped {
-                        inner.state = EngineState::Stopped;
-                        push_log(&mut inner, "[host] engine stdout closed");
+                    let mut child_to_kill = None;
+                    {
+                        let mut inner = st_reader.inner.lock().unwrap();
+                        if inner.state != EngineState::Stopped {
+                            inner.state = EngineState::Stopped;
+                            push_log(&mut inner, "[host] engine stdout closed — cleaning up engine process");
+                        }
+                        if let Some(eng) = inner.engine.take() {
+                            child_to_kill = Some(eng.child);
+                        }
                     }
-                    drop(inner);
+                    if let Some(mut c) = child_to_kill {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
                     notify_status(&st_reader);
                     break;
                 }
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    continue;
+                }
+                Err(e) => {
+                    let msg = format!("engine read error: {e}");
+                    if let Some(tx) = active_tx_reader.lock().unwrap().take() {
+                        let _ = tx.send(json!({"event": "error", "message": msg}));
                     }
-                    if let Ok(ev) = serde_json::from_str::<Value>(trimmed) {
-                        let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
-                        if kind == "cancelled" {
-                            // Ack event goes to logs; don't disturb active token stream.
-                            let mut inner = st_reader.inner.lock().unwrap();
-                            push_log(&mut inner, format!("[host] cancel ack: {trimmed}"));
-                            continue;
+                    let mut child_to_kill = None;
+                    {
+                        let mut inner = st_reader.inner.lock().unwrap();
+                        if inner.state != EngineState::Stopped {
+                            inner.state = EngineState::Stopped;
+                            push_log(&mut inner, format!("[host] {msg} — cleaning up engine process"));
                         }
-                        if kind == "done" {
-                            if let Some(tps) = ev
-                                .get("stats")
-                                .and_then(|s| s.get("decode_tok_s"))
-                                .and_then(|v| v.as_f64())
-                            {
-                                let mut inner = st_reader.inner.lock().unwrap();
-                                inner.tok_s_last = tps;
-                            }
-                        }
-                        let is_terminal = matches!(kind, "done" | "warm_done" | "error" | "shutdown");
-                        let maybe_tx = active_tx_reader.lock().unwrap().clone();
-                        if let Some(tx) = maybe_tx {
-                            let _ = tx.send(ev);
-                        }
-                        if is_terminal {
-                            active_tx_reader.lock().unwrap().take();
+                        if let Some(eng) = inner.engine.take() {
+                            child_to_kill = Some(eng.child);
                         }
                     }
+                    if let Some(mut c) = child_to_kill {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    notify_status(&st_reader);
+                    break;
+                }
+                Ok(_) => String::from_utf8_lossy(&raw_line).into_owned(),
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(ev) = serde_json::from_str::<Value>(trimmed) {
+                let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                if kind == "cancelled" {
+                    // Ack event goes to logs; don't disturb active token stream.
+                    let mut inner = st_reader.inner.lock().unwrap();
+                    push_log(&mut inner, format!("[host] cancel ack: {trimmed}"));
+                    continue;
+                }
+                if kind == "done" {
+                    if let Some(tps) = ev
+                        .get("stats")
+                        .and_then(|s| s.get("decode_tok_s"))
+                        .and_then(|v| v.as_f64())
+                    {
+                        let mut inner = st_reader.inner.lock().unwrap();
+                        inner.tok_s_last = tps;
+                    }
+                }
+                let is_terminal = matches!(kind, "done" | "warm_done" | "error" | "shutdown");
+                let maybe_tx = active_tx_reader.lock().unwrap().clone();
+                if let Some(tx) = maybe_tx {
+                    let _ = tx.send(ev);
+                }
+                if is_terminal {
+                    active_tx_reader.lock().unwrap().take();
                 }
             }
         }
@@ -525,6 +563,7 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         inner.model_name = model_name.clone();
         inner.mock = is_mock;
         inner.load_ms = load_ms;
+        inner.free_vram_mib = free_vram_mib;
         inner.engine = Some(RunningEngine {
             child,
             stdin: Arc::new(Mutex::new(stdin)),
@@ -958,21 +997,29 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
 
     if method == "POST" && path == "/control/hf/download" {
         let val: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
-        let repo_id = val
-            .get("repo_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let rfilename = val
-            .get("rfilename")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if repo_id.is_empty() || rfilename.is_empty() {
+        let get = |k: &str| {
+            val.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let repo_id = get("repo_id");
+        let rfilename = get("rfilename");
+        let group_key = get("group_key");
+        if repo_id.is_empty() || (rfilename.is_empty() && group_key.is_empty()) {
             write_json_response(
                 &mut stream,
                 "400 Bad Request",
-                &json!({"error": {"message": "missing repo_id or rfilename"}}),
+                &json!({"error": {"message": "missing repo_id and rfilename or group_key"}}),
+            );
+            return;
+        }
+        if repo_id.contains("..") || rfilename.contains("..") {
+            write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"error": {"message": "invalid path"}}),
             );
             return;
         }
@@ -984,46 +1031,86 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             );
             return;
         }
+        let tok = std::env::var("HF_TOKEN").ok();
+        let base = std::env::var("WININFER_HF_URL")
+            .unwrap_or_else(|_| "https://huggingface.co".to_string());
+        let planned = HfClient::new(base, tok).and_then(|c| {
+            let plan = if group_key.is_empty() {
+                models::DownloadPlan {
+                    repo_id: repo_id.clone(),
+                    group_key: rfilename.clone(),
+                    items: vec![models::PlanItem {
+                        rfilename: rfilename.clone(),
+                        size: 0,
+                        link_as: Vec::new(),
+                    }],
+                    total_bytes: 0,
+                    notes: Vec::new(),
+                }
+            } else {
+                c.plan_group_download(&repo_id, &group_key)?
+            };
+            Ok((c, plan))
+        });
+        let (client, plan) = match planned {
+            Ok(v) => v,
+            Err(e) => {
+                state.dl_running.store(false, Ordering::SeqCst);
+                write_json_response(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    &json!({"error": {"message": e}}),
+                );
+                return;
+            }
+        };
         state.dl_cancel.store(false, Ordering::Relaxed);
         let st_bg = Arc::clone(&state);
         let dest_dir = state
             .models_root
             .join("hf")
             .join(repo_id.replace('/', "__"));
+        let plan_bg = plan.clone();
         thread::spawn(move || {
-            let tok = std::env::var("HF_TOKEN").ok();
-            let base = std::env::var("WININFER_HF_URL")
-                .unwrap_or_else(|_| "https://huggingface.co".to_string());
             let cancel = Arc::clone(&st_bg.dl_cancel);
-            let res = HfClient::new(base, tok).and_then(|c| {
-                c.download_file(&repo_id, &rfilename, &dest_dir, &cancel, |p| {
-                    let mut inner = st_bg.inner.lock().unwrap();
-                    inner.active_download = Some(p.clone());
-                    broadcast_event(
-                        &mut inner,
-                        &json!({"event": "download", "progress": p}).to_string(),
-                    );
-                })
+            {
+                let mut inner = st_bg.inner.lock().unwrap();
+                for n in &plan_bg.notes {
+                    push_log(&mut inner, format!("[hf] {n}"));
+                }
+            }
+            let res = client.download_plan(&plan_bg, &dest_dir, &cancel, |p| {
+                let mut inner = st_bg.inner.lock().unwrap();
+                inner.active_download = Some(p.clone());
+                broadcast_event(
+                    &mut inner,
+                    &json!({"event": "download", "progress": p}).to_string(),
+                );
             });
             {
                 let mut inner = st_bg.inner.lock().unwrap();
                 match res {
-                    Ok(path) => {
-                        push_log(
-                            &mut inner,
-                            format!("[hf] downloaded {}", path.display()),
-                        );
+                    Ok(paths) => {
+                        for path in paths {
+                            push_log(&mut inner, format!("[hf] downloaded {}", path.display()));
+                        }
                     }
                     Err(e) => {
-                        inner.active_download = Some(DownloadProgress {
-                            filename: rfilename.clone(),
-                            bytes_done: 0,
-                            total_bytes: 0,
-                            speed_bps: 0,
-                            eta_s: 0.0,
-                            done: false,
-                            error: Some(e.clone()),
-                        });
+                        let mut p = inner.active_download.clone().unwrap_or_default();
+                        p.filename = if p.filename.is_empty() {
+                            plan_bg.group_key.clone()
+                        } else {
+                            p.filename
+                        };
+                        p.speed_bps = 0;
+                        p.eta_s = 0.0;
+                        p.done = false;
+                        p.error = Some(e.clone());
+                        inner.active_download = Some(p.clone());
+                        broadcast_event(
+                            &mut inner,
+                            &json!({"event": "download", "progress": p}).to_string(),
+                        );
                         push_log(&mut inner, format!("[hf] download error: {e}"));
                     }
                 }
@@ -1031,10 +1118,13 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             st_bg.dl_running.store(false, Ordering::SeqCst);
             notify_status(&st_bg);
         });
-        write_json_response(&mut stream, "202 Accepted", &json!({"ok": true}));
+        write_json_response(
+            &mut stream,
+            "202 Accepted",
+            &json!({"ok": true, "plan": plan}),
+        );
         return;
     }
-
     if method == "POST" && path == "/control/hf/cancel" {
         state.dl_cancel.store(true, Ordering::Relaxed);
         write_json_response(&mut stream, "200 OK", &json!({"ok": true}));
@@ -1165,6 +1255,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
             "prompt": prompt,
             "max_tokens": req.max_tokens,
             "temperature": req.temperature,
+            "repeat_penalty": req.repeat_penalty.unwrap_or(1.12),
+            "presence_penalty": req.presence_penalty.unwrap_or(0.05),
+            "repeat_last_n": req.repeat_last_n.unwrap_or(128),
         });
         let rx = match acquire_stream_slot(&state, gen_cmd) {
             Ok(rx) => rx,
@@ -1255,6 +1348,7 @@ fn build_state(
             model_name: String::new(),
             mock: cfg.mock,
             load_ms: 0,
+            free_vram_mib: 0,
             tok_s_last: 0.0,
             last_error: None,
             config: cfg,
@@ -1263,6 +1357,7 @@ fn build_state(
             subscribers: Vec::new(),
             active_download: None,
         }),
+        lifecycle_mu: Mutex::new(()),
         token,
         models_root,
         caps,

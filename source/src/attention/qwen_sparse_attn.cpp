@@ -73,6 +73,109 @@ inline f32 sigmoid_scalar(f32 x) noexcept {
     return 1.0f / (1.0f + std::exp(-x));
 }
 
+inline __m256 fast_exp_ps_qsa(__m256 x) noexcept {
+    const __m256 clamp_lo = _mm256_set1_ps(-88.3762626647949f);
+    const __m256 clamp_hi = _mm256_set1_ps(88.3762626647949f);
+    x = _mm256_max_ps(_mm256_min_ps(x, clamp_hi), clamp_lo);
+    const __m256 log2e = _mm256_set1_ps(1.44269504088896341f);
+    const __m256 ln2_hi = _mm256_set1_ps(0.693359375f);
+    const __m256 ln2_lo = _mm256_set1_ps(-2.12194440e-4f);
+    const __m256 fx = _mm256_round_ps(
+        _mm256_mul_ps(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    x = _mm256_fnmadd_ps(fx, ln2_hi, x);
+    x = _mm256_fnmadd_ps(fx, ln2_lo, x);
+    const __m256 c5 = _mm256_set1_ps(1.9875691500e-4f);
+    const __m256 c4 = _mm256_set1_ps(1.3981999507e-3f);
+    const __m256 c3 = _mm256_set1_ps(8.3334519073e-3f);
+    const __m256 c2 = _mm256_set1_ps(4.1665795894e-2f);
+    const __m256 c1 = _mm256_set1_ps(1.6666665459e-1f);
+    const __m256 half = _mm256_set1_ps(0.5f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    __m256 y = _mm256_fmadd_ps(c5, x, c4);
+    y = _mm256_fmadd_ps(y, x, c3);
+    y = _mm256_fmadd_ps(y, x, c2);
+    y = _mm256_fmadd_ps(y, x, c1);
+    y = _mm256_fmadd_ps(y, x, half);
+    y = _mm256_fmadd_ps(y, _mm256_mul_ps(x, x), _mm256_add_ps(x, one));
+    const __m256i k = _mm256_cvtps_epi32(fx);
+    const __m256 pow2k = _mm256_castsi256_ps(
+        _mm256_slli_epi32(_mm256_add_epi32(k, _mm256_set1_epi32(127)), 23));
+    return _mm256_mul_ps(y, pow2k);
+}
+
+inline f32 fast_exp_scalar_qsa(f32 x) noexcept {
+    return _mm_cvtss_f32(_mm256_castps256_ps128(fast_exp_ps_qsa(_mm256_set1_ps(x))));
+}
+
+inline void fast_sigmoid_mul_avx2(f32* out, const f32* gate, f32 inv, u32 n) noexcept {
+    const __m256 v_inv = _mm256_set1_ps(inv);
+    const __m256 v_one = _mm256_set1_ps(1.0f);
+    const __m256 v_neg = _mm256_set1_ps(-1.0f);
+    u32 d = 0;
+    for (; d + 8u <= n; d += 8u) {
+        const __m256 g = _mm256_mul_ps(_mm256_loadu_ps(gate + d), v_neg);
+        const __m256 sig = _mm256_div_ps(v_inv, _mm256_add_ps(v_one, fast_exp_ps_qsa(g)));
+        _mm256_storeu_ps(out + d, _mm256_mul_ps(_mm256_loadu_ps(out + d), sig));
+    }
+    for (; d < n; ++d) {
+        out[d] *= inv * sigmoid_scalar(gate[d]);
+    }
+}
+
+inline void dot_4q_k_avx2(
+    const f32* q0, const f32* q1, const f32* q2, const f32* q3,
+    const f32* k, u32 n, f32 scale,
+    f32& out0, f32& out1, f32& out2, f32& out3) noexcept {
+    __m256 a0 = _mm256_setzero_ps();
+    __m256 a1 = _mm256_setzero_ps();
+    __m256 a2 = _mm256_setzero_ps();
+    __m256 a3 = _mm256_setzero_ps();
+    u32 i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        const __m256 vk = _mm256_loadu_ps(k + i);
+        a0 = _mm256_fmadd_ps(_mm256_loadu_ps(q0 + i), vk, a0);
+        a1 = _mm256_fmadd_ps(_mm256_loadu_ps(q1 + i), vk, a1);
+        a2 = _mm256_fmadd_ps(_mm256_loadu_ps(q2 + i), vk, a2);
+        a3 = _mm256_fmadd_ps(_mm256_loadu_ps(q3 + i), vk, a3);
+    }
+    f32 s0 = hsum_ps(a0), s1 = hsum_ps(a1), s2 = hsum_ps(a2), s3 = hsum_ps(a3);
+    for (; i < n; ++i) {
+        const f32 kv = k[i];
+        s0 += q0[i] * kv;
+        s1 += q1[i] * kv;
+        s2 += q2[i] * kv;
+        s3 += q3[i] * kv;
+    }
+    out0 = s0 * scale;
+    out1 = s1 * scale;
+    out2 = s2 * scale;
+    out3 = s3 * scale;
+}
+
+inline void fmadd_4out_v_avx2(
+    f32* o0, f32* o1, f32* o2, f32* o3,
+    const f32* v, f32 w0, f32 w1, f32 w2, f32 w3, u32 n) noexcept {
+    const __m256 vw0 = _mm256_set1_ps(w0);
+    const __m256 vw1 = _mm256_set1_ps(w1);
+    const __m256 vw2 = _mm256_set1_ps(w2);
+    const __m256 vw3 = _mm256_set1_ps(w3);
+    u32 i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        const __m256 vv = _mm256_loadu_ps(v + i);
+        _mm256_storeu_ps(o0 + i, _mm256_fmadd_ps(vv, vw0, _mm256_loadu_ps(o0 + i)));
+        _mm256_storeu_ps(o1 + i, _mm256_fmadd_ps(vv, vw1, _mm256_loadu_ps(o1 + i)));
+        _mm256_storeu_ps(o2 + i, _mm256_fmadd_ps(vv, vw2, _mm256_loadu_ps(o2 + i)));
+        _mm256_storeu_ps(o3 + i, _mm256_fmadd_ps(vv, vw3, _mm256_loadu_ps(o3 + i)));
+    }
+    for (; i < n; ++i) {
+        const f32 vv = v[i];
+        o0[i] += w0 * vv;
+        o1[i] += w1 * vv;
+        o2[i] += w2 * vv;
+        o3[i] += w3 * vv;
+    }
+}
+
 inline void apply_rope_partial_strided_f32(
     f32* data,
     u64 num_heads,
@@ -319,7 +422,7 @@ Status qwen_sparse_attention_step(
         }
 
         const u32 k_keep = params.indexer_budget;
-        std::partial_sort(
+        std::nth_element(
             scored.begin(),
             scored.begin() + static_cast<std::ptrdiff_t>(k_keep),
             scored.end(),
@@ -344,35 +447,110 @@ Status qwen_sparse_attention_step(
     }
 
     const u32 n_selected = static_cast<u32>(selected_positions.size());
-    cache.logits_scratch.resize(n_selected);
-    cache.probs_scratch.resize(n_selected);
-    f32* logits = cache.logits_scratch.data();
-    f32* probs = cache.probs_scratch.data();
 
-    // 5. GQA attention + softmax + AVX2 weighted V sum
+    // 5. GQA attention grouped by KV head with L1D-resident tiled online softmax + sparse prefetch
     if (cache.hierarchy == nullptr) {
-        for (u32 h = 0; h < params.num_heads; ++h) {
-            const u32 kv_h = h / group_size;
-            const f32* q_h = q + static_cast<u64>(h) * params.head_dim;
-
-            for (u32 i = 0; i < n_selected; ++i) {
-                const u32 t = selected_positions[i];
-                const f32* k_t = cache.k_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-                logits[i] = dot_f32_avx2(q_h, k_t, params.head_dim) * attn_scale;
-            }
-
-            cpu::softmax_f32(logits, probs, n_selected);
-
-            f32* out_h = out + static_cast<u64>(h) * params.head_dim;
-            std::memset(out_h, 0, static_cast<u64>(params.head_dim) * sizeof(f32));
-
-            for (u32 i = 0; i < n_selected; ++i) {
-                const u32 t = selected_positions[i];
-                const f32* v_t = cache.v_at(t) + static_cast<u64>(kv_h) * params.head_dim;
-                fmadd_vec_f32_avx2(out_h, v_t, probs[i], params.head_dim);
+        constexpr u32 kTile = 64u;
+        constexpr u32 kMaxGroup = 16u;
+        const u32 hdim = params.head_dim;
+        for (u32 kv_h = 0; kv_h < params.num_kv_heads; ++kv_h) {
+            const u32 h_base = kv_h * group_size;
+            const u64 head_off = static_cast<u64>(kv_h) * hdim;
+            if (group_size <= kMaxGroup && n_selected > 0u) {
+                const f32* q_ptrs[kMaxGroup];
+                f32* out_ptrs[kMaxGroup];
+                f32 row_max[kMaxGroup];
+                f32 row_sum[kMaxGroup];
+                f32 tile_logits[kMaxGroup][kTile];
+                for (u32 g = 0; g < group_size; ++g) {
+                    q_ptrs[g] = q + static_cast<u64>(h_base + g) * hdim;
+                    out_ptrs[g] = out + static_cast<u64>(h_base + g) * hdim;
+                    row_max[g] = -std::numeric_limits<f32>::infinity();
+                    row_sum[g] = 0.0f;
+                    std::memset(out_ptrs[g], 0, static_cast<size_t>(hdim) * sizeof(f32));
+                }
+                for (u32 i0 = 0; i0 < n_selected; i0 += kTile) {
+                    const u32 cnt = (std::min)(kTile, n_selected - i0);
+                    for (u32 j = 0; j < cnt; ++j) {
+                        const u32 idx = i0 + j;
+                        if (idx + 2u < n_selected) {
+                            _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(selected_positions[idx + 2u]) + head_off), _MM_HINT_T0);
+                        }
+                        const f32* k_t = cache.k_at(selected_positions[idx]) + head_off;
+                        for (u32 g = 0; g < group_size; ++g) {
+                            tile_logits[g][j] = dot_f32_avx2(q_ptrs[g], k_t, hdim) * attn_scale;
+                        }
+                    }
+                    for (u32 g = 0; g < group_size; ++g) {
+                        f32 tmax = row_max[g];
+                        for (u32 j = 0; j < cnt; ++j) {
+                            if (tile_logits[g][j] > tmax) tmax = tile_logits[g][j];
+                        }
+                        if (row_sum[g] > 0.0f) {
+                            const f32 alpha = std::exp(row_max[g] - tmax);
+                            row_sum[g] *= alpha;
+                            const __m256 va = _mm256_set1_ps(alpha);
+                            u32 d = 0;
+                            for (; d + 8u <= hdim; d += 8u) {
+                                _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), va));
+                            }
+                            for (; d < hdim; ++d) out_ptrs[g][d] *= alpha;
+                        }
+                        row_max[g] = tmax;
+                        f32 tsum = 0.0f;
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const f32 p = std::exp(tile_logits[g][j] - tmax);
+                            tile_logits[g][j] = p;
+                            tsum += p;
+                        }
+                        row_sum[g] += tsum;
+                    }
+                    for (u32 j = 0; j < cnt; ++j) {
+                        const u32 idx = i0 + j;
+                        if (idx + 2u < n_selected) {
+                            _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(selected_positions[idx + 2u]) + head_off), _MM_HINT_T0);
+                        }
+                        const f32* v_t = cache.v_at(selected_positions[idx]) + head_off;
+                        for (u32 g = 0; g < group_size; ++g) {
+                            fmadd_vec_f32_avx2(out_ptrs[g], v_t, tile_logits[g][j], hdim);
+                        }
+                    }
+                }
+                for (u32 g = 0; g < group_size; ++g) {
+                    const f32 inv = (row_sum[g] > 0.0f) ? (1.0f / row_sum[g]) : 0.0f;
+                    const __m256 vi = _mm256_set1_ps(inv);
+                    u32 d = 0;
+                    for (; d + 8u <= hdim; d += 8u) {
+                        _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), vi));
+                    }
+                    for (; d < hdim; ++d) out_ptrs[g][d] *= inv;
+                }
+            } else {
+                cache.logits_scratch.resize(n_selected);
+                cache.probs_scratch.resize(n_selected);
+                f32* logits = cache.logits_scratch.data();
+                f32* probs = cache.probs_scratch.data();
+                for (u32 g = 0; g < group_size; ++g) {
+                    const u32 h = h_base + g;
+                    const f32* q_h = q + static_cast<u64>(h) * hdim;
+                    for (u32 i = 0; i < n_selected; ++i) {
+                        const f32* k_t = cache.k_at(selected_positions[i]) + head_off;
+                        logits[i] = dot_f32_avx2(q_h, k_t, hdim) * attn_scale;
+                    }
+                    cpu::softmax_f32(logits, probs, n_selected);
+                    f32* out_h = out + static_cast<u64>(h) * hdim;
+                    std::memset(out_h, 0, static_cast<size_t>(hdim) * sizeof(f32));
+                    for (u32 i = 0; i < n_selected; ++i) {
+                        fmadd_vec_f32_avx2(out_h, cache.v_at(selected_positions[i]) + head_off, probs[i], hdim);
+                    }
+                }
             }
         }
     } else if (n_selected > 0) {
+        cache.logits_scratch.resize(n_selected);
+        cache.probs_scratch.resize(n_selected);
+        f32* logits = cache.logits_scratch.data();
+        f32* probs = cache.probs_scratch.data();
         const u32 block_size = cache.hierarchy->block_size_tokens();
         if (block_size == 0) {
             return Status::error(StatusCode::InvalidArgument,
@@ -1105,6 +1283,390 @@ Status qwen_sparse_attention_batch(
         }
     }
 
+    // Fast contiguous multi-M attention shares each K/V tile across 4 or 8 query tokens,
+    // choosing 8 only when enough tasks remain to occupy the worker pool. Long-context
+    // decode uses split-KV across physical cores with AVX2 online softmax.
+    if (cache.hierarchy == nullptr && !need_indexer_for_batch && group_size <= 16u &&
+        params.num_kv_heads > 0u && batch_m >= 1u) {
+        const u32 tasks_at_group_eight =
+            ((batch_m + 7u) / 8u) * params.num_kv_heads;
+        const u32 kGroupM = tasks_at_group_eight >= pool.num_threads() ? 8u : 4u;
+        constexpr u32 kTile = 64u;
+        const u32 hdim = params.head_dim;
+        const u32 m_chunks = (batch_m + kGroupM - 1u) / kGroupM;
+        const u32 max_t_all = start_pos + batch_m;
+
+        // Flash-Decoding split-KV when batch_m <= 4 and seq_len is large (exact 1x K/V read across 6 cores).
+        if (batch_m <= 4u && max_t_all >= 256u && m_chunks == 1u) {
+            constexpr u32 kSplits = 3u;
+            const u32 nq = batch_m * group_size;
+            const u64 total_tasks = static_cast<u64>(params.num_kv_heads) * kSplits;
+            const u32 tiles_total = (max_t_all + kTile - 1u) / kTile;
+            const u32 tiles_per_split = (tiles_total + kSplits - 1u) / kSplits;
+            const size_t part_stride_out = static_cast<size_t>(nq) * hdim;
+            thread_local std::vector<f32> part_out;
+            thread_local std::vector<f32> part_max;
+            thread_local std::vector<f32> part_sum;
+            const size_t need_out = static_cast<size_t>(total_tasks) * part_stride_out;
+            const size_t need_ms = static_cast<size_t>(total_tasks) * nq;
+            if (part_out.size() < need_out) part_out.resize(need_out);
+            if (part_max.size() < need_ms) part_max.resize(need_ms);
+            if (part_sum.size() < need_ms) part_sum.resize(need_ms);
+            f32* const p_out_base = part_out.data();
+            f32* const p_max_base = part_max.data();
+            f32* const p_sum_base = part_sum.data();
+            std::fill_n(p_out_base, need_out, 0.0f);
+            std::fill_n(p_max_base, need_ms, -std::numeric_limits<f32>::infinity());
+            std::fill_n(p_sum_base, need_ms, 0.0f);
+
+            pool.parallel_for(0, total_tasks, [&](u64 task_idx) {
+                const u32 kv_h = static_cast<u32>(task_idx / kSplits);
+                const u32 sp = static_cast<u32>(task_idx % kSplits);
+                const u32 t_start = sp * tiles_per_split * kTile;
+                const u32 t_end = (std::min)(max_t_all, (sp + 1u) * tiles_per_split * kTile);
+                if (t_start >= t_end) return;
+
+                constexpr u32 kMaxQ = 4u * 16u;
+                const f32* q_ptrs[kMaxQ];
+                f32* out_ptrs[kMaxQ];
+                u32 q_max_t[kMaxQ];
+                f32 row_max[kMaxQ];
+                f32 row_sum[kMaxQ];
+                alignas(32) f32 tile_logits[kMaxQ][kTile];
+
+                const u32 h_base = kv_h * group_size;
+                const u64 head_off = static_cast<u64>(kv_h) * hdim;
+                f32* po_base = p_out_base + task_idx * part_stride_out;
+                f32* pm_base = p_max_base + task_idx * nq;
+                f32* ps_base = p_sum_base + task_idx * nq;
+
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
+                    for (u32 lg = 0; lg < group_size; ++lg) {
+                        const u32 qi = m * group_size + lg;
+                        q_ptrs[qi] = qgm + static_cast<u64>(h_base + lg) * 2ULL * hdim;
+                        out_ptrs[qi] = po_base + static_cast<size_t>(qi) * hdim;
+                        q_max_t[qi] = start_pos + m;
+                        row_max[qi] = -std::numeric_limits<f32>::infinity();
+                        row_sum[qi] = 0.0f;
+                    }
+                }
+
+                for (u32 t0 = t_start; t0 < t_end; t0 += kTile) {
+                    const u32 cnt = (std::min)(kTile, t_end - t0);
+                    const bool full_causal = (t0 + cnt - 1u <= start_pos);
+                    if (full_causal) {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < t_end) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* k_t = cache.k_at(t) + head_off;
+                            u32 qi = 0;
+                            for (; qi + 3u < nq; qi += 4u) {
+                                dot_4q_k_avx2(q_ptrs[qi], q_ptrs[qi + 1u], q_ptrs[qi + 2u], q_ptrs[qi + 3u],
+                                              k_t, hdim, attn_scale,
+                                              tile_logits[qi][j], tile_logits[qi + 1u][j],
+                                              tile_logits[qi + 2u][j], tile_logits[qi + 3u][j]);
+                            }
+                            for (; qi < nq; ++qi) {
+                                tile_logits[qi][j] = dot_f32_avx2(q_ptrs[qi], k_t, hdim) * attn_scale;
+                            }
+                        }
+                    } else {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < t_end) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* k_t = cache.k_at(t) + head_off;
+                            for (u32 qi = 0; qi < nq; ++qi) {
+                                tile_logits[qi][j] = (t <= q_max_t[qi])
+                                    ? (dot_f32_avx2(q_ptrs[qi], k_t, hdim) * attn_scale)
+                                    : -std::numeric_limits<f32>::infinity();
+                            }
+                        }
+                    }
+
+                    for (u32 qi = 0; qi < nq; ++qi) {
+                        f32* lrow = tile_logits[qi];
+                        f32 tmax = row_max[qi];
+                        for (u32 j = 0; j < cnt; ++j) {
+                            if (lrow[j] > tmax) tmax = lrow[j];
+                        }
+                        if (!std::isfinite(tmax)) continue;
+                        if (row_sum[qi] > 0.0f) {
+                            const f32 alpha = fast_exp_scalar_qsa(row_max[qi] - tmax);
+                            row_sum[qi] *= alpha;
+                            const __m256 va = _mm256_set1_ps(alpha);
+                            u32 d = 0;
+                            for (; d + 8u <= hdim; d += 8u) {
+                                _mm256_storeu_ps(out_ptrs[qi] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[qi] + d), va));
+                            }
+                            for (; d < hdim; ++d) out_ptrs[qi][d] *= alpha;
+                        }
+                        row_max[qi] = tmax;
+                        const __m256 vtmax = _mm256_set1_ps(tmax);
+                        __m256 vsum = _mm256_setzero_ps();
+                        u32 j = 0;
+                        for (; j + 8u <= cnt; j += 8u) {
+                            const __m256 p = fast_exp_ps_qsa(_mm256_sub_ps(_mm256_loadu_ps(lrow + j), vtmax));
+                            _mm256_storeu_ps(lrow + j, p);
+                            vsum = _mm256_add_ps(vsum, p);
+                        }
+                        f32 tsum = hsum_ps(vsum);
+                        for (; j < cnt; ++j) {
+                            const f32 p = (full_causal || t0 + j <= q_max_t[qi])
+                                ? fast_exp_scalar_qsa(lrow[j] - tmax)
+                                : 0.0f;
+                            lrow[j] = p;
+                            tsum += p;
+                        }
+                        row_sum[qi] += tsum;
+                    }
+
+                    if (full_causal) {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < t_end) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* v_t = cache.v_at(t) + head_off;
+                            u32 qi = 0;
+                            for (; qi + 3u < nq; qi += 4u) {
+                                fmadd_4out_v_avx2(out_ptrs[qi], out_ptrs[qi + 1u], out_ptrs[qi + 2u], out_ptrs[qi + 3u],
+                                                  v_t, tile_logits[qi][j], tile_logits[qi + 1u][j],
+                                                  tile_logits[qi + 2u][j], tile_logits[qi + 3u][j], hdim);
+                            }
+                            for (; qi < nq; ++qi) {
+                                fmadd_vec_f32_avx2(out_ptrs[qi], v_t, tile_logits[qi][j], hdim);
+                            }
+                        }
+                    } else {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < t_end) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* v_t = cache.v_at(t) + head_off;
+                            for (u32 qi = 0; qi < nq; ++qi) {
+                                if (t <= q_max_t[qi]) {
+                                    fmadd_vec_f32_avx2(out_ptrs[qi], v_t, tile_logits[qi][j], hdim);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (u32 qi = 0; qi < nq; ++qi) {
+                    pm_base[qi] = row_max[qi];
+                    ps_base[qi] = row_sum[qi];
+                }
+            });
+
+            // Exact online-softmax merge across splits
+            for (u32 kv_h = 0; kv_h < params.num_kv_heads; ++kv_h) {
+                const u32 h_base = kv_h * group_size;
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
+                    f32* om = out_batch + static_cast<u64>(m) * q_dim;
+                    for (u32 lg = 0; lg < group_size; ++lg) {
+                        const u32 qi = m * group_size + lg;
+                        f32 gmax = -std::numeric_limits<f32>::infinity();
+                        for (u32 sp = 0; sp < kSplits; ++sp) {
+                            const u64 tidx = static_cast<u64>(kv_h) * kSplits + sp;
+                            if (part_sum[tidx * nq + qi] > 0.0f && part_max[tidx * nq + qi] > gmax) {
+                                gmax = part_max[tidx * nq + qi];
+                            }
+                        }
+                        f32* out_g = om + static_cast<u64>(h_base + lg) * hdim;
+                        std::memset(out_g, 0, static_cast<size_t>(hdim) * sizeof(f32));
+                        f32 gsum = 0.0f;
+                        for (u32 sp = 0; sp < kSplits; ++sp) {
+                            const u64 tidx = static_cast<u64>(kv_h) * kSplits + sp;
+                            const f32 ps = part_sum[tidx * nq + qi];
+                            if (ps <= 0.0f) continue;
+                            const f32 w = fast_exp_scalar_qsa(part_max[tidx * nq + qi] - gmax);
+                            gsum += ps * w;
+                            fmadd_vec_f32_avx2(out_g, part_out.data() + tidx * part_stride_out + static_cast<size_t>(qi) * hdim, w, hdim);
+                        }
+                        const f32 inv = (gsum > 0.0f) ? (1.0f / gsum) : 0.0f;
+                        const f32* gate_g = qgm + (static_cast<u64>(h_base + lg) * 2ULL + 1ULL) * hdim;
+                        fast_sigmoid_mul_avx2(out_g, gate_g, inv, hdim);
+                    }
+                }
+            }
+            if (stats_on) {
+                cache.indexer_stats.gqa_ms += elapsed_ms(t_gqa_0, Clock::now());
+            }
+            return Status::ok();
+        }
+
+        const u32 sub_g = group_size;
+        const u32 g_chunks = (group_size + sub_g - 1u) / sub_g;
+        const u64 total_tasks = static_cast<u64>(m_chunks) * params.num_kv_heads * g_chunks;
+
+        pool.parallel_for_range(0, total_tasks, [&](u64 task_begin, u64 task_end) {
+            constexpr u32 kMaxQ = 8u * 16u;
+            const f32* q_ptrs[kMaxQ];
+            f32* out_ptrs[kMaxQ];
+            u32 q_max_t[kMaxQ];
+            f32 row_max[kMaxQ];
+            f32 row_sum[kMaxQ];
+            alignas(32) f32 tile_logits[kMaxQ][kTile];
+
+            for (u64 task_idx = task_begin; task_idx < task_end; ++task_idx) {
+                const u32 gc = static_cast<u32>(task_idx % g_chunks);
+                const u64 rem = task_idx / g_chunks;
+                const u32 kv_h = static_cast<u32>(rem % params.num_kv_heads);
+                const u32 mc = static_cast<u32>(rem / params.num_kv_heads);
+                const u32 m0 = mc * kGroupM;
+                const u32 mt = (std::min)(kGroupM, batch_m - m0);
+                const u32 g0 = gc * sub_g;
+                const u32 gn = (std::min)(sub_g, group_size - g0);
+                const u32 nq = mt * gn;
+                const u32 h_base = kv_h * group_size + g0;
+                const u64 head_off = static_cast<u64>(kv_h) * hdim;
+                const u32 max_t = start_pos + m0 + mt;
+
+                for (u32 lm = 0; lm < mt; ++lm) {
+                    const u32 m = m0 + lm;
+                    const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
+                    f32* om = out_batch + static_cast<u64>(m) * q_dim;
+                    for (u32 lg = 0; lg < gn; ++lg) {
+                        const u32 qi = lm * gn + lg;
+                        q_ptrs[qi] = qgm + static_cast<u64>(h_base + lg) * 2ULL * hdim;
+                        out_ptrs[qi] = om + static_cast<u64>(h_base + lg) * hdim;
+                        q_max_t[qi] = start_pos + m;
+                        row_max[qi] = -std::numeric_limits<f32>::infinity();
+                        row_sum[qi] = 0.0f;
+                        std::memset(out_ptrs[qi], 0, static_cast<size_t>(hdim) * sizeof(f32));
+                    }
+                }
+
+                for (u32 t0 = 0; t0 < max_t; t0 += kTile) {
+                    const u32 cnt = (std::min)(kTile, max_t - t0);
+                    const bool full_causal = (t0 + cnt - 1u <= start_pos + m0);
+
+                    if (full_causal) {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < max_t) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* k_t = cache.k_at(t) + head_off;
+                            u32 qi = 0;
+                            for (; qi + 3u < nq; qi += 4u) {
+                                dot_4q_k_avx2(q_ptrs[qi], q_ptrs[qi + 1u], q_ptrs[qi + 2u], q_ptrs[qi + 3u],
+                                              k_t, hdim, attn_scale,
+                                              tile_logits[qi][j], tile_logits[qi + 1u][j],
+                                              tile_logits[qi + 2u][j], tile_logits[qi + 3u][j]);
+                            }
+                            for (; qi < nq; ++qi) {
+                                tile_logits[qi][j] = dot_f32_avx2(q_ptrs[qi], k_t, hdim) * attn_scale;
+                            }
+                        }
+                    } else {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < max_t) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* k_t = cache.k_at(t) + head_off;
+                            for (u32 qi = 0; qi < nq; ++qi) {
+                                tile_logits[qi][j] = (t <= q_max_t[qi])
+                                    ? (dot_f32_avx2(q_ptrs[qi], k_t, hdim) * attn_scale)
+                                    : -std::numeric_limits<f32>::infinity();
+                            }
+                        }
+                    }
+
+                    for (u32 qi = 0; qi < nq; ++qi) {
+                        f32* lrow = tile_logits[qi];
+                        f32 tmax = row_max[qi];
+                        for (u32 j = 0; j < cnt; ++j) {
+                            if (lrow[j] > tmax) tmax = lrow[j];
+                        }
+                        if (row_sum[qi] > 0.0f) {
+                            const f32 alpha = fast_exp_scalar_qsa(row_max[qi] - tmax);
+                            row_sum[qi] *= alpha;
+                            const __m256 va = _mm256_set1_ps(alpha);
+                            u32 d = 0;
+                            for (; d + 8u <= hdim; d += 8u) {
+                                _mm256_storeu_ps(out_ptrs[qi] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[qi] + d), va));
+                            }
+                            for (; d < hdim; ++d) out_ptrs[qi][d] *= alpha;
+                        }
+                        row_max[qi] = tmax;
+                        const __m256 vtmax = _mm256_set1_ps(tmax);
+                        __m256 vsum = _mm256_setzero_ps();
+                        u32 j = 0;
+                        for (; j + 8u <= cnt; j += 8u) {
+                            const __m256 p = fast_exp_ps_qsa(_mm256_sub_ps(_mm256_loadu_ps(lrow + j), vtmax));
+                            _mm256_storeu_ps(lrow + j, p);
+                            vsum = _mm256_add_ps(vsum, p);
+                        }
+                        f32 tsum = hsum_ps(vsum);
+                        for (; j < cnt; ++j) {
+                            const f32 p = (full_causal || t0 + j <= q_max_t[qi])
+                                ? fast_exp_scalar_qsa(lrow[j] - tmax)
+                                : 0.0f;
+                            lrow[j] = p;
+                            tsum += p;
+                        }
+                        row_sum[qi] += tsum;
+                    }
+
+                    if (full_causal) {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < max_t) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* v_t = cache.v_at(t) + head_off;
+                            u32 qi = 0;
+                            for (; qi + 3u < nq; qi += 4u) {
+                                fmadd_4out_v_avx2(out_ptrs[qi], out_ptrs[qi + 1u], out_ptrs[qi + 2u], out_ptrs[qi + 3u],
+                                                  v_t, tile_logits[qi][j], tile_logits[qi + 1u][j],
+                                                  tile_logits[qi + 2u][j], tile_logits[qi + 3u][j], hdim);
+                            }
+                            for (; qi < nq; ++qi) {
+                                fmadd_vec_f32_avx2(out_ptrs[qi], v_t, tile_logits[qi][j], hdim);
+                            }
+                        }
+                    } else {
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 t = t0 + j;
+                            if (t + 2u < max_t) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(t + 2u) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* v_t = cache.v_at(t) + head_off;
+                            for (u32 qi = 0; qi < nq; ++qi) {
+                                if (t <= q_max_t[qi]) {
+                                    fmadd_vec_f32_avx2(out_ptrs[qi], v_t, tile_logits[qi][j], hdim);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (u32 lm = 0; lm < mt; ++lm) {
+                    const u32 m = m0 + lm;
+                    const f32* qgm = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride;
+                    for (u32 lg = 0; lg < gn; ++lg) {
+                        const u32 qi = lm * gn + lg;
+                        const f32 inv = (row_sum[qi] > 0.0f) ? (1.0f / row_sum[qi]) : 0.0f;
+                        const f32* gate_g = qgm + (static_cast<u64>(h_base + lg) * 2ULL + 1ULL) * hdim;
+                        fast_sigmoid_mul_avx2(out_ptrs[qi], gate_g, inv, hdim);
+                    }
+                }
+            }
+        });
+        if (stats_on) {
+            cache.indexer_stats.gqa_ms += elapsed_ms(t_gqa_0, Clock::now());
+        }
+        return Status::ok();
+    }
+
     const u64 total_gqa_tasks = static_cast<u64>(batch_m) * params.num_kv_heads;
     std::atomic<bool> has_gqa_err{false};
     Status gqa_err = Status::ok();
@@ -1141,34 +1703,104 @@ Status qwen_sparse_attention_batch(
             const u64 head_off = static_cast<u64>(kv_h) * params.head_dim;
 
             if (cache.hierarchy == nullptr) {
-                for (u32 i = 0; i < n_selected; ++i) {
-                    const u32 t = selected[i];
-                    const f32* k_t = cache.k_at(t) + head_off;
+                constexpr u32 kTile = 64u;
+                constexpr u32 kMaxGroup = 16u;
+                const u32 hdim = params.head_dim;
+                if (group_size <= kMaxGroup) {
+                    const f32* q_ptrs[kMaxGroup];
+                    f32* out_ptrs[kMaxGroup];
+                    f32 row_max[kMaxGroup];
+                    f32 row_sum[kMaxGroup];
+                    f32 tile_logits[kMaxGroup][kTile];
                     for (u32 g = 0; g < group_size; ++g) {
-                        const f32* q_g = qgm + static_cast<u64>(h_base + g) * 2ULL * params.head_dim;
-                        logits_buf[static_cast<size_t>(g) * n_selected + i] =
-                            dot_f32_avx2(q_g, k_t, params.head_dim) * attn_scale;
+                        q_ptrs[g] = qgm + static_cast<u64>(h_base + g) * 2ULL * hdim;
+                        out_ptrs[g] = out + static_cast<u64>(h_base + g) * hdim;
+                        row_max[g] = -std::numeric_limits<f32>::infinity();
+                        row_sum[g] = 0.0f;
+                        std::memset(out_ptrs[g], 0, static_cast<size_t>(hdim) * sizeof(f32));
                     }
-                }
-
-                for (u32 g = 0; g < group_size; ++g) {
-                    cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
-                                     &probs_buf[static_cast<size_t>(g) * n_selected],
-                                     n_selected);
-                    std::memset(out + static_cast<u64>(h_base + g) * params.head_dim,
-                                0,
-                                static_cast<size_t>(params.head_dim) * sizeof(f32));
-                }
-
-                for (u32 i = 0; i < n_selected; ++i) {
-                    const u32 t = selected[i];
-                    const f32* v_t = cache.v_at(t) + head_off;
+                    for (u32 i0 = 0; i0 < n_selected; i0 += kTile) {
+                        const u32 cnt = (std::min)(kTile, n_selected - i0);
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 idx = i0 + j;
+                            if (idx + 2u < n_selected) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(selected[idx + 2u]) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* k_t = cache.k_at(selected[idx]) + head_off;
+                            for (u32 g = 0; g < group_size; ++g) {
+                                tile_logits[g][j] = dot_f32_avx2(q_ptrs[g], k_t, hdim) * attn_scale;
+                            }
+                        }
+                        for (u32 g = 0; g < group_size; ++g) {
+                            f32 tmax = row_max[g];
+                            for (u32 j = 0; j < cnt; ++j) {
+                                if (tile_logits[g][j] > tmax) tmax = tile_logits[g][j];
+                            }
+                            if (row_sum[g] > 0.0f) {
+                                const f32 alpha = std::exp(row_max[g] - tmax);
+                                row_sum[g] *= alpha;
+                                const __m256 va = _mm256_set1_ps(alpha);
+                                u32 d = 0;
+                                for (; d + 8u <= hdim; d += 8u) {
+                                    _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), va));
+                                }
+                                for (; d < hdim; ++d) out_ptrs[g][d] *= alpha;
+                            }
+                            row_max[g] = tmax;
+                            f32 tsum = 0.0f;
+                            for (u32 j = 0; j < cnt; ++j) {
+                                const f32 p = std::exp(tile_logits[g][j] - tmax);
+                                tile_logits[g][j] = p;
+                                tsum += p;
+                            }
+                            row_sum[g] += tsum;
+                        }
+                        for (u32 j = 0; j < cnt; ++j) {
+                            const u32 idx = i0 + j;
+                            if (idx + 2u < n_selected) {
+                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(selected[idx + 2u]) + head_off), _MM_HINT_T0);
+                            }
+                            const f32* v_t = cache.v_at(selected[idx]) + head_off;
+                            for (u32 g = 0; g < group_size; ++g) {
+                                fmadd_vec_f32_avx2(out_ptrs[g], v_t, tile_logits[g][j], hdim);
+                            }
+                        }
+                    }
                     for (u32 g = 0; g < group_size; ++g) {
-                        f32* out_g = out + static_cast<u64>(h_base + g) * params.head_dim;
-                        fmadd_vec_f32_avx2(out_g,
-                                           v_t,
-                                           probs_buf[static_cast<size_t>(g) * n_selected + i],
-                                           params.head_dim);
+                        const f32 inv = (row_sum[g] > 0.0f) ? (1.0f / row_sum[g]) : 0.0f;
+                        const __m256 vi = _mm256_set1_ps(inv);
+                        u32 d = 0;
+                        for (; d + 8u <= hdim; d += 8u) {
+                            _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), vi));
+                        }
+                        for (; d < hdim; ++d) out_ptrs[g][d] *= inv;
+                    }
+                } else {
+                    for (u32 i = 0; i < n_selected; ++i) {
+                        const f32* k_t = cache.k_at(selected[i]) + head_off;
+                        for (u32 g = 0; g < group_size; ++g) {
+                            const f32* q_g = qgm + static_cast<u64>(h_base + g) * 2ULL * hdim;
+                            logits_buf[static_cast<size_t>(g) * n_selected + i] =
+                                dot_f32_avx2(q_g, k_t, hdim) * attn_scale;
+                        }
+                    }
+                    for (u32 g = 0; g < group_size; ++g) {
+                        cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
+                                         &probs_buf[static_cast<size_t>(g) * n_selected],
+                                         n_selected);
+                        std::memset(out + static_cast<u64>(h_base + g) * hdim,
+                                    0,
+                                    static_cast<size_t>(hdim) * sizeof(f32));
+                    }
+                    for (u32 i = 0; i < n_selected; ++i) {
+                        const f32* v_t = cache.v_at(selected[i]) + head_off;
+                        for (u32 g = 0; g < group_size; ++g) {
+                            f32* out_g = out + static_cast<u64>(h_base + g) * hdim;
+                            fmadd_vec_f32_avx2(out_g,
+                                               v_t,
+                                               probs_buf[static_cast<size_t>(g) * n_selected + i],
+                                               hdim);
+                        }
                     }
                 }
             } else {

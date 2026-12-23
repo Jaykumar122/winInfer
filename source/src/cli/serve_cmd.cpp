@@ -478,7 +478,9 @@ void handle_generate_mock(ServeState& st, const JsonValue& req) {
     const std::string id = get_string(req, "id", "req-0");
     const std::string session = get_string(req, "session", "default");
     const std::string prompt = get_string(req, "prompt", "");
-    const int max_tokens = std::max(1, static_cast<int>(std::lround(get_number(req, "max_tokens", 64.0))));
+    const int raw_max = static_cast<int>(std::lround(get_number(req, "max_tokens", 0.0)));
+    const size_t max_tokens = (raw_max <= 0) ? 128u : static_cast<size_t>(raw_max);
+    const bool unlimited = (raw_max <= 0);
     const auto stop_seqs = get_string_array(req, "stop");
 
     {
@@ -563,7 +565,7 @@ void handle_generate_mock(ServeState& st, const JsonValue& req) {
         }
     }
 
-    if (finish_reason == "length" && completion_tokens < static_cast<size_t>(max_tokens)) {
+    if (finish_reason == "length" && (unlimited || completion_tokens < static_cast<size_t>(max_tokens))) {
         finish_reason = "stop";
     }
 
@@ -601,9 +603,14 @@ void handle_generate_real(ServeState& st, const JsonValue& req) {
     const std::string id = get_string(req, "id", "req-0");
     const std::string session = get_string(req, "session", "default");
     const std::string prompt = get_string(req, "prompt", "");
-    const u32 max_tokens = static_cast<u32>(std::max(1, static_cast<int>(std::lround(get_number(req, "max_tokens", 128.0)))));
+    const int raw_max_tokens = static_cast<int>(std::lround(get_number(req, "max_tokens", 0.0)));
+    const u32 max_tokens = (raw_max_tokens <= 0) ? 0u : static_cast<u32>(raw_max_tokens);
     const double temperature = get_number(req, "temperature", 0.0);
     const double top_p = get_number(req, "top_p", 0.95);
+    const double top_k = get_number(req, "top_k", 40.0);
+    const double repeat_penalty = get_number(req, "repeat_penalty", 1.12);
+    const double presence_penalty = get_number(req, "presence_penalty", 0.05);
+    const double repeat_last_n = get_number(req, "repeat_last_n", 128.0);
 
     if (!st.engine) {
         st.emit_error(id, "engine not loaded");
@@ -612,36 +619,101 @@ void handle_generate_real(ServeState& st, const JsonValue& req) {
 
     sampler::SamplerConfig sampling{};
     sampling.temperature = static_cast<f32>(std::max(0.0, temperature));
-    sampling.top_p = static_cast<f32>(top_p);
+    sampling.top_p = static_cast<f32>(std::max(0.0, std::min(1.0, top_p)));
+    sampling.top_k = static_cast<u32>(std::max(0.0, top_k));
+    sampling.repeat_penalty = static_cast<f32>(std::max(1.0, repeat_penalty));
+    sampling.presence_penalty = static_cast<f32>(std::max(0.0, presence_penalty));
+    sampling.repeat_last_n = static_cast<u32>(std::max(0.0, repeat_last_n));
 
     {
         std::lock_guard<std::mutex> lk(st.state_mu);
         ++st.total_requests;
     }
-
-    std::ostringstream started;
-    started << "{\"event\":\"started\",\"id\":\"" << json_escape(id)
-            << "\",\"session\":\"" << json_escape(session)
-            << "\",\"prompt_tokens\":0,\"reused_tokens\":0,\"prefill_tokens\":0}";
-    st.emit(started.str());
+    {
+        std::lock_guard<std::mutex> lk(st.cancel_mu);
+        st.active_id = id;
+        if (st.cancel_target_id != id) st.cancel_target_id.clear();
+    }
 
     const auto t0 = std::chrono::steady_clock::now();
     runtime::GenerationStats gs{};
     u64 idx = 0;
+    std::string pending_utf8;
+    auto emit_valid_utf8 = [&](bool flush_all) {
+        if (pending_utf8.empty()) return;
+        std::size_t valid_end = pending_utf8.size();
+        if (!flush_all) {
+            // Walk backward up to 3 bytes to check if the buffer ends with an incomplete UTF-8 char.
+            std::size_t back = 0;
+            while (back < pending_utf8.size() && back < 4) {
+                const unsigned char b = static_cast<unsigned char>(pending_utf8[pending_utf8.size() - 1 - back]);
+                if ((b & 0xC0u) == 0x80u) {
+                    ++back; // continuation byte
+                    continue;
+                }
+                std::size_t need = 1;
+                if ((b & 0xE0u) == 0xC0u) need = 2;
+                else if ((b & 0xF0u) == 0xE0u) need = 3;
+                else if ((b & 0xF8u) == 0xF0u) need = 4;
+                const std::size_t have = back + 1;
+                if (have < need) {
+                    valid_end = pending_utf8.size() - have;
+                }
+                break;
+            }
+        }
+        if (valid_end == 0) return;
+        const std::string out_piece = pending_utf8.substr(0, valid_end);
+        pending_utf8.erase(0, valid_end);
+        std::ostringstream oss;
+        oss << "{\"event\":\"token\",\"id\":\"" << json_escape(id)
+            << "\",\"text\":\"" << json_escape(out_piece)
+            << "\",\"token_id\":" << idx++ << "}";
+        st.emit(oss.str());
+    };
+    auto cleanup_active = [&]() {
+        emit_valid_utf8(true);
+        std::lock_guard<std::mutex> lk(st.cancel_mu);
+        if (st.active_id == id) st.active_id.clear();
+        if (st.cancel_target_id == id) st.cancel_target_id.clear();
+    };
     auto res = st.engine->generate(
         prompt,
         max_tokens,
         sampling,
         gs,
         [&](const std::string& piece) {
-            std::ostringstream oss;
-            oss << "{\"event\":\"token\",\"id\":\"" << json_escape(id)
-                << "\",\"text\":\"" << json_escape(piece)
-                << "\",\"token_id\":" << idx++ << "}";
-            st.emit(oss.str());
-        });
+            pending_utf8.append(piece);
+            emit_valid_utf8(false);
+        },
+        session,
+        [&](u32 prompt_tokens, u32 reused_tokens, u32 prefill_tokens) {
+            std::ostringstream started;
+            started << "{\"event\":\"started\",\"id\":\"" << json_escape(id)
+                    << "\",\"session\":\"" << json_escape(session)
+                    << "\",\"prompt_tokens\":" << prompt_tokens
+                    << ",\"reused_tokens\":" << reused_tokens
+                    << ",\"prefill_tokens\":" << prefill_tokens << "}";
+            st.emit(started.str());
+        },
+        [&](u32 done_toks, u32 total) {
+            const double ms = std::max(0.01, std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count());
+            const double tok_s = static_cast<double>(done_toks) / (ms * 1e-3);
+            const double eta_s = tok_s > 0.0 ? static_cast<double>(total > done_toks ? total - done_toks : 0) / tok_s : 0.0;
+            std::ostringstream prog;
+            prog << std::fixed << std::setprecision(2)
+                 << "{\"event\":\"prefill_progress\",\"id\":\"" << json_escape(id)
+                 << "\",\"done\":" << done_toks
+                 << ",\"total\":" << total
+                 << ",\"tok_s\":" << tok_s
+                 << ",\"eta_s\":" << eta_s << "}";
+            st.emit(prog.str());
+        },
+        [&]() { return st.is_cancelled(id); });
 
     if (!res.is_ok()) {
+        cleanup_active();
         st.emit_error(id, res.status().to_string());
         return;
     }
@@ -651,21 +723,28 @@ void handle_generate_real(ServeState& st, const JsonValue& req) {
     {
         std::lock_guard<std::mutex> lk(st.state_mu);
         st.last_prompt_tokens = gs.prompt_tokens;
-        st.last_reused_tokens = 0;
+        st.last_reused_tokens = gs.reused_tokens;
         st.last_decode_tok_s = gs.decode_tok_per_s;
     }
+    cleanup_active();
 
+    std::string finish_reason = gs.finish_reason.empty()
+        ? ((max_tokens > 0u && gs.generated_tokens >= max_tokens) ? "length" : "stop")
+        : gs.finish_reason;
+    if (gs.cancelled) finish_reason = "cancelled";
     std::ostringstream done;
     done << std::fixed << std::setprecision(2)
          << "{\"event\":\"done\",\"id\":\"" << json_escape(id)
-         << "\",\"finish_reason\":\"" << (gs.generated_tokens >= max_tokens ? "length" : "stop")
+         << "\",\"finish_reason\":\"" << finish_reason
          << "\",\"stats\":{\"prompt_tokens\":" << gs.prompt_tokens
-         << ",\"reused_tokens\":0"
-         << ",\"prefill_tokens\":" << gs.prompt_tokens
+         << ",\"reused_tokens\":" << gs.reused_tokens
+         << ",\"prefill_tokens\":" << gs.prefill_tokens
          << ",\"completion_tokens\":" << gs.generated_tokens
          << ",\"ttft_ms\":" << gs.ttft_ms
          << ",\"decode_tok_s\":" << gs.decode_tok_per_s
-         << ",\"elapsed_ms\":" << elapsed_ms << "}}";
+         << ",\"elapsed_ms\":" << elapsed_ms
+         << ",\"truncated_by_context\":" << (gs.truncated_by_context ? "true" : "false")
+         << "}}";
     st.emit(done.str());
 }
 
@@ -731,6 +810,74 @@ void handle_warm_mock(ServeState& st, const JsonValue& req) {
     }
 }
 
+void handle_warm_real(ServeState& st, const JsonValue& req) {
+    const std::string id = get_string(req, "id", "warm-0");
+    const std::string session = get_string(req, "session", "default");
+    const std::string prompt = get_string(req, "prompt", "");
+    if (!st.engine) {
+        st.emit_error(id, "engine not loaded");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st.cancel_mu);
+        st.active_id = id;
+        if (st.cancel_target_id != id) st.cancel_target_id.clear();
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    sampler::SamplerConfig sampling{};
+    sampling.temperature = 0.0f;
+    runtime::GenerationStats gs{};
+    auto res = st.engine->generate(
+        prompt,
+        0u,
+        sampling,
+        gs,
+        nullptr,
+        session,
+        nullptr,
+        [&](u32 done_toks, u32 total) {
+            const double ms = std::max(0.01, std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count());
+            const double tok_s = static_cast<double>(done_toks) / (ms * 1e-3);
+            const double eta_s = tok_s > 0.0 ? static_cast<double>(total > done_toks ? total - done_toks : 0) / tok_s : 0.0;
+            std::ostringstream prog;
+            prog << std::fixed << std::setprecision(2)
+                 << "{\"event\":\"prefill_progress\",\"id\":\"" << json_escape(id)
+                 << "\",\"done\":" << done_toks
+                 << ",\"total\":" << total
+                 << ",\"tok_s\":" << tok_s
+                 << ",\"eta_s\":" << eta_s << "}";
+            st.emit(prog.str());
+        },
+        [&]() { return st.is_cancelled(id); },
+        true);
+    {
+        std::lock_guard<std::mutex> lk(st.cancel_mu);
+        if (st.active_id == id) st.active_id.clear();
+        if (st.cancel_target_id == id) st.cancel_target_id.clear();
+    }
+    if (!res.is_ok()) {
+        st.emit_error(id, res.status().to_string());
+        return;
+    }
+    const double ms = std::max(0.01, std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count());
+    {
+        std::lock_guard<std::mutex> lk(st.state_mu);
+        st.last_prompt_tokens = gs.prompt_tokens;
+        st.last_reused_tokens = gs.reused_tokens;
+    }
+    std::ostringstream done;
+    done << std::fixed << std::setprecision(2)
+         << "{\"event\":\"warm_done\",\"id\":\"" << json_escape(id)
+         << "\",\"session\":\"" << json_escape(session)
+         << "\",\"prompt_tokens\":" << gs.prompt_tokens
+         << ",\"reused_tokens\":" << gs.reused_tokens
+         << ",\"prefill_tokens\":" << gs.prefill_tokens
+         << ",\"elapsed_ms\":" << ms << "}";
+    st.emit(done.str());
+}
+
 void worker_loop(ServeState& st) {
     while (true) {
         JsonValue req;
@@ -755,11 +902,7 @@ void worker_loop(ServeState& st) {
             if (st.mock) {
                 handle_warm_mock(st, req);
             } else {
-                const std::string id = get_string(req, "id", "warm-0");
-                const std::string session = get_string(req, "session", "default");
-                st.emit("{\"event\":\"warm_done\",\"id\":\"" + json_escape(id)
-                    + "\",\"session\":\"" + json_escape(session)
-                    + "\",\"prompt_tokens\":0,\"reused_tokens\":0,\"prefill_tokens\":0,\"elapsed_ms\":0.00}");
+                handle_warm_real(st, req);
             }
         }
     }
@@ -772,7 +915,7 @@ int cmd_serve(int argc, char** argv) {
     std::vector<std::filesystem::path> shards;
     runtime::EngineConfig cfg{};
     cfg.num_threads = 6;
-    cfg.max_seq_len = 16384;
+    cfg.max_seq_len = 32768;
     cfg.enable_cuda = true;
     cfg.raw_prompt = true; // Host already formats Qwen ChatML messages; avoid double-wrapping.
 
@@ -788,6 +931,8 @@ int cmd_serve(int argc, char** argv) {
             cfg.mtp_draft_steps = static_cast<u32>(std::max(0, std::atoi(argv[++i])));
         } else if (arg == "--threads" && i + 1 < argc) {
             cfg.num_threads = static_cast<u32>(std::max(1, std::atoi(argv[++i])));
+        } else if (arg == "--prefill-threads" && i + 1 < argc) {
+            cfg.prefill_threads = static_cast<u32>(std::max(0, std::atoi(argv[++i])));
         } else if (arg == "--max-seq" && i + 1 < argc) {
             cfg.max_seq_len = static_cast<u32>(std::max(256, std::atoi(argv[++i])));
         } else if (arg == "--no-cuda") {
@@ -926,13 +1071,13 @@ int cmd_caps(int argc, char** argv) {
         << "\"engine_version\":\"0.1.0\","
         << "\"architectures\":[\"qwen4exp\"],"
         << "\"tensor_types_by_role\":{"
-        << "\"routed_experts\":[\"Q4_K\",\"Q3_K\",\"Q2_K\",\"Q8_0\",\"Q6_K\",\"Q4_0\",\"F16\",\"BF16\",\"F32\"],"
-        << "\"deltanet\":[\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
-        << "\"attention\":[\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
-        << "\"shared_experts\":[\"Q8_0\",\"Q4_K\",\"BF16\",\"F16\",\"F32\"],"
-        << "\"lm_head\":[\"Q8_0\",\"Q4_0\",\"Q4_K\",\"Q6_K\",\"BF16\",\"F16\",\"F32\"],"
-        << "\"embedding\":[\"Q8_0\",\"Q4_K\",\"Q4_0\",\"Q6_K\",\"BF16\",\"F16\",\"F32\"],"
-        << "\"mtp_draft\":[\"Q4_0\",\"Q8_0\",\"BF16\",\"F16\",\"F32\"],"
+        << "\"routed_experts\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"deltanet\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"attention\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"shared_experts\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"lm_head\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"embedding\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
+        << "\"mtp_draft\":[\"Q2_K\",\"Q3_K\",\"Q4_K\",\"Q5_K\",\"Q6_K\",\"Q8_0\",\"Q4_0\",\"Q5_0\",\"Q5_1\",\"IQ4_NL\",\"IQ4_XS\",\"F16\",\"BF16\",\"F32\"],"
         << "\"norm\":[\"F32\"]"
         << "},"
         << "\"max_context\":131072,"

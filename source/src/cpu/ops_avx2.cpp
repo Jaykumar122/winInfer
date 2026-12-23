@@ -2,6 +2,8 @@
 
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/quant_types.hpp"
+#include "wininfer/quant/quant_decode.hpp"
+#include "wininfer/quant/quant_types.hpp"
 
 #include <immintrin.h>
 
@@ -480,6 +482,59 @@ inline void vec_dot_q4_0_f32_4rows_avx2(
     out4[1] = hsum_ps(total1);
     out4[2] = hsum_ps(total2);
     out4[3] = hsum_ps(total3);
+}
+
+inline void dot_f32_2rows_m_tokens_avx2(
+    const f32* w_row0,
+    const f32* w_row1,
+    const f32* X_tile,
+    u64 cols,
+    u64 mt,
+    f32* out_m0,
+    f32* out_m1,
+    u64 out_stride) noexcept {
+    __m256 acc0[4] = {
+        _mm256_setzero_ps(), _mm256_setzero_ps(),
+        _mm256_setzero_ps(), _mm256_setzero_ps()
+    };
+    __m256 acc1[4] = {
+        _mm256_setzero_ps(), _mm256_setzero_ps(),
+        _mm256_setzero_ps(), _mm256_setzero_ps()
+    };
+
+    u64 i = 0;
+    for (; i + 8 <= cols; i += 8) {
+        if (i + 64 <= cols) {
+            _mm_prefetch(reinterpret_cast<const char*>(w_row0 + i + 64), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(w_row1 + i + 64), _MM_HINT_T0);
+        }
+        const __m256 vw0 = _mm256_loadu_ps(w_row0 + i);
+        const __m256 vw1 = _mm256_loadu_ps(w_row1 + i);
+        for (u64 t = 0; t < mt; ++t) {
+            const __m256 vx = _mm256_loadu_ps(X_tile + t * cols + i);
+            acc0[t] = _mm256_fmadd_ps(vw0, vx, acc0[t]);
+            acc1[t] = _mm256_fmadd_ps(vw1, vx, acc1[t]);
+        }
+    }
+
+    f32 sums0[4]{}, sums1[4]{};
+    for (u64 t = 0; t < mt; ++t) {
+        sums0[t] = hsum_ps(acc0[t]);
+        sums1[t] = hsum_ps(acc1[t]);
+    }
+    for (; i < cols; ++i) {
+        const f32 w0 = w_row0[i];
+        const f32 w1 = w_row1[i];
+        for (u64 t = 0; t < mt; ++t) {
+            const f32 xv = X_tile[t * cols + i];
+            sums0[t] += w0 * xv;
+            sums1[t] += w1 * xv;
+        }
+    }
+    for (u64 t = 0; t < mt; ++t) {
+        out_m0[t * out_stride] = sums0[t];
+        out_m1[t * out_stride] = sums1[t];
+    }
 }
 
 inline void dot_f32_m_tokens_avx2(
@@ -2310,6 +2365,60 @@ f32 vec_dot_iq4_nl_f32_avx2(const void* vx, const f32* y, u64 n) {
     return hsum_ps(total_acc);
 }
 
+// IQ4_XS: 256-element super-blocks of eight 32-element sub-blocks, each with a 6-bit scale
+// (biased by 32) and 4-bit indices into the IQ4 non-linear table (same LUT as IQ4_NL).
+f32 vec_dot_iq4_xs_f32_avx2(const void* vx, const f32* y, u64 n) {
+    const auto* blocks = static_cast<const BlockIQ4_XS*>(vx);
+    const u64 nb = n / kQK_K;
+    const __m128i lut = _mm_loadu_si128(reinterpret_cast<const __m128i*>(kValuesIQ4NL.data()));
+    const __m128i mask_lo = _mm_set1_epi8(0x0F);
+    __m256 total_acc = _mm256_setzero_ps();
+    for (u64 b = 0; b < nb; ++b) {
+        const BlockIQ4_XS& blk = blocks[b];
+        const f32 d = f16_to_f32_avx(blk.d);
+        const f32* yb = y + b * kQK_K;
+        for (u32 ib = 0; ib < 8; ++ib) {
+            const i32 ls = static_cast<i32>(((blk.scales_l[ib / 2] >> (4 * (ib % 2))) & 0x0Fu) |
+                                            (((blk.scales_h >> (2 * ib)) & 3u) << 4));
+            const __m256 vd = _mm256_set1_ps(d * static_cast<f32>(ls - 32));
+            const __m128i qs = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk.qs + ib * 16));
+            const __m128i val_lo = _mm_shuffle_epi8(lut, _mm_and_si128(qs, mask_lo));
+            const __m128i val_hi = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(qs, 4), mask_lo));
+            const f32* ys = yb + ib * 32;
+            const __m256 acc = _mm256_add_ps(dot_i8x16_ps(val_lo, ys), dot_i8x16_ps(val_hi, ys + 16));
+            total_acc = _mm256_fmadd_ps(vd, acc, total_acc);
+        }
+    }
+    return hsum_ps(total_acc);
+}
+
+// Generic path for formats without a dedicated SIMD kernel (Q5_0, Q5_1, Q5_K): decode each
+// 256-element chunk with the WinInfer reference decoder, then FMA-dot with AVX2.
+f32 vec_dot_dequant_f32_avx2(u32 ggml_type_id, const void* vx, const f32* y, u64 n) {
+    const GGMLType type = static_cast<GGMLType>(ggml_type_id);
+    const QuantTypeTraits tr = get_quant_traits(type);
+    if (!tr.decode_supported || tr.block_size == 0 || (n % tr.block_size) != 0) {
+        return 0.0f;
+    }
+    const u64 chunk_elems = (tr.block_size >= 256) ? tr.block_size : 256;
+    alignas(32) f32 buf[256];
+    const u8* src = static_cast<const u8*>(vx);
+    f32 sum = 0.0f;
+    for (u64 off = 0; off < n; off += chunk_elems) {
+        const u64 cnt = (std::min)(chunk_elems, n - off);
+        if (!dequantize_row_to_f32(type, src, buf, cnt).is_ok()) {
+            return sum;
+        }
+        sum += dot_f32_avx2(buf, y + off, cnt);
+        src += (cnt / tr.block_size) * tr.type_size;
+    }
+    return sum;
+}
+
+bool is_generic_dequant_type(u32 ggml_type_id) noexcept {
+    return ggml_type_id == kGGMLTypeQ5_0 || ggml_type_id == kGGMLTypeQ5_1 || ggml_type_id == kGGMLTypeQ5_K;
+}
+
 Status gemv_quant_avx2(
     ThreadPool& pool,
     u32 ggml_type_id,
@@ -2502,6 +2611,23 @@ Status gemv_quant_avx2(
             });
             return Status::ok();
 
+        case kGGMLTypeIQ4_XS:
+            if (cols % kQK_K != 0) {
+                return Status::error(StatusCode::InvalidArgument, "IQ4_XS cols must be a multiple of 256");
+            }
+            pool.parallel_for(0, rows, [&](u64 r) {
+                y[r] = vec_dot_iq4_xs_f32_avx2(W + r * row_bytes, x, cols);
+            });
+            return Status::ok();
+
+        case kGGMLTypeQ5_0:
+        case kGGMLTypeQ5_1:
+        case kGGMLTypeQ5_K:
+            pool.parallel_for(0, rows, [&](u64 r) {
+                y[r] = vec_dot_dequant_f32_avx2(ggml_type_id, W + r * row_bytes, x, cols);
+            });
+            return Status::ok();
+
         default:
             return Status::error(StatusCode::UnsupportedFormat, "gemv_quant_avx2: unsupported ggml_type_id");
     }
@@ -2550,23 +2676,71 @@ Status gemm_quant_avx2_ex(
     const PrefetchPolicy prefetch = resolve_prefetch_policy(cfg.prefetch);
 
     switch (ggml_type_id) {
-        case kGGMLTypeF32:
-            pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
-                for (u64 r = r_begin; r < r_end; ++r) {
-                    const f32* w_row = reinterpret_cast<const f32*>(W + r * row_bytes);
-                    for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+        case kGGMLTypeF32: {
+            const u32 nt = pool.num_threads();
+            if (batch_m >= 32u && nt > 1u && (rows * cols * sizeof(f32)) <= 8u * 1024u * 1024u) {
+                // Keep small reused F32 weights (e.g. 2 MiB MoE router) hot in L3 across 6 physical cores
+                // and partition over token tiles m0 so Y_batch writes are contiguous with zero false sharing.
+                const u32 active_t = (std::min)(6u, nt);
+                const u64 m_tiles = (batch_m + 3u) / 4u;
+                pool.parallel_for(0, active_t, [&](u64 tid_u64) {
+                    const u64 t_beg = (m_tiles * tid_u64) / active_t;
+                    const u64 t_end = (m_tiles * (tid_u64 + 1u)) / active_t;
+                    for (u64 tile = t_beg; tile < t_end; ++tile) {
+                        const u64 m0 = tile * 4u;
                         const u64 mt = (std::min)(u64{4}, batch_m - m0);
-                        dot_f32_m_tokens_avx2(
-                            w_row,
-                            X_batch + m0 * cols,
-                            cols,
-                            mt,
-                            Y_batch + m0 * rows + r,
-                            rows);
+                        const f32* x_tile = X_batch + m0 * cols;
+                        f32* y_tile = Y_batch + m0 * rows;
+                        u64 r = 0;
+                        for (; r + 1 < rows; r += 2) {
+                            const f32* w_row0 = reinterpret_cast<const f32*>(W + r * row_bytes);
+                            const f32* w_row1 = reinterpret_cast<const f32*>(W + (r + 1) * row_bytes);
+                            dot_f32_2rows_m_tokens_avx2(
+                                w_row0, w_row1, x_tile, cols, mt,
+                                y_tile + r, y_tile + r + 1, rows);
+                        }
+                        for (; r < rows; ++r) {
+                            const f32* w_row = reinterpret_cast<const f32*>(W + r * row_bytes);
+                            dot_f32_m_tokens_avx2(w_row, x_tile, cols, mt, y_tile + r, rows);
+                        }
                     }
-                }
-            });
+                });
+            } else {
+                pool.parallel_for_range(0, rows, [&](u64 r_begin, u64 r_end) {
+                    u64 r = r_begin;
+                    for (; r + 1 < r_end; r += 2) {
+                        const f32* w_row0 = reinterpret_cast<const f32*>(W + r * row_bytes);
+                        const f32* w_row1 = reinterpret_cast<const f32*>(W + (r + 1) * row_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            dot_f32_2rows_m_tokens_avx2(
+                                w_row0,
+                                w_row1,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r,
+                                Y_batch + m0 * rows + r + 1,
+                                rows);
+                        }
+                    }
+                    for (; r < r_end; ++r) {
+                        const f32* w_row = reinterpret_cast<const f32*>(W + r * row_bytes);
+                        for (u64 m0 = 0; m0 < batch_m; m0 += 4) {
+                            const u64 mt = (std::min)(u64{4}, batch_m - m0);
+                            dot_f32_m_tokens_avx2(
+                                w_row,
+                                X_batch + m0 * cols,
+                                cols,
+                                mt,
+                                Y_batch + m0 * rows + r,
+                                rows);
+                        }
+                    }
+                });
+            }
             return Status::ok();
+        }
 
         case kGGMLTypeBF16: {
             const u64 num_groups = (rows + 3) / 4;
@@ -2911,6 +3085,10 @@ Status gemm_quant_avx2_ex(
         case kGGMLTypeQ3_K:
         case kGGMLTypeQ6_K:
         case kGGMLTypeIQ4_NL:
+        case kGGMLTypeIQ4_XS:
+        case kGGMLTypeQ5_0:
+        case kGGMLTypeQ5_1:
+        case kGGMLTypeQ5_K:
             for (u64 m = 0; m < batch_m; ++m) {
                 const Status st = gemv_quant_avx2(
                     pool, ggml_type_id, W, X_batch + m * cols, Y_batch + m * rows, rows, cols);

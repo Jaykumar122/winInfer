@@ -329,6 +329,157 @@ void test_qwen_sparse_attention() {
     WININFER_CHECK(cache.seq_len == 3);
 }
 
+void test_sparse_attention_prefill_batch_parity() {
+    using namespace wininfer;
+    using namespace wininfer::attention;
+
+    constexpr u32 kBatchM = 24;
+    QwenSparseAttnParams params;
+    params.num_heads = 4;
+    params.num_kv_heads = 2;
+    params.head_dim = 32;
+    params.rot_dim = 0;
+    params.apply_qk_norm = false;
+    params.indexer_budget = 0;
+
+    const u32 q_dim = params.num_heads * params.head_dim;
+    const u32 kv_dim = params.num_kv_heads * params.head_dim;
+    std::vector<f32> q_gate_batch(static_cast<size_t>(kBatchM) * q_dim * 2u);
+    std::vector<f32> k_batch(static_cast<size_t>(kBatchM) * kv_dim);
+    std::vector<f32> v_batch(static_cast<size_t>(kBatchM) * kv_dim);
+    for (u32 m = 0; m < kBatchM; ++m) {
+        for (u32 i = 0; i < q_dim * 2u; ++i) {
+            q_gate_batch[static_cast<size_t>(m) * q_dim * 2u + i] =
+                0.2f * std::sin(static_cast<f32>(m * 31u + i * 7u) * 0.013f);
+        }
+        for (u32 i = 0; i < kv_dim; ++i) {
+            k_batch[static_cast<size_t>(m) * kv_dim + i] =
+                0.2f * std::cos(static_cast<f32>(m * 17u + i * 5u) * 0.019f);
+            v_batch[static_cast<size_t>(m) * kv_dim + i] =
+                0.3f * std::sin(static_cast<f32>(m * 13u + i * 11u) * 0.017f);
+        }
+    }
+
+    KvCacheLayer batch_cache;
+    KvCacheLayer step_cache;
+    WININFER_CHECK(batch_cache.init(kBatchM, params.num_kv_heads, params.head_dim).is_ok());
+    WININFER_CHECK(step_cache.init(kBatchM, params.num_kv_heads, params.head_dim).is_ok());
+    cpu::ThreadPool pool(6);
+    std::vector<f32> batch_output(static_cast<size_t>(kBatchM) * q_dim, 0.0f);
+    WININFER_CHECK(qwen_sparse_attention_batch(
+        pool, batch_cache, params, 0, kBatchM,
+        q_gate_batch.data(), k_batch.data(), v_batch.data(),
+        nullptr, nullptr, batch_output.data()).is_ok());
+
+    std::vector<f32> step_output(q_dim, 0.0f);
+    std::vector<f32> q(q_dim);
+    std::vector<f32> gate(q_dim);
+    std::vector<f32> k(kv_dim);
+    f32 max_abs = 0.0f;
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32* qg = q_gate_batch.data() + static_cast<size_t>(m) * q_dim * 2u;
+        for (u32 h = 0; h < params.num_heads; ++h) {
+            std::copy_n(qg + static_cast<size_t>(h) * 2u * params.head_dim,
+                        params.head_dim, q.data() + static_cast<size_t>(h) * params.head_dim);
+            std::copy_n(qg + (static_cast<size_t>(h) * 2u + 1u) * params.head_dim,
+                        params.head_dim, gate.data() + static_cast<size_t>(h) * params.head_dim);
+        }
+        std::copy_n(k_batch.data() + static_cast<size_t>(m) * kv_dim, kv_dim, k.data());
+        WININFER_CHECK(qwen_sparse_attention_step(
+            step_cache, params, m, q.data(), k.data(),
+            v_batch.data() + static_cast<size_t>(m) * kv_dim,
+            gate.data(), nullptr, nullptr, step_output.data()).is_ok());
+        for (u32 i = 0; i < q_dim; ++i) {
+            const f32 diff = std::fabs(batch_output[static_cast<size_t>(m) * q_dim + i] - step_output[i]);
+            if (diff > max_abs) max_abs = diff;
+        }
+    }
+    WININFER_CHECK(max_abs < 1e-4f);
+}
+
+void test_sparse_attention_decode_split_parity() {
+    using namespace wininfer;
+    using namespace wininfer::attention;
+
+    constexpr u32 kPrefixTokens = 256;
+    constexpr u32 kBatchM = 3;
+    QwenSparseAttnParams params;
+    params.num_heads = 4;
+    params.num_kv_heads = 2;
+    params.head_dim = 32;
+    params.rot_dim = 0;
+    params.apply_qk_norm = false;
+    params.indexer_budget = 0;
+
+    const u32 q_dim = params.num_heads * params.head_dim;
+    const u32 kv_dim = params.num_kv_heads * params.head_dim;
+    std::vector<f32> prefix_k(static_cast<size_t>(kPrefixTokens) * kv_dim);
+    std::vector<f32> prefix_v(static_cast<size_t>(kPrefixTokens) * kv_dim);
+    for (u32 t = 0; t < kPrefixTokens; ++t) {
+        for (u32 i = 0; i < kv_dim; ++i) {
+            prefix_k[static_cast<size_t>(t) * kv_dim + i] =
+                0.2f * std::cos(static_cast<f32>(t * 17u + i * 5u) * 0.019f);
+            prefix_v[static_cast<size_t>(t) * kv_dim + i] =
+                0.3f * std::sin(static_cast<f32>(t * 13u + i * 11u) * 0.017f);
+        }
+    }
+
+    std::vector<f32> q_gate_batch(static_cast<size_t>(kBatchM) * q_dim * 2u);
+    std::vector<f32> k_batch(static_cast<size_t>(kBatchM) * kv_dim);
+    std::vector<f32> v_batch(static_cast<size_t>(kBatchM) * kv_dim);
+    for (u32 m = 0; m < kBatchM; ++m) {
+        for (u32 i = 0; i < q_dim * 2u; ++i) {
+            q_gate_batch[static_cast<size_t>(m) * q_dim * 2u + i] =
+                0.2f * std::sin(static_cast<f32>((kPrefixTokens + m) * 31u + i * 7u) * 0.013f);
+        }
+        for (u32 i = 0; i < kv_dim; ++i) {
+            k_batch[static_cast<size_t>(m) * kv_dim + i] =
+                0.2f * std::cos(static_cast<f32>((kPrefixTokens + m) * 17u + i * 5u) * 0.019f);
+            v_batch[static_cast<size_t>(m) * kv_dim + i] =
+                0.3f * std::sin(static_cast<f32>((kPrefixTokens + m) * 13u + i * 11u) * 0.017f);
+        }
+    }
+
+    KvCacheLayer batch_cache;
+    KvCacheLayer step_cache;
+    WININFER_CHECK(batch_cache.init(kPrefixTokens + kBatchM, params.num_kv_heads, params.head_dim).is_ok());
+    WININFER_CHECK(step_cache.init(kPrefixTokens + kBatchM, params.num_kv_heads, params.head_dim).is_ok());
+    WININFER_CHECK(batch_cache.append_batch(prefix_k.data(), prefix_v.data(), nullptr, kPrefixTokens).is_ok());
+    WININFER_CHECK(step_cache.append_batch(prefix_k.data(), prefix_v.data(), nullptr, kPrefixTokens).is_ok());
+
+    cpu::ThreadPool pool(6);
+    std::vector<f32> batch_output(static_cast<size_t>(kBatchM) * q_dim, 0.0f);
+    WININFER_CHECK(qwen_sparse_attention_batch(
+        pool, batch_cache, params, kPrefixTokens, kBatchM,
+        q_gate_batch.data(), k_batch.data(), v_batch.data(),
+        nullptr, nullptr, batch_output.data()).is_ok());
+
+    std::vector<f32> step_output(q_dim, 0.0f);
+    std::vector<f32> q(q_dim);
+    std::vector<f32> gate(q_dim);
+    std::vector<f32> k(kv_dim);
+    f32 max_abs = 0.0f;
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32* qg = q_gate_batch.data() + static_cast<size_t>(m) * q_dim * 2u;
+        for (u32 h = 0; h < params.num_heads; ++h) {
+            std::copy_n(qg + static_cast<size_t>(h) * 2u * params.head_dim,
+                        params.head_dim, q.data() + static_cast<size_t>(h) * params.head_dim);
+            std::copy_n(qg + (static_cast<size_t>(h) * 2u + 1u) * params.head_dim,
+                        params.head_dim, gate.data() + static_cast<size_t>(h) * params.head_dim);
+        }
+        std::copy_n(k_batch.data() + static_cast<size_t>(m) * kv_dim, kv_dim, k.data());
+        WININFER_CHECK(qwen_sparse_attention_step(
+            step_cache, params, kPrefixTokens + m, q.data(), k.data(),
+            v_batch.data() + static_cast<size_t>(m) * kv_dim,
+            gate.data(), nullptr, nullptr, step_output.data()).is_ok());
+        for (u32 i = 0; i < q_dim; ++i) {
+            const f32 diff = std::fabs(batch_output[static_cast<size_t>(m) * q_dim + i] - step_output[i]);
+            if (diff > max_abs) max_abs = diff;
+        }
+    }
+    WININFER_CHECK(max_abs < 1e-4f);
+}
+
 void test_bpe_tokenizer() {
     using namespace wininfer;
     using namespace wininfer::tokenizer;
@@ -1611,6 +1762,8 @@ int main() {
     test_moe_router_and_layer();
     test_deltanet_step();
     test_qwen_sparse_attention();
+    test_sparse_attention_prefill_batch_parity();
+    test_sparse_attention_decode_split_parity();
     test_bpe_tokenizer();
     test_sampler();
     test_real_gguf_shard();

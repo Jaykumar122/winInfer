@@ -164,7 +164,7 @@ pub fn parse_git_status_porcelain_z(raw: &[u8]) -> HashMap<String, GitFileStatus
 }
 
 pub fn git_status(root: &Path) -> HashMap<String, GitFileStatus> {
-    let output = Command::new("git")
+    let output = git_cmd()
         .arg("-C")
         .arg(root)
         .args(["status", "--porcelain=v1", "-z"])
@@ -176,7 +176,7 @@ pub fn git_status(root: &Path) -> HashMap<String, GitFileStatus> {
 }
 
 pub fn git_stage(root: &Path, rel_path: &str) -> Result<(), String> {
-    let out = Command::new("git")
+    let out = git_cmd()
         .arg("-C")
         .arg(root)
         .args(["add", "--", rel_path])
@@ -190,7 +190,7 @@ pub fn git_stage(root: &Path, rel_path: &str) -> Result<(), String> {
 }
 
 pub fn git_unstage(root: &Path, rel_path: &str) -> Result<(), String> {
-    let out = Command::new("git")
+    let out = git_cmd()
         .arg("-C")
         .arg(root)
         .args(["restore", "--staged", "--", rel_path])
@@ -204,7 +204,7 @@ pub fn git_unstage(root: &Path, rel_path: &str) -> Result<(), String> {
 }
 
 pub fn git_diff_file(root: &Path, rel_path: &str) -> String {
-    let out = Command::new("git")
+    let out = git_cmd()
         .arg("-C")
         .arg(root)
         .args(["diff", "--", rel_path])
@@ -324,6 +324,18 @@ pub fn search_workspace(
         }
     }
     Ok(hits)
+}
+
+/// git without a console window on Windows.
+fn git_cmd() -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
 }
 
 #[cfg(test)]

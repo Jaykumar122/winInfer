@@ -49,8 +49,8 @@ impl DevToolsState {
             .min_size([420.0, 300.0])
             .frame(
                 egui::Frame::new()
-                    .fill(theme::DARK_PANEL_SOLID)
-                    .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT))
+                    .fill(theme::DARK_PANEL_SOLID())
+                    .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER_BRIGHT()))
                     .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
                     .inner_margin(Margin::same(12)),
             )
@@ -71,15 +71,15 @@ impl DevToolsState {
                                     RichText::new(label)
                                         .font(theme::ui_font(11.5))
                                         .color(if sel {
-                                            theme::ACCENT_PILL_TEXT
+                                            theme::ACCENT_PILL_TEXT()
                                         } else {
-                                            theme::TEXT_BODY
+                                            theme::TEXT_BODY()
                                         }),
                                 )
                                 .fill(if sel {
-                                    theme::ACCENT_PILL_BG
+                                    theme::ACCENT_PILL_BG()
                                 } else {
-                                    theme::GLASS_FILL
+                                    theme::GLASS_FILL()
                                 })
                                 .corner_radius(CornerRadius::same(6)),
                             )
@@ -97,9 +97,9 @@ impl DevToolsState {
                                     egui::Button::new(
                                         RichText::new("Load Tab")
                                             .font(theme::ui_font(11.0))
-                                            .color(theme::TEXT_PRIMARY),
+                                            .color(theme::TEXT_PRIMARY()),
                                     )
-                                    .fill(theme::GLASS_FILL_STRONG)
+                                    .fill(theme::GLASS_FILL_STRONG())
                                     .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()
@@ -116,7 +116,7 @@ impl DevToolsState {
                 ui.label(
                     RichText::new("Input")
                         .font(theme::ui_font(11.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::TEXT_MUTED()),
                 );
                 ScrollArea::vertical()
                     .id_salt("devtools_in_scroll")
@@ -125,7 +125,7 @@ impl DevToolsState {
                         ui.add(
                             TextEdit::multiline(&mut self.input)
                                 .font(theme::code_font(11.5))
-                                .text_color(theme::TEXT_PRIMARY)
+                                .text_color(theme::TEXT_PRIMARY())
                                 .desired_rows(5)
                                 .desired_width(f32::INFINITY),
                         );
@@ -209,16 +209,16 @@ impl DevToolsState {
                     ui.label(
                         RichText::new("Output")
                             .font(theme::ui_font(11.0))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     );
                     if !self.status.is_empty() {
                         ui.label(
                             RichText::new(&self.status)
                                 .font(theme::ui_font(11.0))
                                 .color(if self.status_is_err {
-                                    theme::REMOVED
+                                    theme::REMOVED()
                                 } else {
-                                    theme::SUCCESS
+                                    theme::SUCCESS()
                                 }),
                         );
                     }
@@ -230,7 +230,7 @@ impl DevToolsState {
                         ui.add(
                             TextEdit::multiline(&mut self.output)
                                 .font(theme::code_font(11.5))
-                                .text_color(theme::TEXT_BODY)
+                                .text_color(theme::TEXT_BODY())
                                 .desired_rows(7)
                                 .desired_width(f32::INFINITY),
                         );
@@ -256,15 +256,15 @@ fn action_btn(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
             RichText::new(label)
                 .font(theme::ui_font(11.0))
                 .color(if primary {
-                    theme::ACCENT_PILL_TEXT
+                    theme::ACCENT_PILL_TEXT()
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::TEXT_PRIMARY()
                 }),
         )
         .fill(if primary {
-            theme::ACCENT_PILL_BG
+            theme::ACCENT_PILL_BG()
         } else {
-            theme::GLASS_FILL_STRONG
+            theme::GLASS_FILL_STRONG()
         })
         .corner_radius(CornerRadius::same(6)),
     )

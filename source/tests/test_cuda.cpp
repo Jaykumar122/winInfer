@@ -758,9 +758,153 @@ void test_cuda_runtime_and_kernels() {
         verify_batch_q4_0(backend, batch_m, 640, 2048);
     }
 
+    // 3b-large. Large-M prefill GEMM kernels (M = 26 tail, 64, 128 across cols=512..8192)
+    for (u32 batch_m : {26u, 64u, 128u}) {
+        verify_batch_q8_0(backend, batch_m, 516u, 2048u);
+        verify_batch_q8_0(backend, batch_m, 260u, 8192u);
+        verify_batch_bf16(backend, batch_m, 64u, 2048u);
+        verify_batch_bf16(backend, batch_m, 260u, 8192u);
+    }
+
     // 3c. Batched multi-token resident Q4_K GEMM (M = 8, 16) vs sequential gemv_resident_sync
     verify_batch_q4_k(backend, 8u, 640u, 2048u);
     verify_batch_q4_k(backend, 16u, 640u, 2048u);
+
+    // 3d. hc_mix_fused_batch_sync (CUDA graph build + repeated hit) vs CPU reference
+    {
+        constexpr u32 kHc = 4u, kHs = 512u, kLr = 128u;
+        constexpr u32 kHcDim = kHc * kHs;
+        for (bool has_inject : {false, true}) {
+            const u32 down_rows = has_inject ? (kLr + kHc) : kLr;
+            const u32 d_nb = kHcDim / kQ8_0BlockSize;
+            const u32 u_nb = kLr / kQ8_0BlockSize;
+            std::vector<BlockQ8_0> h_down(static_cast<size_t>(down_rows) * d_nb);
+            std::vector<BlockQ8_0> h_up(static_cast<size_t>(kHcDim) * u_nb);
+            for (size_t b = 0; b < h_down.size(); ++b) {
+                h_down[b].d = fp32_to_fp16(0.02f);
+                for (u32 l = 0; l < kQ8_0BlockSize; ++l) h_down[b].qs[l] = static_cast<i8>(((b + l) % 15) - 7);
+            }
+            for (size_t b = 0; b < h_up.size(); ++b) {
+                h_up[b].d = fp32_to_fp16(0.02f);
+                for (u32 l = 0; l < kQ8_0BlockSize; ++l) h_up[b].qs[l] = static_cast<i8>(((b * 3 + l) % 13) - 6);
+            }
+            auto d_down = backend.allocate_vram(h_down.size() * sizeof(BlockQ8_0));
+            auto d_up = backend.allocate_vram(h_up.size() * sizeof(BlockQ8_0));
+            WININFER_CHECK(d_down.is_ok() && d_up.is_ok());
+            WININFER_CHECK(backend.copy_h2d_sync(d_down.value().ptr, h_down.data(), d_down.value().bytes).is_ok());
+            WININFER_CHECK(backend.copy_h2d_sync(d_up.value().ptr, h_up.data(), d_up.value().bytes).is_ok());
+            for (u32 m : {2u, 3u, 4u, 64u}) {
+                std::vector<f32> h_xn(static_cast<size_t>(m) * kHcDim);
+                for (size_t i = 0; i < h_xn.size(); ++i) h_xn[i] = static_cast<f32>(static_cast<i32>(i % 17) - 8) * 0.1f;
+                std::vector<f32> out_ref(static_cast<size_t>(m) * kHs, 0.0f);
+                std::vector<f32> inj_ref(static_cast<size_t>(m) * kHc, 0.0f);
+                const f32 inv_hc = 1.0f / static_cast<f32>(kHc);
+                for (u32 t = 0; t < m; ++t) {
+                    if (m > 4u && t != 0u && t != 17u && t != 63u) continue;
+                    std::vector<f32> dn(down_rows, 0.0f), gt(kHcDim, 0.0f);
+                    cpu_vec_dot_q8_0_ref(h_down.data(), h_xn.data() + static_cast<size_t>(t) * kHcDim, dn.data(), down_rows, kHcDim);
+                    for (u32 i = 0; i < kLr; ++i) {
+                        const f32 v = dn[i] * inv_hc;
+                        dn[i] = v / (1.0f + std::exp(-v));
+                    }
+                    if (has_inject) {
+                        for (u32 c = 0; c < kHc; ++c) inj_ref[static_cast<size_t>(t) * kHc + c] = dn[kLr + c];
+                    }
+                    cpu_vec_dot_q8_0_ref(h_up.data(), dn.data(), gt.data(), kHcDim, kLr);
+                    for (u32 i = 0; i < kHs; ++i) {
+                        f32 s = 0.0f;
+                        for (u32 c = 0; c < kHc; ++c) {
+                            const u32 off = c * kHs + i;
+                            s += h_xn[static_cast<size_t>(t) * kHcDim + off] / (1.0f + std::exp(-gt[off]));
+                        }
+                        out_ref[static_cast<size_t>(t) * kHs + i] = s * inv_hc;
+                    }
+                }
+                std::vector<f32> out_gpu(static_cast<size_t>(m) * kHs, 0.0f);
+                std::vector<f32> inj_gpu(static_cast<size_t>(m) * kHc, 0.0f);
+                // Run twice to exercise both graph capture/build and graph cache hit.
+                for (int rep = 0; rep < 2; ++rep) {
+                    WININFER_CHECK(backend.hc_mix_fused_batch_sync(
+                        d_down.value(), kGgmlTypeQ8_0, d_up.value(), kGgmlTypeQ8_0,
+                        has_inject, h_xn.data(), out_gpu.data(), has_inject ? inj_gpu.data() : nullptr,
+                        m, kHc, kHs, kLr).is_ok());
+                    f32 max_err = 0.0f;
+                    for (u32 t = 0; t < m; ++t) {
+                        if (m > 4u && t != 0u && t != 17u && t != 63u) continue;
+                        for (u32 i = 0; i < kHs; ++i) {
+                            const size_t idx = static_cast<size_t>(t) * kHs + i;
+                            max_err = std::fmax(max_err, std::fabs(out_gpu[idx] - out_ref[idx]));
+                        }
+                    }
+                    WININFER_CHECK(max_err < 5e-2f);
+                    if (has_inject) {
+                        f32 max_ierr = 0.0f;
+                        for (u32 t = 0; t < m; ++t) {
+                            if (m > 4u && t != 0u && t != 17u && t != 63u) continue;
+                            for (u32 i = 0; i < kHc; ++i) {
+                                const size_t idx = static_cast<size_t>(t) * kHc + i;
+                                max_ierr = std::fmax(max_ierr, std::fabs(inj_gpu[idx] - inj_ref[idx]));
+                            }
+                        }
+                        WININFER_CHECK(max_ierr < 5e-2f);
+                    }
+                }
+            }
+            WININFER_CHECK(backend.free_vram(d_down.value()).is_ok());
+            WININFER_CHECK(backend.free_vram(d_up.value()).is_ok());
+        }
+    }
+
+    // 3e. shared_expert_batch_async large-M (M = 64) vs CPU reference
+    {
+        constexpr u32 kM = 64u, kHs = 512u, kInter = 256u;
+        const u32 nb_hs = kHs / kQ8_0BlockSize;
+        const u32 nb_in = kInter / kQ8_0BlockSize;
+        std::vector<BlockQ8_0> h_g(static_cast<size_t>(kInter) * nb_hs);
+        std::vector<BlockQ8_0> h_u(static_cast<size_t>(kInter) * nb_hs);
+        std::vector<BlockQ8_0> h_d(static_cast<size_t>(kHs) * nb_in);
+        for (size_t b = 0; b < h_g.size(); ++b) {
+            h_g[b].d = fp32_to_fp16(0.02f); h_u[b].d = fp32_to_fp16(0.02f);
+            for (u32 l = 0; l < kQ8_0BlockSize; ++l) {
+                h_g[b].qs[l] = static_cast<i8>(((b + l) % 15) - 7);
+                h_u[b].qs[l] = static_cast<i8>(((b * 5 + l) % 13) - 6);
+            }
+        }
+        for (size_t b = 0; b < h_d.size(); ++b) {
+            h_d[b].d = fp32_to_fp16(0.02f);
+            for (u32 l = 0; l < kQ8_0BlockSize; ++l) h_d[b].qs[l] = static_cast<i8>(((b + l * 3) % 11) - 5);
+        }
+        auto d_g = backend.allocate_vram(h_g.size() * sizeof(BlockQ8_0));
+        auto d_u = backend.allocate_vram(h_u.size() * sizeof(BlockQ8_0));
+        auto d_d = backend.allocate_vram(h_d.size() * sizeof(BlockQ8_0));
+        WININFER_CHECK(d_g.is_ok() && d_u.is_ok() && d_d.is_ok());
+        WININFER_CHECK(backend.copy_h2d_sync(d_g.value().ptr, h_g.data(), d_g.value().bytes).is_ok());
+        WININFER_CHECK(backend.copy_h2d_sync(d_u.value().ptr, h_u.data(), d_u.value().bytes).is_ok());
+        WININFER_CHECK(backend.copy_h2d_sync(d_d.value().ptr, h_d.data(), d_d.value().bytes).is_ok());
+        std::vector<f32> h_x(static_cast<size_t>(kM) * kHs), out_gpu(static_cast<size_t>(kM) * kHs, 0.0f);
+        for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = static_cast<f32>(static_cast<i32>(i % 19) - 9) * 0.1f;
+        WININFER_CHECK(backend.shared_expert_batch_async(
+            d_g.value(), kGgmlTypeQ8_0, d_u.value(), kGgmlTypeQ8_0, d_d.value(), kGgmlTypeQ8_0,
+            h_x.data(), kM, kHs, kInter).is_ok());
+        WININFER_CHECK(backend.shared_expert_batch_finish(out_gpu.data(), kM, kHs).is_ok());
+        for (u32 m : {0u, 17u, 63u}) {
+            std::vector<f32> g(kInter), u(kInter), o(kHs);
+            cpu_vec_dot_q8_0_ref(h_g.data(), h_x.data() + static_cast<size_t>(m) * kHs, g.data(), kInter, kHs);
+            cpu_vec_dot_q8_0_ref(h_u.data(), h_x.data() + static_cast<size_t>(m) * kHs, u.data(), kInter, kHs);
+            for (u32 i = 0; i < kInter; ++i) g[i] = (g[i] / (1.0f + std::exp(-g[i]))) * u[i];
+            cpu_vec_dot_q8_0_ref(h_d.data(), g.data(), o.data(), kHs, kInter);
+            f64 dot = 0.0, nr = 0.0, ng = 0.0;
+            for (u32 i = 0; i < kHs; ++i) {
+                const f64 a = o[i], b = out_gpu[static_cast<size_t>(m) * kHs + i];
+                dot += a * b; nr += a * a; ng += b * b;
+            }
+            WININFER_CHECK(std::sqrt(nr * ng) > 1e-12);
+            WININFER_CHECK(dot / std::sqrt(nr * ng) > 0.999);
+        }
+        WININFER_CHECK(backend.free_vram(d_g.value()).is_ok());
+        WININFER_CHECK(backend.free_vram(d_u.value()).is_ok());
+        WININFER_CHECK(backend.free_vram(d_d.value()).is_ok());
+    }
 
     // 4. rmsnorm_f32 equivalence vs CPU scalar reference
     {

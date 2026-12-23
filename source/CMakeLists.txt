@@ -61,7 +61,7 @@ add_library(wininfer_cpu STATIC
 if(MSVC)
     set_source_files_properties(src/cpu/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 endif()
-target_link_libraries(wininfer_cpu PUBLIC wininfer_core)
+target_link_libraries(wininfer_cpu PUBLIC wininfer_core wininfer_gguf_quant)
 
 # HyperCache, Storage, PLE (Agent E)
 add_library(wininfer_hypercache STATIC
@@ -90,7 +90,7 @@ set(WININFER_CUDA_SOURCES
     src/scheduler/hybrid_scheduler.cpp
 )
 if(WININFER_ENABLE_CUDA)
-    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu src/cuda/cuda_deltanet.cu)
+    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu src/cuda/cuda_deltanet.cu src/cuda/cuda_moe_offload.cu)
 endif()
 add_library(wininfer_cuda_sched STATIC ${WININFER_CUDA_SOURCES})
 target_link_libraries(wininfer_cuda_sched PUBLIC wininfer_core)
@@ -99,6 +99,7 @@ if(WININFER_ENABLE_CUDA)
     target_compile_definitions(wininfer_cuda_sched PUBLIC WININFER_ENABLE_CUDA)
     target_link_libraries(wininfer_cuda_sched PUBLIC CUDA::cudart)
     set_source_files_properties(src/cuda/cuda_kernels.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=/W3")
+    set_source_files_properties(src/cuda/cuda_moe_offload.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=/W3;-Xcompiler=/arch:AVX2")
 endif()
 
 # Qwen4 Architecture, MoE, Attention, Recurrent, Tokenizer, Sampler (Agent D)
@@ -299,3 +300,10 @@ if(MSVC)
     target_compile_options(wininfer_test_q2k_q3k PRIVATE /arch:AVX2)
 endif()
 add_test(NAME wininfer_test_q2k_q3k COMMAND wininfer_test_q2k_q3k)
+
+add_executable(wininfer_test_quant_formats tests/test_quant_formats.cpp)
+target_link_libraries(wininfer_test_quant_formats PRIVATE wininfer_cpu wininfer_gguf_quant)
+if(MSVC)
+    target_compile_options(wininfer_test_quant_formats PRIVATE /arch:AVX2)
+endif()
+add_test(NAME wininfer_test_quant_formats COMMAND wininfer_test_quant_formats)

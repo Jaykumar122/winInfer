@@ -63,16 +63,25 @@ impl EngineCaps {
         if q.is_empty() || q == "UNKNOWN" {
             return true;
         }
-        // Normalize composite labels like "Q4_K_M" -> "Q4_K" for kernel lookup.
-        let base = q
-            .strip_suffix("_M")
-            .or_else(|| q.strip_suffix("_S"))
-            .or_else(|| q.strip_suffix("_L"))
-            .or_else(|| q.strip_suffix("_XS"))
-            .unwrap_or(&q);
+        // Normalize composite labels like "UD-Q4_K_XL", "Q4_K_M", or "Q3_K_XXS" -> "Q4_K" / "Q3_K".
+        let stripped = q.strip_prefix("UD-").or_else(|| q.strip_prefix("UD_")).unwrap_or(&q);
+        let base = stripped
+            .strip_suffix("_XXS")
+            .or_else(|| stripped.strip_suffix("_XS"))
+            .or_else(|| stripped.strip_suffix("_XL"))
+            .or_else(|| stripped.strip_suffix("_M"))
+            .or_else(|| stripped.strip_suffix("_S"))
+            .or_else(|| stripped.strip_suffix("_L"))
+            .unwrap_or(stripped);
         self.tensor_types_by_role
             .values()
-            .any(|list| list.iter().any(|t| t.eq_ignore_ascii_case(base) || t.eq_ignore_ascii_case(&q)))
+            .any(|list| {
+                list.iter().any(|t| {
+                    t.eq_ignore_ascii_case(base)
+                        || t.eq_ignore_ascii_case(stripped)
+                        || t.eq_ignore_ascii_case(&q)
+                })
+            })
     }
 }
 

@@ -35,32 +35,104 @@ inline bool use_fast_gpu_kernels_c059() noexcept {
 inline bool use_preq_gpu_kernels_c060() noexcept {
     static const bool preq = []() {
         const char* v = std::getenv("WININFER_GPU_KERNELS_C060");
-        return v != nullptr && std::strcmp(v, "preq") == 0;
+        if (v == nullptr || v[0] == '\0') return true;
+        return std::strcmp(v, "0") != 0 && std::strcmp(v, "legacy") != 0;
     }();
     return preq;
 }
 
-// Lazily allocated tiny global scratch for pre-quantized Q8_0 activations (M<=4, cols<=4096)
-inline bool ensure_preq_buffers(int32_t** out_q, f32** out_d) noexcept {
-    static int32_t* d_q = nullptr;
-    static f32* d_d = nullptr;
-    if (d_q == nullptr || d_d == nullptr) {
-        if (d_q == nullptr) {
-            if (cudaMalloc(&d_q, static_cast<size_t>(4u * (kSharedXMax / 4u)) * sizeof(int32_t)) != cudaSuccess) {
-                d_q = nullptr;
-                return false;
-            }
-        }
-        if (d_d == nullptr) {
-            if (cudaMalloc(&d_d, static_cast<size_t>(4u * (kSharedXMax / kQ8_0BlockSize)) * sizeof(f32)) != cudaSuccess) {
-                d_d = nullptr;
-                return false;
-            }
+// Per-stream scratch for pre-quantized Q8_0 activations (M<=4, cols<=4096) so distinct CUDA
+// streams (e.g. CudaBackend vs GpuDeltaNet) never alias the same global buffer during capture/overlap.
+inline bool ensure_preq_buffers(cudaStream_t stream, int32_t** out_q, f32** out_d) noexcept {
+    struct Entry {
+        cudaStream_t stream = nullptr;
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+    };
+    static Entry slots[16]{};
+    static constexpr size_t kQBytes = static_cast<size_t>(4u * (kSharedXMax / 4u)) * sizeof(int32_t);
+    static constexpr size_t kDBytes = static_cast<size_t>(4u * (kSharedXMax / kQ8_0BlockSize)) * sizeof(f32);
+    for (auto& e : slots) {
+        if (e.stream == stream && e.d_q != nullptr && e.d_d != nullptr) {
+            *out_q = e.d_q;
+            *out_d = e.d_d;
+            return true;
         }
     }
-    *out_q = d_q;
-    *out_d = d_d;
-    return true;
+    for (auto& e : slots) {
+        if (e.d_q == nullptr && e.d_d == nullptr) {
+            int32_t* q = nullptr;
+            f32* d = nullptr;
+            if (cudaMalloc(&q, kQBytes) != cudaSuccess) {
+                return false;
+            }
+            if (cudaMalloc(&d, kDBytes) != cudaSuccess) {
+                cudaFree(q);
+                return false;
+            }
+            e.stream = stream;
+            e.d_q = q;
+            e.d_d = d;
+            *out_q = q;
+            *out_d = d;
+            return true;
+        }
+    }
+    // Fallback to slot 0 if >16 streams are ever created.
+    if (slots[0].d_q != nullptr && slots[0].d_d != nullptr) {
+        *out_q = slots[0].d_q;
+        *out_d = slots[0].d_d;
+        return true;
+    }
+    return false;
+}
+
+// Per-stream scratch for large-M prefill Q8_0 activations (M<=256, cols<=8192).
+constexpr u32 kLargePreqMaxM = 256u;
+constexpr u32 kLargePreqMaxCols = 8192u;
+inline bool ensure_large_preq_buffers(cudaStream_t stream,
+                                      u32 batch_m,
+                                      u32 cols,
+                                      int32_t** out_q,
+                                      f32** out_d) noexcept {
+    if (batch_m == 0u || batch_m > kLargePreqMaxM || cols == 0u || cols > kLargePreqMaxCols) {
+        return false;
+    }
+    struct Entry {
+        cudaStream_t stream = nullptr;
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+    };
+    static Entry slots[4]{};
+    static constexpr size_t kQBytes =
+        static_cast<size_t>(kLargePreqMaxM) * (kLargePreqMaxCols / 4u) * sizeof(int32_t);
+    static constexpr size_t kDBytes =
+        static_cast<size_t>(kLargePreqMaxM) * (kLargePreqMaxCols / kQ8_0BlockSize) * sizeof(f32);
+    for (auto& e : slots) {
+        if (e.stream == stream && e.d_q != nullptr && e.d_d != nullptr) {
+            *out_q = e.d_q;
+            *out_d = e.d_d;
+            return true;
+        }
+    }
+    for (auto& e : slots) {
+        if (e.d_q == nullptr && e.d_d == nullptr) {
+            int32_t* q = nullptr;
+            f32* d = nullptr;
+            if (cudaMalloc(&q, kQBytes) != cudaSuccess) return false;
+            if (cudaMalloc(&d, kDBytes) != cudaSuccess) {
+                cudaFree(q);
+                return false;
+            }
+            e.stream = stream;
+            e.d_q = q;
+            e.d_d = d;
+            *out_q = q;
+            *out_d = d;
+            return true;
+        }
+    }
+    return false;
 }
 
 __device__ __forceinline__ f32 warp_reduce_sum(f32 val) {
@@ -360,7 +432,9 @@ __global__ void kernel_vec_dot_bf16_warp(const u16* __restrict__ weight,
     const f32* x_ptr = use_shared_x ? sx : x;
     f32 sum = 0.0f;
 
-    if ((cols & 3u) == 0u && (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u) {
+    if ((cols & 3u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(x_ptr) & 15u) == 0u) {
         const u32 cols4 = cols >> 2;
         const uint2* w4 = reinterpret_cast<const uint2*>(w_row);
         for (u32 c = lane_id; c < cols4; c += kWarpSize) {
@@ -409,7 +483,9 @@ __global__ void kernel_vec_dot_bf16_block(const u16* __restrict__ weight,
     const u16* w_row = weight + static_cast<u64>(row) * cols;
     f32 sum = 0.0f;
 
-    if ((cols & 3u) == 0u && (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u) {
+    if ((cols & 3u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(x) & 15u) == 0u) {
         const u32 cols4 = cols >> 2;
         const uint2* w4 = reinterpret_cast<const uint2*>(w_row);
         for (u32 c = threadIdx.x; c < cols4; c += blockDim.x) {
@@ -577,14 +653,17 @@ __global__ void kernel_quantize_x_q8_0_preq(const f32* __restrict__ X,
     }
 }
 
-// Campaign 060 Part 2c: Pre-quantized Q8_0 dp4a GEMM (8 warps/block, ZERO __syncthreads, __ldg)
+// Campaign 060/072: Pre-quantized Q8_0 dp4a GEMM (8 warps/block, branchless u16 pair loads, fmaf).
+// Branchless u16 pair loads beat funnelshift u32 by 1.22x-1.41x across all matrices (118.4 GB/s on lm_head)
+// because sizeof(BlockQ8_0)=34 alternates 4-byte alignment across adjacent lanes, causing warp divergence.
 template <u32 kBatchM>
-__global__ void kernel_gemm_batch_q8_0_dp4a_preq(const BlockQ8_0* __restrict__ weight,
-                                                 const int32_t* __restrict__ x_q,
-                                                 const f32* __restrict__ x_d,
-                                                 f32* __restrict__ Y,
-                                                 u32 rows,
-                                                 u32 cols) {
+__global__ __launch_bounds__(kBlockThreads, 4)
+void kernel_gemm_batch_q8_0_dp4a_preq(const BlockQ8_0* __restrict__ weight,
+                                      const int32_t* __restrict__ x_q,
+                                      const f32* __restrict__ x_d,
+                                      f32* __restrict__ Y,
+                                      u32 rows,
+                                      u32 cols) {
     const u32 warp_id = threadIdx.x / kWarpSize;
     const u32 lane_id = threadIdx.x % kWarpSize;
     const u32 row = blockIdx.x * kWarpsPerBlock + warp_id;
@@ -619,8 +698,970 @@ __global__ void kernel_gemm_batch_q8_0_dp4a_preq(const BlockQ8_0* __restrict__ w
         for (u32 m = 0; m < kBatchM; ++m) {
             const int32_t xq_v = __ldg(&x_q[m * q_stride + x_idx]);
             const f32 xd_v = __ldg(&x_d[m * num_blocks + b]);
-            const int32_t dot = __dp4a(w_i32, xq_v, 0);
-            acc[m] += (d_w * xd_v) * static_cast<f32>(dot);
+            acc[m] = fmaf(d_w * xd_v, static_cast<f32>(__dp4a(w_i32, xq_v, 0)), acc[m]);
+        }
+    }
+
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32 val = warp_reduce_sum(acc[m]);
+        if (lane_id == 0u) {
+            Y[static_cast<u64>(m) * rows + row] = val;
+        }
+    }
+}
+
+// Multi-SM Q8_0 activation quantization for decode (M=2..4, cols>=2048) to replace 1-SM preq launch.
+__global__ void kernel_quantize_x_q8_0_multi_sm(const f32* __restrict__ X,
+                                                int32_t* __restrict__ q_out,
+                                                f32* __restrict__ d_out,
+                                                u32 cols) {
+    const u32 m = blockIdx.x;
+    const u32 num_blocks = cols >> 5;
+    const u32 q_stride = num_blocks << 3;
+    const u32 blocks_per_cta = (num_blocks + gridDim.y - 1u) / gridDim.y;
+    const u32 b_start = blockIdx.y * blocks_per_cta;
+    const u32 b_end = (num_blocks < b_start + blocks_per_cta) ? num_blocks : (b_start + blocks_per_cta);
+    const u32 warp_id = threadIdx.x >> 5;
+    const u32 lane_id = threadIdx.x & 31u;
+    const f32* xm = X + static_cast<u64>(m) * cols;
+    int32_t* qm = q_out + static_cast<u64>(m) * q_stride;
+    f32* dm = d_out + static_cast<u64>(m) * num_blocks;
+    for (u32 b = b_start + warp_id; b < b_end; b += (blockDim.x >> 5)) {
+        const f32 xv = __ldg(&xm[(b << 5) + lane_id]);
+        f32 amax = fabsf(xv);
+#pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, offset));
+        }
+        const f32 d_x = amax * (1.0f / 127.0f);
+        const f32 id_x = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+        const i32 qi = __float2int_rn(xv * id_x);
+        const u32 q_u8 = static_cast<u32>(static_cast<u8>(static_cast<i8>(qi)));
+        const u32 group = lane_id >> 2;
+        const u32 sub = lane_id & 3u;
+        const u32 base_lane = group << 2;
+        const u32 b0 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 0));
+        const u32 b1 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 1));
+        const u32 b2 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 2));
+        const u32 b3 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 3));
+        if (sub == 0u) {
+            qm[(b << 3) + group] = static_cast<int32_t>(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+        }
+        if (lane_id == 0u) {
+            dm[b] = d_x;
+        }
+    }
+}
+
+// Multi-block Q8_0 activation quantization for large-M prefill (1 block per token row).
+__global__ void kernel_quantize_x_q8_0_large(const f32* __restrict__ X,
+                                             int32_t* __restrict__ q_out,
+                                             f32* __restrict__ d_out,
+                                             u32 cols) {
+    const u32 m = blockIdx.x;
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+    const f32* xm = X + static_cast<u64>(m) * cols;
+    int32_t* qm = q_out + static_cast<u64>(m) * q_stride;
+    f32* dm = d_out + static_cast<u64>(m) * num_blocks;
+    for (u32 b = warp_id; b < num_blocks; b += kWarpsPerBlock) {
+        const f32 xv = __ldg(&xm[b * kQ8_0BlockSize + lane_id]);
+        f32 amax = fabsf(xv);
+#pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, offset));
+        }
+        const f32 d_x = amax * (1.0f / 127.0f);
+        const f32 id_x = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+        const i32 qi = __float2int_rn(xv * id_x);
+        const u32 q_u8 = static_cast<u32>(static_cast<u8>(static_cast<i8>(qi)));
+        const u32 group = lane_id >> 2;
+        const u32 sub = lane_id & 3u;
+        const u32 base_lane = group << 2;
+        const u32 b0 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 0));
+        const u32 b1 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 1));
+        const u32 b2 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 2));
+        const u32 b3 = __shfl_sync(0xFFFFFFFFu, q_u8, static_cast<int>(base_lane + 3));
+        if (sub == 0u) {
+            qm[b * 8u + group] = static_cast<int32_t>(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+        }
+        if (lane_id == 0u) {
+            dm[b] = d_x;
+        }
+    }
+}
+
+// Block-per-row pre-quantized Q8_0 dp4a GEMM for decode (M=1..4, rows<=512, cols<=8192).
+// Fixes HC_attn down [260, 8192] which previously fell back to scalar non-dp4a warp kernel (7.6 GB/s)!
+template <u32 kBatchM>
+__global__ __launch_bounds__(kBlockThreads, 4)
+void kernel_gemm_batch_q8_0_block_dp4a_preq(const BlockQ8_0* __restrict__ weight,
+                                            const int32_t* __restrict__ x_q,
+                                            const f32* __restrict__ x_d,
+                                            f32* __restrict__ Y,
+                                            u32 rows,
+                                            u32 cols) {
+    __shared__ f32 shared_warp_sums[kBatchM][kWarpsPerBlock];
+    const u32 row = blockIdx.x;
+    if (row >= rows) return;
+
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+    const BlockQ8_0* row_blocks = weight + static_cast<u64>(row) * num_blocks;
+
+    const u32 blk_in_warp = lane_id >> 3;
+    const u32 t_in_blk = lane_id & 7u;
+    const u32 q_off = t_in_blk << 2;
+    const u32 start_b = warp_id * 4u + blk_in_warp;
+    const u32 stride_b = kWarpsPerBlock * 4u;
+
+    f32 acc[kBatchM];
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) acc[m] = 0.0f;
+
+    for (u32 b = start_b; b < num_blocks; b += stride_b) {
+        const BlockQ8_0* blk = row_blocks + b;
+        const f32 d_w = fp16_bits_to_f32(__ldg(&blk->d));
+        const u16* p16 = reinterpret_cast<const u16*>(blk->qs + q_off);
+        const int32_t w_i32 = static_cast<int32_t>(
+            static_cast<u32>(__ldg(&p16[0])) | (static_cast<u32>(__ldg(&p16[1])) << 16));
+        const u32 x_idx = b * 8u + t_in_blk;
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            const int32_t xq_v = __ldg(&x_q[static_cast<u64>(m) * q_stride + x_idx]);
+            const f32 xd_v = __ldg(&x_d[static_cast<u64>(m) * num_blocks + b]);
+            acc[m] = fmaf(d_w * xd_v, static_cast<f32>(__dp4a(w_i32, xq_v, 0)), acc[m]);
+        }
+    }
+
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32 ws = warp_reduce_sum(acc[m]);
+        if (lane_id == 0u) shared_warp_sums[m][warp_id] = ws;
+    }
+    __syncthreads();
+    if (warp_id == 0u) {
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            const f32 v = (lane_id < kWarpsPerBlock) ? shared_warp_sums[m][lane_id] : 0.0f;
+            const f32 tot = warp_reduce_sum(v);
+            if (lane_id == 0u) Y[static_cast<u64>(m) * rows + row] = tot;
+        }
+    }
+}
+
+// Block-per-row fast BF16 GEMM for decode (M=2..4, rows<=512, cols>=2048).
+template <u32 kBatchM>
+__global__ __launch_bounds__(kBlockThreads, 4)
+void kernel_gemm_batch_bf16_block_fast(const u16* __restrict__ weight,
+                                       const f32* __restrict__ X,
+                                       f32* __restrict__ Y,
+                                       u32 rows,
+                                       u32 cols) {
+    __shared__ f32 shared_warp_sums[kBatchM][kWarpsPerBlock];
+    const u32 row = blockIdx.x;
+    if (row >= rows) return;
+
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u16* w_row = weight + static_cast<u64>(row) * cols;
+    f32 acc[kBatchM];
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) acc[m] = 0.0f;
+
+    if ((cols & 3u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(X) & 15u) == 0u) {
+        const u32 cols4 = cols >> 2;
+        const uint2* w4 = reinterpret_cast<const uint2*>(w_row);
+        for (u32 c = threadIdx.x; c < cols4; c += blockDim.x) {
+            const uint2 packed = __ldg(&w4[c]);
+            const f32 w0 = __uint_as_float((packed.x & 0xFFFFu) << 16);
+            const f32 w1 = __uint_as_float(packed.x & 0xFFFF0000u);
+            const f32 w2 = __uint_as_float((packed.y & 0xFFFFu) << 16);
+            const f32 w3 = __uint_as_float(packed.y & 0xFFFF0000u);
+            const u32 c4 = c << 2;
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                const float4 xv = __ldg(reinterpret_cast<const float4*>(X + static_cast<u64>(m) * cols + c4));
+                acc[m] += w0 * xv.x + w1 * xv.y + w2 * xv.z + w3 * xv.w;
+            }
+        }
+    } else {
+        for (u32 c = threadIdx.x; c < cols; c += blockDim.x) {
+            const f32 wv = bf16_bits_to_f32(__ldg(&w_row[c]));
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                acc[m] += wv * __ldg(&X[static_cast<u64>(m) * cols + c]);
+            }
+        }
+    }
+
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        const f32 ws = warp_reduce_sum(acc[m]);
+        if (lane_id == 0u) shared_warp_sums[m][warp_id] = ws;
+    }
+    __syncthreads();
+    if (warp_id == 0u) {
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            const f32 v = (lane_id < kWarpsPerBlock) ? shared_warp_sums[m][lane_id] : 0.0f;
+            const f32 tot = warp_reduce_sum(v);
+            if (lane_id == 0u) Y[static_cast<u64>(m) * rows + row] = tot;
+        }
+    }
+}
+
+// Register-tiled shared-memory Q8_0 __dp4a GEMM for large-M prefill (M = 5..256).
+// Block tile: BM=32 tokens x BN=64 rows x BK=32 cols (1 Q8_0 block).
+// Double-buffered BM=128, BN=128, BK=32 Q8_0 dp4a GEMM (512 threads, 4x8 outputs/thread, 1 sync/kb).
+// Uses aligned int32 loads on odd kb when weight base and row stride are 4-byte aligned.
+__global__ __launch_bounds__(512, 1)
+void kernel_gemm_tiled_q8_0_dp4a_128x128(const BlockQ8_0* __restrict__ weight,
+                                         const int32_t* __restrict__ x_q,
+                                         const f32* __restrict__ x_d,
+                                         f32* __restrict__ Y,
+                                         u32 batch_m,
+                                         u32 rows,
+                                         u32 cols) {
+    __shared__ int32_t s_wq[2][8][129];
+    __shared__ f32 s_wd[2][128];
+    __shared__ int32_t s_xq[2][8][129];
+    __shared__ f32 s_xd[2][128];
+
+    const u32 tid = threadIdx.x;
+    const u32 tx = tid & 31u;
+    const u32 ty = tid >> 5;
+    const u32 n0 = blockIdx.x * 128u;
+    const u32 m0 = blockIdx.y * 128u;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+    const bool base_al4 = ((num_blocks & 1u) == 0u) && ((reinterpret_cast<std::uintptr_t>(weight) & 3u) == 0u);
+
+    f32 acc[4][8];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc[i][j] = 0.0f;
+    }
+
+    auto load_tile = [&](int buf, u32 kb) {
+        const u32 r_base = tid >> 3;
+        const u32 k = tid & 7u;
+        const bool aligned4 = base_al4 && ((kb & 1u) != 0u);
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 r = step * 64u + r_base;
+            const u32 gr = n0 + r;
+            int32_t wv = 0;
+            if (gr < rows) {
+                const BlockQ8_0* blk = weight + static_cast<u64>(gr) * num_blocks + kb;
+                if (aligned4) {
+                    wv = __ldg(reinterpret_cast<const int32_t*>(blk->qs + (k << 2)));
+                } else {
+                    const u16* p16 = reinterpret_cast<const u16*>(blk->qs + (k << 2));
+                    wv = static_cast<int32_t>(static_cast<u32>(__ldg(&p16[0])) |
+                                              (static_cast<u32>(__ldg(&p16[1])) << 16));
+                }
+                if (k == 0u) s_wd[buf][r] = fp16_bits_to_f32(__ldg(&blk->d));
+            } else if (k == 0u) {
+                s_wd[buf][r] = 0.0f;
+            }
+            s_wq[buf][k][r] = wv;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 t = step * 64u + r_base;
+            const u32 gm = m0 + t;
+            int32_t xv = 0;
+            if (gm < batch_m) {
+                xv = __ldg(&x_q[static_cast<u64>(gm) * q_stride + kb * 8u + k]);
+                if (k == 0u) s_xd[buf][t] = __ldg(&x_d[static_cast<u64>(gm) * num_blocks + kb]);
+            } else if (k == 0u) {
+                s_xd[buf][t] = 0.0f;
+            }
+            s_xq[buf][k][t] = xv;
+        }
+    };
+
+    int buf = 0;
+    if (num_blocks > 0u) load_tile(0, 0);
+    __syncthreads();
+
+    for (u32 kb = 0; kb < num_blocks; ++kb) {
+        const int nbuf = buf ^ 1;
+        if (kb + 1u < num_blocks) load_tile(nbuf, kb + 1u);
+
+        int32_t isum[4][8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) isum[i][j] = 0;
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            int32_t wv[4];
+            int32_t xv[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) wv[i] = s_wq[buf][k][tx + i * 32u];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) xv[j] = s_xq[buf][k][ty + j * 16u];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+#pragma unroll
+                for (int j = 0; j < 8; ++j) isum[i][j] = __dp4a(wv[i], xv[j], isum[i][j]);
+            }
+        }
+        f32 wd[4];
+        f32 xd[8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) wd[i] = s_wd[buf][tx + i * 32u];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) xd[j] = s_xd[buf][ty + j * 16u];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                acc[i][j] = fmaf(wd[i] * xd[j], static_cast<f32>(isum[i][j]), acc[i][j]);
+            }
+        }
+        __syncthreads();
+        buf = nbuf;
+    }
+
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 16);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 32);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Double-buffered BM=64, BN=64, BK=32 Q8_0 dp4a GEMM (16x16=256 threads, 4x4 outputs/thread, 3+ blocks/SM).
+// Faster on low-row projections such as hc_down [260, 8192] (measured 1.26x vs 128-thread 64x64).
+__global__ __launch_bounds__(256, 3)
+void kernel_gemm_tiled_q8_0_dp4a_64x64_256(const BlockQ8_0* __restrict__ weight,
+                                           const int32_t* __restrict__ x_q,
+                                           const f32* __restrict__ x_d,
+                                           f32* __restrict__ Y,
+                                           u32 batch_m,
+                                           u32 rows,
+                                           u32 cols) {
+    __shared__ int32_t s_wq[2][8][65];
+    __shared__ f32 s_wd[2][64];
+    __shared__ int32_t s_xq[2][8][65];
+    __shared__ f32 s_xd[2][64];
+
+    const u32 tx = threadIdx.x;
+    const u32 ty = threadIdx.y;
+    const u32 tid = ty * 16u + tx;
+    const u32 n0 = blockIdx.x * 64u;
+    const u32 m0 = blockIdx.y * 64u;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+    const bool base_al4 = ((num_blocks & 1u) == 0u) && ((reinterpret_cast<std::uintptr_t>(weight) & 3u) == 0u);
+
+    f32 acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+    }
+
+    auto load_tile = [&](int buf, u32 kb) {
+        const u32 r_base = tid >> 3;
+        const u32 k = tid & 7u;
+        const bool aligned4 = base_al4 && ((kb & 1u) != 0u);
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 r = step * 32u + r_base;
+            const u32 gr = n0 + r;
+            int32_t wv = 0;
+            if (gr < rows) {
+                const BlockQ8_0* blk = weight + static_cast<u64>(gr) * num_blocks + kb;
+                if (aligned4) {
+                    wv = __ldg(reinterpret_cast<const int32_t*>(blk->qs + (k << 2)));
+                } else {
+                    const u16* p16 = reinterpret_cast<const u16*>(blk->qs + (k << 2));
+                    wv = static_cast<int32_t>(static_cast<u32>(__ldg(&p16[0])) |
+                                              (static_cast<u32>(__ldg(&p16[1])) << 16));
+                }
+                if (k == 0u) s_wd[buf][r] = fp16_bits_to_f32(__ldg(&blk->d));
+            } else if (k == 0u) {
+                s_wd[buf][r] = 0.0f;
+            }
+            s_wq[buf][k][r] = wv;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 t = step * 32u + r_base;
+            const u32 gm = m0 + t;
+            int32_t xv = 0;
+            if (gm < batch_m) {
+                xv = __ldg(&x_q[static_cast<u64>(gm) * q_stride + kb * 8u + k]);
+                if (k == 0u) s_xd[buf][t] = __ldg(&x_d[static_cast<u64>(gm) * num_blocks + kb]);
+            } else if (k == 0u) {
+                s_xd[buf][t] = 0.0f;
+            }
+            s_xq[buf][k][t] = xv;
+        }
+    };
+
+    int buf = 0;
+    if (num_blocks > 0u) load_tile(0, 0);
+    __syncthreads();
+
+    for (u32 kb = 0; kb < num_blocks; ++kb) {
+        const int nbuf = buf ^ 1;
+        if (kb + 1u < num_blocks) load_tile(nbuf, kb + 1u);
+
+        int32_t isum[4][4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) isum[i][j] = 0;
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            int32_t wv[4];
+            int32_t xv[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) wv[i] = s_wq[buf][k][tx + i * 16u];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) xv[j] = s_xq[buf][k][ty + j * 16u];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) isum[i][j] = __dp4a(wv[i], xv[j], isum[i][j]);
+            }
+        }
+        f32 wd[4];
+        f32 xd[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) wd[i] = s_wd[buf][tx + i * 16u];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) xd[j] = s_xd[buf][ty + j * 16u];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                acc[i][j] = fmaf(wd[i] * xd[j], static_cast<f32>(isum[i][j]), acc[i][j]);
+            }
+        }
+        __syncthreads();
+        buf = nbuf;
+    }
+
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 16);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 16);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Double-buffered BM=64, BN=128, BK=32 Q8_0 dp4a GEMM (16x16 threads, 8x4 outputs/thread, 1 sync/kb).
+// Measured 2.93 TOPS on GTX 1650 (1.71x faster than 32x64 single-buffered on qkv_gate M=256).
+__global__ __launch_bounds__(256, 2)
+void kernel_gemm_tiled_q8_0_dp4a_64x128(const BlockQ8_0* __restrict__ weight,
+                                        const int32_t* __restrict__ x_q,
+                                        const f32* __restrict__ x_d,
+                                        f32* __restrict__ Y,
+                                        u32 batch_m,
+                                        u32 rows,
+                                        u32 cols) {
+    __shared__ int32_t s_wq[2][8][129];
+    __shared__ f32 s_wd[2][128];
+    __shared__ int32_t s_xq[2][8][65];
+    __shared__ f32 s_xd[2][64];
+
+    const u32 tx = threadIdx.x;
+    const u32 ty = threadIdx.y;
+    const u32 tid = ty * 16u + tx;
+    const u32 n0 = blockIdx.x * 128u;
+    const u32 m0 = blockIdx.y * 64u;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+
+    f32 acc[8][4];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+    }
+
+    auto load_tile = [&](int buf, u32 kb) {
+        const u32 r_base = tid >> 3;
+        const u32 k = tid & 7u;
+#pragma unroll
+        for (u32 step = 0; step < 4u; ++step) {
+            const u32 r = step * 32u + r_base;
+            const u32 gr = n0 + r;
+            int32_t wv = 0;
+            if (gr < rows) {
+                const BlockQ8_0* blk = weight + static_cast<u64>(gr) * num_blocks + kb;
+                const u16* p16 = reinterpret_cast<const u16*>(blk->qs + (k << 2));
+                wv = static_cast<int32_t>(static_cast<u32>(__ldg(&p16[0])) |
+                                          (static_cast<u32>(__ldg(&p16[1])) << 16));
+                if (k == 0u) s_wd[buf][r] = fp16_bits_to_f32(__ldg(&blk->d));
+            } else if (k == 0u) {
+                s_wd[buf][r] = 0.0f;
+            }
+            s_wq[buf][k][r] = wv;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 t = step * 32u + r_base;
+            const u32 gm = m0 + t;
+            int32_t xv = 0;
+            if (gm < batch_m) {
+                xv = __ldg(&x_q[static_cast<u64>(gm) * q_stride + kb * 8u + k]);
+                if (k == 0u) s_xd[buf][t] = __ldg(&x_d[static_cast<u64>(gm) * num_blocks + kb]);
+            } else if (k == 0u) {
+                s_xd[buf][t] = 0.0f;
+            }
+            s_xq[buf][k][t] = xv;
+        }
+    };
+
+    int buf = 0;
+    if (num_blocks > 0u) load_tile(0, 0);
+    __syncthreads();
+
+    for (u32 kb = 0; kb < num_blocks; ++kb) {
+        const int nbuf = buf ^ 1;
+        if (kb + 1u < num_blocks) load_tile(nbuf, kb + 1u);
+
+        int32_t isum[8][4];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) isum[i][j] = 0;
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            int32_t wv[8];
+            int32_t xv[4];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) wv[i] = s_wq[buf][k][tx + i * 16u];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) xv[j] = s_xq[buf][k][ty + j * 16u];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) isum[i][j] = __dp4a(wv[i], xv[j], isum[i][j]);
+            }
+        }
+        f32 wd[8];
+        f32 xd[4];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) wd[i] = s_wd[buf][tx + i * 16u];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) xd[j] = s_xd[buf][ty + j * 16u];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                acc[i][j] = fmaf(wd[i] * xd[j], static_cast<f32>(isum[i][j]), acc[i][j]);
+            }
+        }
+        __syncthreads();
+        buf = nbuf;
+    }
+
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 16);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 16);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Double-buffered BM=64, BN=64, BK=32 Q8_0 dp4a GEMM (16x8 threads, 4x8 outputs/thread, 1 sync/kb).
+__global__ __launch_bounds__(128, 4)
+void kernel_gemm_tiled_q8_0_dp4a_64x64(const BlockQ8_0* __restrict__ weight,
+                                       const int32_t* __restrict__ x_q,
+                                       const f32* __restrict__ x_d,
+                                       f32* __restrict__ Y,
+                                       u32 batch_m,
+                                       u32 rows,
+                                       u32 cols) {
+    __shared__ int32_t s_wq[2][8][65];
+    __shared__ f32 s_wd[2][64];
+    __shared__ int32_t s_xq[2][8][65];
+    __shared__ f32 s_xd[2][64];
+
+    const u32 tx = threadIdx.x;
+    const u32 ty = threadIdx.y;
+    const u32 tid = ty * 16u + tx;
+    const u32 n0 = blockIdx.x * 64u;
+    const u32 m0 = blockIdx.y * 64u;
+    const u32 num_blocks = cols / kQ8_0BlockSize;
+    const u32 q_stride = num_blocks * 8u;
+
+    f32 acc[4][8];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc[i][j] = 0.0f;
+    }
+
+    auto load_tile = [&](int buf, u32 kb) {
+        const u32 r_base = tid >> 3;
+        const u32 k = tid & 7u;
+#pragma unroll
+        for (u32 step = 0; step < 4u; ++step) {
+            const u32 r = step * 16u + r_base;
+            const u32 gr = n0 + r;
+            int32_t wv = 0;
+            if (gr < rows) {
+                const BlockQ8_0* blk = weight + static_cast<u64>(gr) * num_blocks + kb;
+                const u16* p16 = reinterpret_cast<const u16*>(blk->qs + (k << 2));
+                wv = static_cast<int32_t>(static_cast<u32>(__ldg(&p16[0])) |
+                                          (static_cast<u32>(__ldg(&p16[1])) << 16));
+                if (k == 0u) s_wd[buf][r] = fp16_bits_to_f32(__ldg(&blk->d));
+            } else if (k == 0u) {
+                s_wd[buf][r] = 0.0f;
+            }
+            s_wq[buf][k][r] = wv;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 4u; ++step) {
+            const u32 t = step * 16u + r_base;
+            const u32 gm = m0 + t;
+            int32_t xv = 0;
+            if (gm < batch_m) {
+                xv = __ldg(&x_q[static_cast<u64>(gm) * q_stride + kb * 8u + k]);
+                if (k == 0u) s_xd[buf][t] = __ldg(&x_d[static_cast<u64>(gm) * num_blocks + kb]);
+            } else if (k == 0u) {
+                s_xd[buf][t] = 0.0f;
+            }
+            s_xq[buf][k][t] = xv;
+        }
+    };
+
+    int buf = 0;
+    if (num_blocks > 0u) load_tile(0, 0);
+    __syncthreads();
+
+    for (u32 kb = 0; kb < num_blocks; ++kb) {
+        const int nbuf = buf ^ 1;
+        if (kb + 1u < num_blocks) load_tile(nbuf, kb + 1u);
+
+        int32_t isum[4][8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) isum[i][j] = 0;
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            int32_t wv[4];
+            int32_t xv[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) wv[i] = s_wq[buf][k][tx + i * 16u];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) xv[j] = s_xq[buf][k][ty + j * 8u];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+#pragma unroll
+                for (int j = 0; j < 8; ++j) isum[i][j] = __dp4a(wv[i], xv[j], isum[i][j]);
+            }
+        }
+        f32 wd[4];
+        f32 xd[8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) wd[i] = s_wd[buf][tx + i * 16u];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) xd[j] = s_xd[buf][ty + j * 8u];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                acc[i][j] = fmaf(wd[i] * xd[j], static_cast<f32>(isum[i][j]), acc[i][j]);
+            }
+        }
+        __syncthreads();
+        buf = nbuf;
+    }
+
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 8);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 16);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Double-buffered BM=64, BN=64, BK=16 BF16 GEMM (16x8 threads, 4x8 outputs/thread, 1 sync/tile).
+__global__ __launch_bounds__(128, 4)
+void kernel_gemm_tiled_bf16_64x64(const u16* __restrict__ weight,
+                                  const f32* __restrict__ X,
+                                  f32* __restrict__ Y,
+                                  u32 batch_m,
+                                  u32 rows,
+                                  u32 cols) {
+    __shared__ f32 s_w[2][16][65];
+    __shared__ f32 s_x[2][16][65];
+    const u32 tx = threadIdx.x;
+    const u32 ty = threadIdx.y;
+    const u32 tid = ty * 16u + tx;
+    const u32 n0 = blockIdx.x * 64u;
+    const u32 m0 = blockIdx.y * 64u;
+    f32 acc[4][8];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc[i][j] = 0.0f;
+    }
+
+    auto load_tile = [&](int buf, u32 c0) {
+        const u32 r_base = tid >> 2;
+        const u32 k4 = (tid & 3u) << 2;
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 r = step * 32u + r_base;
+            const u32 gr = n0 + r;
+            f32 w0 = 0.0f, w1 = 0.0f, w2 = 0.0f, w3 = 0.0f;
+            if (gr < rows) {
+                const uint2 p = __ldg(reinterpret_cast<const uint2*>(
+                    weight + static_cast<u64>(gr) * cols + c0 + k4));
+                w0 = __uint_as_float((p.x & 0xFFFFu) << 16);
+                w1 = __uint_as_float(p.x & 0xFFFF0000u);
+                w2 = __uint_as_float((p.y & 0xFFFFu) << 16);
+                w3 = __uint_as_float(p.y & 0xFFFF0000u);
+            }
+            s_w[buf][k4 + 0u][r] = w0;
+            s_w[buf][k4 + 1u][r] = w1;
+            s_w[buf][k4 + 2u][r] = w2;
+            s_w[buf][k4 + 3u][r] = w3;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 t = step * 32u + r_base;
+            const u32 gm = m0 + t;
+            float4 xv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (gm < batch_m) {
+                xv = __ldg(reinterpret_cast<const float4*>(
+                    X + static_cast<u64>(gm) * cols + c0 + k4));
+            }
+            s_x[buf][k4 + 0u][t] = xv.x;
+            s_x[buf][k4 + 1u][t] = xv.y;
+            s_x[buf][k4 + 2u][t] = xv.z;
+            s_x[buf][k4 + 3u][t] = xv.w;
+        }
+    };
+
+    int buf = 0;
+    if (cols > 0u) load_tile(0, 0);
+    __syncthreads();
+    for (u32 c0 = 0; c0 < cols; c0 += 16u) {
+        const int nbuf = buf ^ 1;
+        if (c0 + 16u < cols) load_tile(nbuf, c0 + 16u);
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+            f32 wv[4];
+            f32 xv[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) wv[i] = s_w[buf][k][tx + i * 16u];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) xv[j] = s_x[buf][k][ty + j * 8u];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+#pragma unroll
+                for (int j = 0; j < 8; ++j) acc[i][j] = fmaf(wv[i], xv[j], acc[i][j]);
+            }
+        }
+        __syncthreads();
+        buf = nbuf;
+    }
+
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 8);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 16);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Register-tiled shared-memory BF16 GEMM for large-M prefill (M = 5..256, small rows).
+// Block tile: BM=32 tokens x BN=64 rows x BK=32 cols. Single global Y write at end of K loop.
+__global__ __launch_bounds__(128, 4)
+void kernel_gemm_tiled_bf16(const u16* __restrict__ weight,
+                            const f32* __restrict__ X,
+                            f32* __restrict__ Y,
+                            u32 batch_m,
+                            u32 rows,
+                            u32 cols) {
+    __shared__ f32 s_w[32][65];
+    __shared__ f32 s_x[32][33];
+
+    const u32 tx = threadIdx.x;
+    const u32 ty = threadIdx.y;
+    const u32 tid = ty * 16u + tx;
+    const u32 n0 = blockIdx.x * 64u;
+    const u32 m0 = blockIdx.y * 32u;
+
+    f32 acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+    }
+
+    for (u32 c0 = 0; c0 < cols; c0 += 32u) {
+#pragma unroll
+        for (u32 step = 0; step < 4u; ++step) {
+            const u32 r = step * 16u + (tid >> 3);
+            const u32 k4 = (tid & 7u) << 2;
+            const u32 gr = n0 + r;
+            f32 w0 = 0.0f, w1 = 0.0f, w2 = 0.0f, w3 = 0.0f;
+            if (gr < rows) {
+                const uint2 p = __ldg(reinterpret_cast<const uint2*>(
+                    weight + static_cast<u64>(gr) * cols + c0 + k4));
+                w0 = __uint_as_float((p.x & 0xFFFFu) << 16);
+                w1 = __uint_as_float(p.x & 0xFFFF0000u);
+                w2 = __uint_as_float((p.y & 0xFFFFu) << 16);
+                w3 = __uint_as_float(p.y & 0xFFFF0000u);
+            }
+            s_w[k4 + 0u][r] = w0;
+            s_w[k4 + 1u][r] = w1;
+            s_w[k4 + 2u][r] = w2;
+            s_w[k4 + 3u][r] = w3;
+        }
+#pragma unroll
+        for (u32 step = 0; step < 2u; ++step) {
+            const u32 t = step * 16u + (tid >> 3);
+            const u32 k4 = (tid & 7u) << 2;
+            const u32 gm = m0 + t;
+            float4 xv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (gm < batch_m) {
+                xv = __ldg(reinterpret_cast<const float4*>(
+                    X + static_cast<u64>(gm) * cols + c0 + k4));
+            }
+            s_x[k4 + 0u][t] = xv.x;
+            s_x[k4 + 1u][t] = xv.y;
+            s_x[k4 + 2u][t] = xv.z;
+            s_x[k4 + 3u][t] = xv.w;
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int k = 0; k < 32; ++k) {
+            f32 wv[4];
+            f32 xv[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) wv[i] = s_w[k][tx + i * 16u];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) xv[j] = s_x[k][ty + j * 8u];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(wv[i], xv[j], acc[i][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const u32 gm = m0 + ty + static_cast<u32>(j * 8);
+        if (gm < batch_m) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 gr = n0 + tx + static_cast<u32>(i * 16);
+                if (gr < rows) {
+                    Y[static_cast<u64>(gm) * rows + gr] = acc[i][j];
+                }
+            }
+        }
+    }
+}
+
+// Fast templated BF16 GEMM for decode verify batches (M = 2..4): zero smem cap, zero stack frame!
+template <u32 kBatchM>
+__global__ __launch_bounds__(kBlockThreads, 4)
+void kernel_gemm_batch_bf16_fast(const u16* __restrict__ weight,
+                                 const f32* __restrict__ X,
+                                 f32* __restrict__ Y,
+                                 u32 rows,
+                                 u32 cols) {
+    const u32 warp_id = threadIdx.x / kWarpSize;
+    const u32 lane_id = threadIdx.x % kWarpSize;
+    const u32 row = blockIdx.x * kWarpsPerBlock + warp_id;
+    if (row >= rows) return;
+
+    const u16* w_row = weight + static_cast<u64>(row) * cols;
+    f32 acc[kBatchM];
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) acc[m] = 0.0f;
+
+    if ((cols & 3u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(X) & 15u) == 0u) {
+        const u32 cols4 = cols >> 2;
+        const uint2* w4 = reinterpret_cast<const uint2*>(w_row);
+        for (u32 c = lane_id; c < cols4; c += kWarpSize) {
+            const uint2 packed = __ldg(&w4[c]);
+            const f32 w0 = __uint_as_float((packed.x & 0xFFFFu) << 16);
+            const f32 w1 = __uint_as_float(packed.x & 0xFFFF0000u);
+            const f32 w2 = __uint_as_float((packed.y & 0xFFFFu) << 16);
+            const f32 w3 = __uint_as_float(packed.y & 0xFFFF0000u);
+            const u32 c4 = c << 2;
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                const float4 xv = *reinterpret_cast<const float4*>(X + static_cast<u64>(m) * cols + c4);
+                acc[m] += w0 * xv.x + w1 * xv.y + w2 * xv.z + w3 * xv.w;
+            }
+        }
+    } else {
+        for (u32 c = lane_id; c < cols; c += kWarpSize) {
+            const f32 wv = bf16_bits_to_f32(__ldg(&w_row[c]));
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                acc[m] += wv * __ldg(&X[static_cast<u64>(m) * cols + c]);
+            }
         }
     }
 
@@ -950,7 +1991,9 @@ __global__ void kernel_gemm_batch_bf16_warp(const u16* __restrict__ weight,
     const f32* x_ptr = use_shared_x ? sx_bf : X;
     f32 acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
-    if ((cols & 3u) == 0u && (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u) {
+    if ((cols & 3u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(w_row) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(X) & 15u) == 0u) {
         const u32 cols4 = cols >> 2;
         const uint2* w4 = reinterpret_cast<const uint2*>(w_row);
         for (u32 c = lane_id; c < cols4; c += kWarpSize) {
@@ -1423,7 +2466,7 @@ cudaError_t launch_vec_dot_q4_0(const BlockQ4_0* weight,
     if (use_preq_gpu_kernels_c060() && cols <= kSharedXMax && (cols % kQ4_0BlockSize) == 0 && rows > kMultiWarpRowThreshold) {
         int32_t* d_q = nullptr;
         f32* d_d = nullptr;
-        if (ensure_preq_buffers(&d_q, &d_d)) {
+        if (ensure_preq_buffers(stream, &d_q, &d_d)) {
             kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, 1u, cols);
             const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
             kernel_vec_dot_q4_0_dp4a_preq<<<grid_x, kBlockThreads, 0, stream>>>(weight, d_q, d_d, y, rows, cols);
@@ -1452,12 +2495,39 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
                                    u32 cols,
                                    cudaStream_t stream) {
     const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
-    if (use_preq_gpu_kernels_c060() && cols <= kSharedXMax && (cols % kQ8_0BlockSize) == 0 &&
+    if (use_preq_gpu_kernels_c060() && cols <= kLargePreqMaxCols && (cols % kQ8_0BlockSize) == 0 &&
         batch_m >= 2u && batch_m <= 4u) {
         int32_t* d_q = nullptr;
         f32* d_d = nullptr;
-        if (ensure_preq_buffers(&d_q, &d_d)) {
-            kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(X, d_q, d_d, batch_m, cols);
+        const bool small_x = (cols <= kSharedXMax);
+        const bool got = small_x ? ensure_preq_buffers(stream, &d_q, &d_d)
+                                 : ensure_large_preq_buffers(stream, batch_m, cols, &d_q, &d_d);
+        if (got) {
+            if (small_x && cols < 2048u) {
+                kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(X, d_q, d_d, batch_m, cols);
+            } else {
+                const u32 k_splits = (cols >= 4096u) ? 4u : 2u;
+                kernel_quantize_x_q8_0_multi_sm<<<dim3(batch_m, k_splits), kBlockThreads, 0, stream>>>(
+                    X, d_q, d_d, cols);
+            }
+            if (rows <= kMultiWarpRowThreshold) {
+                switch (batch_m) {
+                    case 2:
+                        kernel_gemm_batch_q8_0_block_dp4a_preq<2><<<rows, kBlockThreads, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    case 3:
+                        kernel_gemm_batch_q8_0_block_dp4a_preq<3><<<rows, kBlockThreads, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    case 4:
+                        kernel_gemm_batch_q8_0_block_dp4a_preq<4><<<rows, kBlockThreads, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    default:
+                        break;
+                }
+            }
             switch (batch_m) {
                 case 2:
                     kernel_gemm_batch_q8_0_dp4a_preq<2><<<grid_x, kBlockThreads, 0, stream>>>(
@@ -1474,6 +2544,32 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
                 default:
                     break;
             }
+        }
+    }
+    if (batch_m > 4u && batch_m <= kLargePreqMaxM && cols <= kLargePreqMaxCols &&
+        (cols % kQ8_0BlockSize) == 0) {
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+        if (ensure_large_preq_buffers(stream, batch_m, cols, &d_q, &d_d)) {
+            kernel_quantize_x_q8_0_large<<<batch_m, kBlockThreads, 0, stream>>>(X, d_q, d_d, cols);
+            if (batch_m >= 128u && rows >= 1024u) {
+                const dim3 tgrid((rows + 127u) / 128u, (batch_m + 127u) / 128u);
+                kernel_gemm_tiled_q8_0_dp4a_128x128<<<tgrid, 512u, 0, stream>>>(
+                    weight, d_q, d_d, Y, batch_m, rows, cols);
+            } else if (batch_m >= 64u && rows >= 1024u) {
+                const dim3 tgrid((rows + 127u) / 128u, (batch_m + 63u) / 64u);
+                kernel_gemm_tiled_q8_0_dp4a_64x128<<<tgrid, dim3(16u, 16u), 0, stream>>>(
+                    weight, d_q, d_d, Y, batch_m, rows, cols);
+            } else if (batch_m >= 64u) {
+                const dim3 tgrid((rows + 63u) / 64u, (batch_m + 63u) / 64u);
+                kernel_gemm_tiled_q8_0_dp4a_64x64_256<<<tgrid, dim3(16u, 16u), 0, stream>>>(
+                    weight, d_q, d_d, Y, batch_m, rows, cols);
+            } else {
+                const dim3 tgrid((rows + 63u) / 64u, (batch_m + 63u) / 64u);
+                kernel_gemm_tiled_q8_0_dp4a_64x64<<<tgrid, dim3(16u, 8u), 0, stream>>>(
+                    weight, d_q, d_d, Y, batch_m, rows, cols);
+            }
+            return cudaGetLastError();
         }
     }
     if (use_fast_gpu_kernels_c059() && cols <= kSharedXMax && (cols % kQ8_0BlockSize) == 0) {
@@ -1525,6 +2621,49 @@ cudaError_t launch_gemm_batch_bf16(const u16* weight,
                                    u32 rows,
                                    u32 cols,
                                    cudaStream_t stream) {
+    if (batch_m >= 2u && batch_m <= 4u && (reinterpret_cast<std::uintptr_t>(X) & 15u) == 0u && (cols & 3u) == 0u) {
+        if (rows <= kMultiWarpRowThreshold && cols >= 2048u) {
+            switch (batch_m) {
+                case 2:
+                    kernel_gemm_batch_bf16_block_fast<2><<<rows, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                    return cudaGetLastError();
+                case 3:
+                    kernel_gemm_batch_bf16_block_fast<3><<<rows, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                    return cudaGetLastError();
+                case 4:
+                    kernel_gemm_batch_bf16_block_fast<4><<<rows, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                    return cudaGetLastError();
+                default:
+                    break;
+            }
+        }
+        const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
+        switch (batch_m) {
+            case 2:
+                kernel_gemm_batch_bf16_fast<2><<<grid_x, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                return cudaGetLastError();
+            case 3:
+                kernel_gemm_batch_bf16_fast<3><<<grid_x, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                return cudaGetLastError();
+            case 4:
+                kernel_gemm_batch_bf16_fast<4><<<grid_x, kBlockThreads, 0, stream>>>(weight, X, Y, rows, cols);
+                return cudaGetLastError();
+            default:
+                break;
+        }
+    }
+    if (batch_m > 4u && (cols & 31u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(weight) & 7u) == 0u &&
+        (reinterpret_cast<std::uintptr_t>(X) & 15u) == 0u) {
+        if (batch_m >= 64u && rows >= 1024u) {
+            const dim3 tgrid((rows + 63u) / 64u, (batch_m + 63u) / 64u);
+            kernel_gemm_tiled_bf16_64x64<<<tgrid, dim3(16u, 8u), 0, stream>>>(weight, X, Y, batch_m, rows, cols);
+        } else {
+            const dim3 tgrid((rows + 63u) / 64u, (batch_m + 31u) / 32u);
+            kernel_gemm_tiled_bf16<<<tgrid, dim3(16u, 8u), 0, stream>>>(weight, X, Y, batch_m, rows, cols);
+        }
+        return cudaGetLastError();
+    }
     const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
     kernel_gemm_batch_bf16_warp<<<grid_x, kBlockThreads, 0, stream>>>(
         weight, X, Y, batch_m, rows, cols);
@@ -1563,6 +2702,29 @@ cudaError_t launch_vec_dot_q8_0(const BlockQ8_0* weight,
                                 u32 rows,
                                 u32 cols,
                                 cudaStream_t stream) {
+    if (use_preq_gpu_kernels_c060() && cols <= kLargePreqMaxCols && (cols % kQ8_0BlockSize) == 0) {
+        int32_t* d_q = nullptr;
+        f32* d_d = nullptr;
+        const bool small_x = (cols <= kSharedXMax);
+        const bool got = small_x ? ensure_preq_buffers(stream, &d_q, &d_d)
+                                 : ensure_large_preq_buffers(stream, 1u, cols, &d_q, &d_d);
+        if (got) {
+            if (small_x) {
+                kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, 1u, cols);
+            } else {
+                kernel_quantize_x_q8_0_large<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, cols);
+            }
+            if (rows <= kMultiWarpRowThreshold) {
+                kernel_gemm_batch_q8_0_block_dp4a_preq<1><<<rows, kBlockThreads, 0, stream>>>(
+                    weight, d_q, d_d, y, rows, cols);
+                return cudaGetLastError();
+            }
+            const u32 grid_x = (rows + kWarpsPerBlock - 1u) / kWarpsPerBlock;
+            kernel_gemm_batch_q8_0_dp4a_preq<1><<<grid_x, kBlockThreads, 0, stream>>>(
+                weight, d_q, d_d, y, rows, cols);
+            return cudaGetLastError();
+        }
+    }
     if (rows <= kMultiWarpRowThreshold && cols >= 256) {
         kernel_vec_dot_q8_0_block<<<rows, kBlockThreads, 0, stream>>>(weight, x, y, rows, cols);
     } else {
@@ -1657,6 +2819,89 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
     return cudaGetLastError();
 }
 
+__global__ void kernel_hc_rmsnorm_batch(const f32* __restrict__ streams_batch,
+                                        const f32* __restrict__ norm_w,
+                                        f32* __restrict__ xn_batch,
+                                        u32 hs,
+                                        u32 hc,
+                                        f32 eps) {
+    const u32 c = blockIdx.x;
+    const u32 m = blockIdx.y;
+    const u32 tid = threadIdx.x;
+    const u32 hc_dim = hc * hs;
+    const f32* x = streams_batch + static_cast<size_t>(m) * hc_dim + static_cast<size_t>(c) * hs;
+    const f32* w = norm_w + static_cast<size_t>(c) * hs;
+    f32* y = xn_batch + static_cast<size_t>(m) * hc_dim + static_cast<size_t>(c) * hs;
+
+    f32 sum_sq = 0.0f;
+    if ((hs & 3u) == 0u) {
+        const u32 hs4 = hs >> 2;
+        const float4* x4 = reinterpret_cast<const float4*>(x);
+        for (u32 i = tid; i < hs4; i += blockDim.x) {
+            const float4 v = x4[i];
+            sum_sq = fmaf(v.x, v.x, sum_sq);
+            sum_sq = fmaf(v.y, v.y, sum_sq);
+            sum_sq = fmaf(v.z, v.z, sum_sq);
+            sum_sq = fmaf(v.w, v.w, sum_sq);
+        }
+    } else {
+        for (u32 i = tid; i < hs; i += blockDim.x) {
+            const f32 v = x[i];
+            sum_sq = fmaf(v, v, sum_sq);
+        }
+    }
+    sum_sq = warp_reduce_sum(sum_sq);
+    __shared__ f32 warp_sums[8];
+    const u32 warp_id = tid >> 5;
+    const u32 lane = tid & 31u;
+    if (lane == 0u) {
+        warp_sums[warp_id] = sum_sq;
+    }
+    __syncthreads();
+    __shared__ f32 s_inv_rms;
+    if (warp_id == 0u) {
+        const u32 nwarps = blockDim.x >> 5;
+        f32 val = (lane < nwarps) ? warp_sums[lane] : 0.0f;
+        val = warp_reduce_sum(val);
+        if (lane == 0u) {
+            s_inv_rms = rsqrtf(val / static_cast<f32>(hs) + eps);
+        }
+    }
+    __syncthreads();
+    const f32 inv_rms = s_inv_rms;
+    if ((hs & 3u) == 0u) {
+        const u32 hs4 = hs >> 2;
+        const float4* x4 = reinterpret_cast<const float4*>(x);
+        const float4* w4 = reinterpret_cast<const float4*>(w);
+        float4* y4 = reinterpret_cast<float4*>(y);
+        for (u32 i = tid; i < hs4; i += blockDim.x) {
+            const float4 xv = x4[i];
+            const float4 wv = w4[i];
+            y4[i] = make_float4(xv.x * inv_rms * wv.x,
+                                xv.y * inv_rms * wv.y,
+                                xv.z * inv_rms * wv.z,
+                                xv.w * inv_rms * wv.w);
+        }
+    } else {
+        for (u32 i = tid; i < hs; i += blockDim.x) {
+            y[i] = x[i] * inv_rms * w[i];
+        }
+    }
+}
+
+cudaError_t launch_hc_rmsnorm_batch(const f32* streams_batch,
+                                    const f32* norm_w,
+                                    f32* xn_batch,
+                                    u32 batch_m,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 eps,
+                                    cudaStream_t stream) {
+    const dim3 grid(hc, batch_m);
+    kernel_hc_rmsnorm_batch<<<grid, 256u, 0, stream>>>(streams_batch, norm_w, xn_batch, hs, hc, eps);
+    return cudaGetLastError();
+}
+
 __global__ void kernel_hc_silu_scale_inject_batch(const f32* __restrict__ down_batch,
                                                   f32* __restrict__ lo_batch,
                                                   f32* __restrict__ inject_batch,
@@ -1672,7 +2917,7 @@ __global__ void kernel_hc_silu_scale_inject_batch(const f32* __restrict__ down_b
     const f32* dm = down_batch + static_cast<size_t>(m) * down_rows;
     if (idx < lr) {
         const f32 v = dm[idx] * inv_hc;
-        lo_batch[static_cast<size_t>(m) * lr + idx] = v / (1.0f + expf(-v));
+        lo_batch[static_cast<size_t>(m) * lr + idx] = v / (1.0f + __expf(-v));
     }
     if (has_inject && idx < hc) {
         inject_batch[static_cast<size_t>(m) * hc + idx] = dm[lr + idx];
@@ -1695,7 +2940,7 @@ __global__ void kernel_hc_gated_sum_batch(const f32* __restrict__ xn_batch,
     f32 sum = 0.0f;
     for (u32 c = 0; c < hc; ++c) {
         const u32 off = c * hs + i;
-        const f32 g = 1.0f / (1.0f + expf(-gm[off]));
+        const f32 g = 1.0f / (1.0f + __expf(-gm[off]));
         sum += xm[off] * g;
     }
     out_batch[static_cast<size_t>(m) * hs + i] = sum * inv_hc;
@@ -1730,6 +2975,28 @@ cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
     const dim3 grid((hs + threads - 1) / threads, batch_m);
     kernel_hc_gated_sum_batch<<<grid, threads, 0, stream>>>(
         xn_batch, gate_batch, out_batch, batch_m, hs, hc, inv_hc);
+    return cudaGetLastError();
+}
+
+__global__ void kernel_add_broadcast_row(const f32* __restrict__ row_vec,
+                                         f32* __restrict__ out_batch,
+                                         u32 batch_m,
+                                         u32 cols) {
+    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    const u32 m = blockIdx.y;
+    if (m < batch_m && i < cols) {
+        out_batch[static_cast<size_t>(m) * cols + i] += row_vec[i];
+    }
+}
+
+cudaError_t launch_add_broadcast_row(const f32* row_vec,
+                                     f32* out_batch,
+                                     u32 batch_m,
+                                     u32 cols,
+                                     cudaStream_t stream) {
+    const u32 threads = 256u;
+    const dim3 grid((cols + threads - 1u) / threads, batch_m);
+    kernel_add_broadcast_row<<<grid, threads, 0, stream>>>(row_vec, out_batch, batch_m, cols);
     return cudaGetLastError();
 }
 

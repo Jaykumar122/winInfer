@@ -765,6 +765,23 @@ int cmd_run(int argc, char** argv) {
                       << "  sampler_ms=" << (p.sampler_ms / static_cast<double>((std::max<wininfer::u32>)(1, stats.generated_tokens))) << "\n"
                       << "  total_forward_ms=" << (p.decode_forward_ms * inv_tok) << "\n";
         }
+        if (stats.profile.verify_batches > 0) {
+            const auto& p = stats.profile;
+            const double inv_tok = 1.0 / static_cast<double>((std::max<wininfer::u64>)(1, stats.profile.verify_tokens));
+            const double inv_batch = 1.0 / static_cast<double>(p.verify_batches);
+            std::cout << "--- Batch Verify Breakdown (avg ms/token over " << p.verify_tokens
+                      << " tokens, " << p.verify_batches << " batches) ---\n"
+                      << "  verify_hc_ms=" << (p.verify_hc_ms * inv_tok)
+                      << " verify_attn_ms=" << (p.verify_attn_ms * inv_tok)
+                      << " verify_deltanet_ms=" << (p.verify_deltanet_ms * inv_tok) << "\n"
+                      << "  verify_moe_ms=" << (p.verify_moe_ms * inv_tok)
+                      << " (grouping=" << (p.verify_moe_grouping_ms * inv_tok)
+                      << " routed=" << (p.verify_moe_routed_ms * inv_tok) << ")"
+                      << " verify_ple_ms=" << (p.verify_ple_ms * inv_tok) << "\n"
+                      << "  verify_lm_head_ms=" << (p.verify_lm_head_ms * inv_tok) << "\n"
+                      << "  verify_batch_ms=" << ((p.verify_hc_ms + p.verify_attn_ms + p.verify_deltanet_ms +
+                                                   p.verify_moe_ms + p.verify_ple_ms + p.verify_lm_head_ms) * inv_batch) << "\n";
+        }
     }
     return 0;
 }

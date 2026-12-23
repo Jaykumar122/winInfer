@@ -2,6 +2,7 @@
 
 #include "wininfer/quant/quant_decode.hpp"
 #include "wininfer/quant/quant_types.hpp"
+#include "wininfer/cpu/quant_types.hpp"
 
 #include <array>
 #include <bit>
@@ -119,6 +120,135 @@ void decode_q6_k_block(const u8* block, f32* dst) noexcept {
             out[l + 64] = d * static_cast<f32>(sc_ptr[is + 4]) * static_cast<f32>(q3);
             out[l + 96] = d * static_cast<f32>(sc_ptr[is + 6]) * static_cast<f32>(q4);
         }
+    }
+}
+
+// ── 2/3/5-bit K-quants and IQ4_XS (WinInfer reference decoders) ──────────────────────────────
+
+// Q2_K (84 B / 256): scales[16] (lo nibble = scale, hi nibble = min), qs[64] (2-bit), d, dmin.
+void decode_q2_k_block(const u8* block, f32* dst) noexcept {
+    const u8* scales = block;
+    const u8* q = block + 16;
+    const f32 d = f16_to_f32(read_u16_le(block + 80));
+    const f32 dmin = f16_to_f32(read_u16_le(block + 82));
+    u32 is = 0;
+    for (u32 half = 0; half < 2; ++half) {
+        for (u32 shift = 0; shift < 8; shift += 2) {
+            for (u32 part = 0; part < 2; ++part) {
+                const u8 sc = scales[is++];
+                const f32 dl = d * static_cast<f32>(sc & 0x0Fu);
+                const f32 ml = dmin * static_cast<f32>(sc >> 4);
+                for (u32 l = 0; l < 16; ++l) {
+                    *dst++ = dl * static_cast<f32>((q[part * 16 + l] >> shift) & 3u) - ml;
+                }
+            }
+        }
+        q += 32;
+    }
+}
+
+// Q3_K (110 B / 256): hmask[32], qs[64], scales[12] (6-bit, biased by 32), d.
+void decode_q3_k_block(const u8* block, f32* dst) noexcept {
+    const u8* hm = block;
+    const u8* q = block + 32;
+    const u8* packed = block + 96;
+    const f32 d = f16_to_f32(read_u16_le(block + 108));
+    i8 sc[16];
+    cpu::unpack_q3_k_scales(packed, sc);
+    u32 is = 0;
+    u8 m = 1;
+    for (u32 half = 0; half < 2; ++half) {
+        for (u32 shift = 0; shift < 8; shift += 2) {
+            for (u32 part = 0; part < 2; ++part) {
+                const f32 dl = d * static_cast<f32>(sc[is++]);
+                for (u32 l = 0; l < 16; ++l) {
+                    const u32 idx = part * 16 + l;
+                    const i32 v = static_cast<i32>((q[idx] >> shift) & 3u) - ((hm[idx] & m) ? 0 : 4);
+                    *dst++ = dl * static_cast<f32>(v);
+                }
+            }
+            m = static_cast<u8>(m << 1);
+        }
+        q += 32;
+    }
+}
+
+// Q5_K (176 B / 256): d, dmin, scales[12] (Q4_K packing), qh[32] (5th bit), qs[128].
+void decode_q5_k_block(const u8* block, f32* dst) noexcept {
+    const f32 d = f16_to_f32(read_u16_le(block));
+    const f32 dmin = f16_to_f32(read_u16_le(block + 2));
+    const u8* scales = block + 4;
+    const u8* qh = block + 16;
+    const u8* ql = block + 48;
+    u32 is = 0;
+    u8 u1 = 1, u2 = 2;
+    for (u32 chunk = 0; chunk < 4; ++chunk) {
+        u8 sc1 = 0, m1 = 0, sc2 = 0, m2 = 0;
+        unpack_q4_k_scale_min(is, scales, sc1, m1);
+        unpack_q4_k_scale_min(is + 1, scales, sc2, m2);
+        const f32 d1 = d * static_cast<f32>(sc1), mm1 = dmin * static_cast<f32>(m1);
+        const f32 d2 = d * static_cast<f32>(sc2), mm2 = dmin * static_cast<f32>(m2);
+        for (u32 l = 0; l < 32; ++l) {
+            dst[l] = d1 * static_cast<f32>((ql[l] & 0x0Fu) + ((qh[l] & u1) ? 16u : 0u)) - mm1;
+        }
+        for (u32 l = 0; l < 32; ++l) {
+            dst[l + 32] = d2 * static_cast<f32>((ql[l] >> 4) + ((qh[l] & u2) ? 16u : 0u)) - mm2;
+        }
+        dst += 64;
+        ql += 32;
+        is += 2;
+        u1 = static_cast<u8>(u1 << 2);
+        u2 = static_cast<u8>(u2 << 2);
+    }
+}
+
+// Q5_0 (22 B / 32): d, qh (32 high bits), qs[16]; values are 5-bit unsigned minus 16.
+void decode_q5_0_block(const u8* block, f32* dst) noexcept {
+    const f32 d = f16_to_f32(read_u16_le(block));
+    u32 qh = 0;
+    std::memcpy(&qh, block + 2, 4);
+    const u8* qs = block + 6;
+    for (u32 j = 0; j < 16; ++j) {
+        const u32 h0 = ((qh >> j) & 1u) << 4;
+        const u32 h1 = ((qh >> (j + 16)) & 1u) << 4;
+        dst[j] = d * static_cast<f32>(static_cast<i32>((qs[j] & 0x0Fu) | h0) - 16);
+        dst[j + 16] = d * static_cast<f32>(static_cast<i32>((qs[j] >> 4) | h1) - 16);
+    }
+}
+
+// Q5_1 (24 B / 32): d, m, qh, qs[16]; value = q * d + m.
+void decode_q5_1_block(const u8* block, f32* dst) noexcept {
+    const f32 d = f16_to_f32(read_u16_le(block));
+    const f32 m = f16_to_f32(read_u16_le(block + 2));
+    u32 qh = 0;
+    std::memcpy(&qh, block + 4, 4);
+    const u8* qs = block + 8;
+    for (u32 j = 0; j < 16; ++j) {
+        const u32 h0 = ((qh >> j) & 1u) << 4;
+        const u32 h1 = ((qh >> (j + 16)) & 1u) << 4;
+        dst[j] = d * static_cast<f32>((qs[j] & 0x0Fu) | h0) + m;
+        dst[j + 16] = d * static_cast<f32>((qs[j] >> 4) | h1) + m;
+    }
+}
+
+// IQ4_XS (136 B / 256): d, scales_h (2 bits x 8), scales_l[4] (4 bits x 8), qs[128] indices
+// into the same non-linear 16-entry table as IQ4_NL; each 32-element sub-block has a 6-bit
+// scale biased by 32.
+void decode_iq4_xs_block(const u8* block, f32* dst) noexcept {
+    const f32 d = f16_to_f32(read_u16_le(block));
+    const u16 scales_h = read_u16_le(block + 2);
+    const u8* scales_l = block + 4;
+    const u8* qs = block + 8;
+    for (u32 ib = 0; ib < 8; ++ib) {
+        const i32 ls = static_cast<i32>(((scales_l[ib / 2] >> (4 * (ib % 2))) & 0x0Fu) |
+                                        (((scales_h >> (2 * ib)) & 3u) << 4));
+        const f32 dl = d * static_cast<f32>(ls - 32);
+        for (u32 j = 0; j < 16; ++j) {
+            dst[j] = dl * static_cast<f32>(kIq4NlValues[qs[j] & 0x0Fu]);
+            dst[j + 16] = dl * static_cast<f32>(kIq4NlValues[qs[j] >> 4]);
+        }
+        dst += 32;
+        qs += 16;
     }
 }
 
@@ -309,6 +439,42 @@ Status dequantize_row_to_f32(GGMLType type, const u8* src, f32* dst, u64 n_eleme
         case GGMLType::IQ4_NL:
             for (u64 b = 0; b < n_blocks; ++b) {
                 decode_iq4_nl_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::Q2_K:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_q2_k_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::Q3_K:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_q3_k_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::Q5_K:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_q5_k_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::Q5_0:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_q5_0_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::Q5_1:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_q5_1_block(src + b * traits.type_size, dst + b * traits.block_size);
+            }
+            return Status::ok();
+
+        case GGMLType::IQ4_XS:
+            for (u64 b = 0; b < n_blocks; ++b) {
+                decode_iq4_xs_block(src + b * traits.type_size, dst + b * traits.block_size);
             }
             return Status::ok();
 

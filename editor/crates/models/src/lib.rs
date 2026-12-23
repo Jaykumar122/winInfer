@@ -9,7 +9,7 @@ pub use compat::{
     check_compat, check_fit, CompatBadge, EngineCaps, FitVerdict,
 };
 pub use hf::{
-    DownloadProgress, HfClient, HfFile, HfFileGroup, HfRepoInfo, HfSearchResult,
+    DownloadPlan, DownloadProgress, HfClient, PlanItem, HfFile, HfFileGroup, HfRepoInfo, HfSearchResult,
 };
 pub use scanner::{scan_local_models, LocalModelEntry};
 
@@ -204,5 +204,143 @@ mod tests {
         assert_eq!(check_fit(10 * 1024 * 1024 * 1024, 32768, 28000, 4096, &caps), FitVerdict::Fits);
         assert_eq!(check_fit(28 * 1024 * 1024 * 1024, 32768, 24000, 8192, &caps), FitVerdict::Tight);
         assert_eq!(check_fit(50 * 1024 * 1024 * 1024, 32768, 28000, 4096, &caps), FitVerdict::WontFit);
+    }
+
+    #[test]
+    fn hf_plan_adds_shared_ngram_part_for_split_build() {
+        let body = r#"{
+            "id":"ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+            "siblings":[
+                {"rfilename":"Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf","size":1000},
+                {"rfilename":"Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf","size":900},
+                {"rfilename":"ngram/Qwen4-35B-A3B-ngram-BF16.gguf","size":400},
+                {"rfilename":"ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf","size":200},
+                {"rfilename":"README.md","size":10}
+            ]
+        }"#
+        .as_bytes()
+        .to_vec();
+        let (url, jh) = spawn_once_http(move |path, _| {
+            assert!(path.starts_with("/api/models/ISTA-DASLab/"));
+            ("200 OK".into(), vec![("Content-Type".into(), "application/json".into())], body.clone())
+        });
+        let client = HfClient::new(url, None).unwrap();
+        let (_, key) = hf::classify_gguf_file("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf");
+        let plan = client
+            .plan_group_download("ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", &key)
+            .unwrap();
+        assert_eq!(plan.items.len(), 2);
+        assert_eq!(plan.items[0].rfilename, "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf");
+        assert_eq!(plan.items[1].rfilename, "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf");
+        assert_eq!(
+            plan.items[1].link_as,
+            vec!["Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00002-of-00002.gguf".to_string()]
+        );
+        assert_eq!(plan.total_bytes, 1200);
+        jh.join().unwrap();
+    }
+
+    #[test]
+    fn normalize_hf_query_handles_repo_ids_and_urls() {
+        assert_eq!(
+            hf::normalize_hf_query("  unsloth/Qwen4-35B-A3B-GGUF  "),
+            (
+                "unsloth/Qwen4-35B-A3B-GGUF".to_string(),
+                Some("unsloth/Qwen4-35B-A3B-GGUF".to_string())
+            )
+        );
+        assert_eq!(
+            hf::normalize_hf_query("https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main"),
+            (
+                "unsloth/Qwen4-35B-A3B-GGUF/tree/main".to_string(),
+                Some("unsloth/Qwen4-35B-A3B-GGUF".to_string())
+            )
+        );
+        assert_eq!(
+            hf::normalize_hf_query("Qwen4-35B-A3B Q4_K_M"),
+            ("Qwen4-35B-A3B Q4_K_M".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn hf_search_direct_lookup_finds_exact_repo_even_when_search_empty() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}");
+        let jh = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    let _ = reader.read_line(&mut req_line);
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let body = if path == "/api/models/unsloth/Qwen4-35B-A3B-GGUF" {
+                        r#"{"id":"unsloth/Qwen4-35B-A3B-GGUF","downloads":41164875,"likes":4650,"gated":false,"pipeline_tag":"image-text-to-text","gguf":{"architecture":"qwen4exp"},"tags":["gguf","qwen4_moe"]}"#
+                    } else {
+                        "[]"
+                    };
+                    let mut w = stream;
+                    let _ = write!(
+                        w,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = w.flush();
+                }
+            }
+        });
+        let client = HfClient::new(url, None).unwrap();
+        let caps = EngineCaps::default();
+        let hits = client
+            .search_gguf("https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF", 20, &caps)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "unsloth/Qwen4-35B-A3B-GGUF");
+        assert_eq!(hits[0].compat, CompatBadge::Compatible);
+        assert_eq!(hits[0].likes, 4650);
+        assert_eq!(hits[0].pipeline_tag.as_deref(), Some("image-text-to-text"));
+        jh.join().unwrap();
+    }
+
+    #[test]
+    fn unsloth_ud_quants_parse_and_check_compat() {
+        let mut caps = EngineCaps::default();
+        caps.tensor_types_by_role.insert(
+            "routed_experts".into(),
+            vec![
+                "Q2_K".into(),
+                "Q3_K".into(),
+                "Q4_K".into(),
+                "Q5_K".into(),
+                "Q6_K".into(),
+                "Q8_0".into(),
+                "IQ4_NL".into(),
+                "IQ4_XS".into(),
+            ],
+        );
+        for (fname, expected_q, expected_ok) in [
+            ("Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf", "Q2_K_XL", true),
+            ("Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "Q3_K_XL", true),
+            ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "Q4_K_XL", true),
+            ("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf", "Q5_K_XL", true),
+            ("Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", "Q6_K_XL", true),
+            ("Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", "Q8_K_XL", false),
+            ("Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf", "IQ4_NL", true),
+            ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "IQ4_XS", true),
+        ] {
+            let q = hf::infer_quant_from_filename(fname).unwrap();
+            assert_eq!(q, expected_q, "fname={fname}");
+            assert_eq!(caps.supports_quant(&q), expected_ok, "quant={q}");
+        }
+        assert_eq!(
+            hf::classify_gguf_file("MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf").0,
+            "draft"
+        );
     }
 }

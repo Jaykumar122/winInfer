@@ -20,14 +20,14 @@ inline QuantTypeTraits get_quant_traits(GGMLType type) noexcept {
         case GGMLType::F16:     return {1,   2,   false, true};
         case GGMLType::Q4_0:    return {32,  18,  true,  true};
         case GGMLType::Q4_1:    return {32,  20,  true,  true};
-        case GGMLType::Q5_0:    return {32,  22,  true,  false};
-        case GGMLType::Q5_1:    return {32,  24,  true,  false};
+        case GGMLType::Q5_0:    return {32,  22,  true,  true};
+        case GGMLType::Q5_1:    return {32,  24,  true,  true};
         case GGMLType::Q8_0:    return {32,  34,  true,  true};
         case GGMLType::Q8_1:    return {32,  36,  true,  false};
-        case GGMLType::Q2_K:    return {256, 84,  true,  false};
-        case GGMLType::Q3_K:    return {256, 110, true,  false};
+        case GGMLType::Q2_K:    return {256, 84,  true,  true};
+        case GGMLType::Q3_K:    return {256, 110, true,  true};
         case GGMLType::Q4_K:    return {256, 144, true,  true};
-        case GGMLType::Q5_K:    return {256, 176, true,  false};
+        case GGMLType::Q5_K:    return {256, 176, true,  true};
         case GGMLType::Q6_K:    return {256, 210, true,  true};
         case GGMLType::Q8_K:    return {256, 292, true,  false};
         case GGMLType::IQ2_XXS: return {256, 66,  true,  false};
@@ -37,7 +37,7 @@ inline QuantTypeTraits get_quant_traits(GGMLType type) noexcept {
         case GGMLType::IQ4_NL:  return {32,  18,  true,  true};
         case GGMLType::IQ3_S:   return {256, 110, true,  false};
         case GGMLType::IQ2_S:   return {256, 82,  true,  false};
-        case GGMLType::IQ4_XS:  return {256, 136, true,  false};
+        case GGMLType::IQ4_XS:  return {256, 136, true,  true};
         case GGMLType::I8:      return {1,   1,   false, false};
         case GGMLType::I16:     return {1,   2,   false, false};
         case GGMLType::I32:     return {1,   4,   false, false};

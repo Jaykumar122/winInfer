@@ -236,6 +236,18 @@ mod imp {
         data3: 0x4768,
         data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
     };
+    const CLSID_FILE_SAVE_DIALOG: Guid = Guid {
+        data1: 0xC0B4_E2F3,
+        data2: 0xBA21,
+        data3: 0x4773,
+        data4: [0x8D, 0xBA, 0x33, 0x5E, 0xC9, 0x46, 0xEB, 0x8B],
+    };
+    const IID_I_FILE_SAVE_DIALOG: Guid = Guid {
+        data1: 0x84BC_CD23,
+        data2: 0x5FDE,
+        data3: 0x4CDB,
+        data4: [0xAE, 0xA4, 0xAF, 0x64, 0xB8, 0x3D, 0x78, 0xAB],
+    };
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
     const FOS_PICKFOLDERS: u32 = 0x20;
@@ -275,16 +287,26 @@ mod imp {
     /// Opens the modern Windows File Explorer folder picker (`IFileOpenDialog` + `FOS_PICKFOLDERS`),
     /// identical to VS Code's "Open Folder..." dialog. Zero extra crates.
     pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
+        file_dialog(title, false, true, None)
+    }
+
+    /// Shows the native Explorer open/save dialog (IFileOpenDialog / IFileSaveDialog).
+    pub fn file_dialog(
+        title: &str,
+        save: bool,
+        folders: bool,
+        default_name: Option<&str>,
+    ) -> Option<std::path::PathBuf> {
         let mut wide_title: Vec<u16> = title.encode_utf16().collect();
         wide_title.push(0);
         unsafe {
             let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
             let mut dialog: *mut c_void = std::ptr::null_mut();
             let hr = CoCreateInstance(
-                &CLSID_FILE_OPEN_DIALOG,
+                if save { &CLSID_FILE_SAVE_DIALOG } else { &CLSID_FILE_OPEN_DIALOG },
                 std::ptr::null_mut(),
                 CLSCTX_INPROC_SERVER,
-                &IID_I_FILE_OPEN_DIALOG,
+                if save { &IID_I_FILE_SAVE_DIALOG } else { &IID_I_FILE_OPEN_DIALOG },
                 &mut dialog,
             );
             if hr < 0 || dialog.is_null() {
@@ -298,7 +320,16 @@ mod imp {
                 std::mem::transmute(vtbl_fn(dialog, 9));
             let mut opts: u32 = 0;
             let _ = get_opts(dialog, &mut opts);
-            let _ = set_opts(dialog, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            let pick = if folders { FOS_PICKFOLDERS } else { 0 };
+            let _ = set_opts(dialog, opts | pick | FOS_FORCEFILESYSTEM);
+            if let Some(name) = default_name {
+                // SetFileName (15)
+                let mut wide_name: Vec<u16> = name.encode_utf16().collect();
+                wide_name.push(0);
+                let set_name: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                    std::mem::transmute(vtbl_fn(dialog, 15));
+                let _ = set_name(dialog, wide_name.as_ptr());
+            }
 
             // SetTitle (17)
             let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
@@ -366,6 +397,26 @@ pub fn update_max_button_rect(rect: Rect, pixels_per_point: f32) {
 #[cfg(windows)]
 pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
     imp::pick_folder(title)
+}
+
+#[cfg(windows)]
+pub fn pick_file(title: &str) -> Option<std::path::PathBuf> {
+    imp::file_dialog(title, false, false, None)
+}
+
+#[cfg(windows)]
+pub fn save_file_dialog(title: &str, default_name: &str) -> Option<std::path::PathBuf> {
+    imp::file_dialog(title, true, false, Some(default_name))
+}
+
+#[cfg(not(windows))]
+pub fn pick_file(_title: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn save_file_dialog(_title: &str, _default_name: &str) -> Option<std::path::PathBuf> {
+    None
 }
 
 #[cfg(not(windows))]

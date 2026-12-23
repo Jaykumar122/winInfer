@@ -15,65 +15,72 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(pr, pg, pb, a)
 }
 
+const fn pack(c: Color32) -> u32 {
+    let [r, g, b, a] = c.to_array();
+    u32::from_le_bytes([r, g, b, a])
+}
+
+const fn unpack(v: u32) -> Color32 {
+    let [r, g, b, a] = v.to_le_bytes();
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
+/// Declares runtime-overridable palette slots. Each slot is read through a zero-argument
+/// accessor (e.g. `TEXT_PRIMARY()`), so installed VS Code color themes can recolor the UI live.
+macro_rules! palette {
+    ($($name:ident = $default:expr;)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Slot { $($name,)* }
+
+        const SLOT_DEFAULTS: &[Color32] = &[$($default,)*];
+
+        static SLOT_VALUES: [std::sync::atomic::AtomicU32; SLOT_DEFAULTS.len()] =
+            [$(std::sync::atomic::AtomicU32::new(pack($default)),)*];
+
+        $(
+            #[allow(non_snake_case, dead_code)]
+            #[inline]
+            pub fn $name() -> Color32 {
+                unpack(SLOT_VALUES[Slot::$name as usize].load(std::sync::atomic::Ordering::Relaxed))
+            }
+        )*
+    };
+}
+
+/// Overrides one palette slot at runtime.
+pub fn set_slot(slot: Slot, color: Color32) {
+    SLOT_VALUES[slot as usize].store(pack(color), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Restores every palette slot to the built-in Twilight defaults.
+pub fn reset_palette() {
+    for (i, c) in SLOT_DEFAULTS.iter().enumerate() {
+        SLOT_VALUES[i].store(pack(*c), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // ── Figma Make Twilight (Default) Palette ──────────────────────────────────
-#[allow(dead_code)]
-pub const BG_BASE: Color32 = Color32::from_rgb(0x10, 0x12, 0x21); // --base
-pub const PURPLE: Color32 = Color32::from_rgb(0xB3, 0x9A, 0xFF); // --purple
 
 // ── Panel & card surfaces (crisp dark Figma Make cards + subtle wash) ──────
-pub const GLASS_FILL: Color32 = rgba(0x17, 0x19, 0x2B, 238); // --panel
-pub const GLASS_FILL_ACTIVE: Color32 = rgba(0x81, 0x61, 0xF4, 52); // --wash active
-pub const GLASS_FILL_HOVER: Color32 = rgba(0x81, 0x61, 0xF4, 28); // --wash hover
-pub const GLASS_FILL_SELECTED: Color32 = rgba(0x81, 0x61, 0xF4, 42); // --wash selected
-pub const GLASS_FILL_STRONG: Color32 = rgba(0x21, 0x24, 0x3D, 240);
-pub const GLASS_BORDER: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48); // --border
-pub const GLASS_BORDER_BRIGHT: Color32 = Color32::from_rgb(0x3D, 0x41, 0x69); // --outline
 pub const WIN_CTRL_HOVER: Color32 = rgba(0xFF, 0xFF, 0xFF, 22);
 pub const WIN_CTRL_ACTIVE: Color32 = rgba(0x81, 0x61, 0xF4, 58);
 
-pub const DARK_PANEL_FILL: Color32 = Color32::from_rgb(0x14, 0x16, 0x27);
-pub const DARK_CODE_BOX: Color32 = Color32::from_rgb(0x10, 0x12, 0x21);
-pub const DARK_RESOURCE_BG: Color32 = rgba(0x10, 0x12, 0x21, 215);
-pub const DARK_PANEL_SOLID: Color32 = Color32::from_rgb(0x17, 0x19, 0x2B);
-pub const DARK_TAB_INACTIVE: Color32 = Color32::from_rgb(0x12, 0x14, 0x24);
-pub const DARK_BORDER: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
-pub const DIVIDER_SUBTLE: Color32 = Color32::from_rgb(0x2B, 0x30, 0x48);
 pub const PROGRESS_TRACK: Color32 = rgba(0xFF, 0xFF, 0xFF, 32);
 pub const PILL_DIVIDER: Color32 = rgba(0xFF, 0xFF, 0xFF, 70);
 pub const PILL_SHEEN: Color32 = rgba(0xFF, 0xFF, 0xFF, 52);
-pub const KEY_BADGE_BG: Color32 = Color32::from_rgb(0x23, 0x26, 0x3E);
-pub const MINIMAP_BG: Color32 = rgba(0x10, 0x12, 0x21, 180);
 pub const MINIMAP_BAR: Color32 = rgba(0x95, 0xA3, 0xBE, 110);
 pub const MINIMAP_VP_BORDER: Color32 = rgba(0xB3, 0x9A, 0xFF, 96);
-pub const SCROLL_THUMB: Color32 = Color32::from_rgb(0x39, 0x3A, 0x46);
 
 // ── Text & semantic accents ────────────────────────────────────────────────
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xEE, 0xEE, 0xF6); // strong text
-pub const TEXT_BODY: Color32 = Color32::from_rgb(0xDC, 0xE3, 0xFC); // editor content
-pub const TEXT_TREE: Color32 = Color32::from_rgb(0xCE, 0xD0, 0xDC); // base text
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9C, 0xA4, 0xC2); // --mute
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x76, 0x82, 0xA4);
-pub const LINE_GUTTER_TEXT: Color32 = Color32::from_rgb(0x76, 0x82, 0xA4);
-pub const ACCENT_PILL_BG: Color32 = Color32::from_rgb(0x69, 0x48, 0xE5); // WCAG AA >5.2:1 with white
-pub const ACCENT_PILL_TEXT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
-pub const SUCCESS: Color32 = Color32::from_rgb(0x67, 0xDE, 0xB2); // --green
 pub const SUCCESS_DARK_TEXT: Color32 = Color32::from_rgb(0x0B, 0x2B, 0x1F);
 pub const SUCCESS_LINE_BG: Color32 = Color32::from_rgb(0x15, 0x31, 0x2B); // .inserted bg
-pub const REMOVED: Color32 = Color32::from_rgb(0xFF, 0x85, 0x8F); // --red
 pub const REMOVED_STRIPE: Color32 = Color32::from_rgb(0xED, 0x68, 0x78); // .deleted border
 pub const REMOVED_LINE_BG: Color32 = Color32::from_rgb(0x39, 0x1F, 0x29); // .deleted bg
 pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
-pub const WARNING: Color32 = Color32::from_rgb(0xF0, 0xBC, 0x69); // .amber
-pub const SELECTION_BG: Color32 = rgba(0x81, 0x61, 0xF4, 72);
 
 // ── Syntax palette (Editor.tsx CodeMirror HighlightStyle) ──────────────────
-pub const SYN_KEYWORD: Color32 = Color32::from_rgb(0xC8, 0x9A, 0xFF);
-pub const SYN_FUNCTION: Color32 = Color32::from_rgb(0x80, 0xBA, 0xFF);
-pub const SYN_TYPE: Color32 = Color32::from_rgb(0x6E, 0xDA, 0xCA);
-pub const SYN_STRING: Color32 = Color32::from_rgb(0xEA, 0xC1, 0x84);
-pub const SYN_COMMENT: Color32 = Color32::from_rgb(0x79, 0x85, 0x94);
-pub const SYN_NUMBER: Color32 = Color32::from_rgb(0xF2, 0x96, 0x89);
 
 // ── Sparkline colors (Figma Make Agent.tsx) ────────────────────────────────
 pub const SPARK_CPU: Color32 = Color32::from_rgb(0xAE, 0x91, 0xFF);
@@ -89,9 +96,6 @@ pub const FOCUS_DIFF_MINUS_BG: Color32 = rgba(0x79, 0x2C, 0x40, 0x65);
 pub const FOCUS_DIFF_MINUS_FG: Color32 = Color32::from_rgb(0xFF, 0x9D, 0xA8);
 pub const FOCUS_DIFF_MINUS_BAR: Color32 = Color32::from_rgb(0xF9, 0x75, 0x86);
 pub const TIMELINE_LINE: Color32 = Color32::from_rgb(0x36, 0x39, 0x52);
-pub const RAIL_BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x27);
-#[allow(dead_code)]
-pub const RUN_BG: Color32 = Color32::from_rgb(0x74, 0x53, 0xE6); // WCAG AA > 4.5:1 with white
 #[allow(dead_code)]
 pub const FOCUS_ACCEPT_BG: Color32 = Color32::from_rgb(0xA8, 0x8A, 0xFF);
 pub const FOCUS_ACCEPT_FG: Color32 = Color32::from_rgb(0x17, 0x12, 0x25);
@@ -104,11 +108,54 @@ pub const MOUNTAIN_FAR: Color32 = rgba(0x4E, 0x5A, 0xA8, 66);
 pub const MOUNTAIN_MID: Color32 = rgba(0x2F, 0x35, 0x6F, 128);
 pub const MOUNTAIN_NEAR: Color32 = rgba(0x1B, 0x1E, 0x42, 196);
 pub const STAR_DOT: Color32 = rgba(0xEE, 0xEC, 0xFF, 150);
-pub const REVIEW_BG: Color32 = Color32::from_rgb(0x1C, 0x1B, 0x28);
 pub const BUBBLE_BG: Color32 = rgba(0x81, 0x61, 0xF4, 52);
 pub const BUBBLE_BORDER: Color32 = Color32::from_rgb(0x46, 0x40, 0x5F);
 pub const FOCUS_BTN_GLASS: Color32 = rgba(0x0B, 0x0D, 0x27, 178);
-pub const BLUE: Color32 = Color32::from_rgb(0x7C, 0xBC, 0xFB);
+
+// -- Runtime-overridable palette (VS Code color themes from installed extensions) --
+palette! {
+    BG_BASE = Color32::from_rgb(0x10, 0x12, 0x21);
+    PURPLE = Color32::from_rgb(0xB3, 0x9A, 0xFF);
+    GLASS_FILL = rgba(0x17, 0x19, 0x2B, 238);
+    GLASS_FILL_ACTIVE = rgba(0x81, 0x61, 0xF4, 52);
+    GLASS_FILL_HOVER = rgba(0x81, 0x61, 0xF4, 28);
+    GLASS_FILL_SELECTED = rgba(0x81, 0x61, 0xF4, 42);
+    GLASS_FILL_STRONG = rgba(0x21, 0x24, 0x3D, 240);
+    GLASS_BORDER = Color32::from_rgb(0x2B, 0x30, 0x48);
+    GLASS_BORDER_BRIGHT = Color32::from_rgb(0x3D, 0x41, 0x69);
+    DARK_PANEL_FILL = Color32::from_rgb(0x14, 0x16, 0x27);
+    DARK_CODE_BOX = Color32::from_rgb(0x10, 0x12, 0x21);
+    DARK_RESOURCE_BG = rgba(0x10, 0x12, 0x21, 215);
+    DARK_PANEL_SOLID = Color32::from_rgb(0x17, 0x19, 0x2B);
+    DARK_TAB_INACTIVE = Color32::from_rgb(0x12, 0x14, 0x24);
+    DARK_BORDER = Color32::from_rgb(0x2B, 0x30, 0x48);
+    DIVIDER_SUBTLE = Color32::from_rgb(0x2B, 0x30, 0x48);
+    KEY_BADGE_BG = Color32::from_rgb(0x23, 0x26, 0x3E);
+    MINIMAP_BG = rgba(0x10, 0x12, 0x21, 180);
+    SCROLL_THUMB = Color32::from_rgb(0x39, 0x3A, 0x46);
+    TEXT_PRIMARY = Color32::from_rgb(0xEE, 0xEE, 0xF6);
+    TEXT_BODY = Color32::from_rgb(0xDC, 0xE3, 0xFC);
+    TEXT_TREE = Color32::from_rgb(0xCE, 0xD0, 0xDC);
+    TEXT_MUTED = Color32::from_rgb(0x9C, 0xA4, 0xC2);
+    TEXT_DIM = Color32::from_rgb(0x76, 0x82, 0xA4);
+    LINE_GUTTER_TEXT = Color32::from_rgb(0x76, 0x82, 0xA4);
+    ACCENT_PILL_BG = Color32::from_rgb(0x69, 0x48, 0xE5);
+    ACCENT_PILL_TEXT = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+    SUCCESS = Color32::from_rgb(0x67, 0xDE, 0xB2);
+    REMOVED = Color32::from_rgb(0xFF, 0x85, 0x8F);
+    WARNING = Color32::from_rgb(0xF0, 0xBC, 0x69);
+    SELECTION_BG = rgba(0x81, 0x61, 0xF4, 72);
+    SYN_KEYWORD = Color32::from_rgb(0xC8, 0x9A, 0xFF);
+    SYN_FUNCTION = Color32::from_rgb(0x80, 0xBA, 0xFF);
+    SYN_TYPE = Color32::from_rgb(0x6E, 0xDA, 0xCA);
+    SYN_STRING = Color32::from_rgb(0xEA, 0xC1, 0x84);
+    SYN_COMMENT = Color32::from_rgb(0x79, 0x85, 0x94);
+    SYN_NUMBER = Color32::from_rgb(0xF2, 0x96, 0x89);
+    RAIL_BG = Color32::from_rgb(0x14, 0x16, 0x27);
+    RUN_BG = Color32::from_rgb(0x74, 0x53, 0xE6);
+    REVIEW_BG = Color32::from_rgb(0x1C, 0x1B, 0x28);
+    BLUE = Color32::from_rgb(0x7C, 0xBC, 0xFB);
+}
 
 // ── Radii & spacing ────────────────────────────────────────────────────────
 pub const RADIUS_PANEL: u8 = 10;
@@ -125,7 +172,7 @@ pub const AUTO_COLLAPSE_W: f32 = 680.0;
 
 pub fn folder_color(name: &str) -> Color32 {
     match name {
-        "crates" | "runtime" => PURPLE,
+        "crates" | "runtime" => PURPLE(),
         "src" | "context" => Color32::from_rgb(0x6C, 0xE2, 0xC3),
         "docs" | "app" => Color32::from_rgb(0xEF, 0xB7, 0x76),
         "scripts" => Color32::from_rgb(0xEE, 0x8C, 0xBB),
@@ -146,7 +193,7 @@ pub fn file_icon_color(path: &str) -> Color32 {
     } else if lower.ends_with("ignore") {
         Color32::from_rgb(0xED, 0x80, 0x5E)
     } else {
-        TEXT_MUTED
+        TEXT_MUTED()
     }
 }
 
@@ -160,16 +207,16 @@ pub fn code_font(size: f32) -> FontId {
 
 pub fn glass_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(GLASS_FILL)
-        .stroke(Stroke::new(1.0_f32, GLASS_BORDER))
+        .fill(GLASS_FILL())
+        .stroke(Stroke::new(1.0_f32, GLASS_BORDER()))
         .corner_radius(CornerRadius::same(RADIUS_PANEL))
         .inner_margin(Margin::same(8))
 }
 
 pub fn dark_card_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(DARK_PANEL_FILL)
-        .stroke(Stroke::new(1.0_f32, DARK_BORDER))
+        .fill(DARK_PANEL_FILL())
+        .stroke(Stroke::new(1.0_f32, DARK_BORDER()))
         .corner_radius(CornerRadius::same(RADIUS_PANEL))
         .inner_margin(Margin::same(0))
 }
@@ -177,30 +224,30 @@ pub fn dark_card_frame() -> egui::Frame {
 pub fn pill_frame(fill: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(0.8_f32, GLASS_BORDER))
+        .stroke(Stroke::new(0.8_f32, GLASS_BORDER()))
         .corner_radius(CornerRadius::same(RADIUS_PILL))
         .inner_margin(Margin::symmetric(8, 5))
 }
 
 pub fn token_color(kind: TokenKind) -> Color32 {
     match kind {
-        TokenKind::Keyword => SYN_KEYWORD,
-        TokenKind::Type => SYN_TYPE,
-        TokenKind::String => SYN_STRING,
-        TokenKind::Number => SYN_NUMBER,
-        TokenKind::Comment => SYN_COMMENT,
-        TokenKind::Heading => SYN_FUNCTION,
-        TokenKind::Plain | TokenKind::Punctuation => TEXT_BODY,
+        TokenKind::Keyword => SYN_KEYWORD(),
+        TokenKind::Type => SYN_TYPE(),
+        TokenKind::String => SYN_STRING(),
+        TokenKind::Number => SYN_NUMBER(),
+        TokenKind::Comment => SYN_COMMENT(),
+        TokenKind::Heading => SYN_FUNCTION(),
+        TokenKind::Plain | TokenKind::Punctuation => TEXT_BODY(),
     }
 }
 
 pub fn git_color(status: Option<GitFileStatus>) -> Color32 {
     match status {
-        Some(GitFileStatus::Modified) => WARNING,
-        Some(GitFileStatus::Added | GitFileStatus::Untracked) => SUCCESS,
-        Some(GitFileStatus::Deleted) => REMOVED,
-        Some(GitFileStatus::Renamed) => SYN_FUNCTION,
-        None => TEXT_TREE,
+        Some(GitFileStatus::Modified) => WARNING(),
+        Some(GitFileStatus::Added | GitFileStatus::Untracked) => SUCCESS(),
+        Some(GitFileStatus::Deleted) => REMOVED(),
+        Some(GitFileStatus::Renamed) => SYN_FUNCTION(),
+        None => TEXT_TREE(),
     }
 }
 
@@ -218,40 +265,40 @@ pub fn git_letter(status: Option<GitFileStatus>) -> &'static str {
 pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_fill = DARK_PANEL_SOLID;
-    visuals.extreme_bg_color = DARK_CODE_BOX;
-    visuals.faint_bg_color = GLASS_FILL;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.window_fill = DARK_PANEL_SOLID();
+    visuals.extreme_bg_color = DARK_CODE_BOX();
+    visuals.faint_bg_color = GLASS_FILL();
+    visuals.override_text_color = Some(TEXT_PRIMARY());
     visuals.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
-    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_BORDER_BRIGHT);
+    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_BORDER_BRIGHT());
 
     let r = CornerRadius::same(RADIUS_CHIP);
     visuals.widgets.noninteractive.corner_radius = r;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY());
 
     visuals.widgets.inactive.corner_radius = r;
-    visuals.widgets.inactive.weak_bg_fill = GLASS_FILL_STRONG;
-    visuals.widgets.inactive.bg_fill = SCROLL_THUMB;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER);
+    visuals.widgets.inactive.weak_bg_fill = GLASS_FILL_STRONG();
+    visuals.widgets.inactive.bg_fill = SCROLL_THUMB();
+    visuals.widgets.inactive.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER());
 
     visuals.widgets.hovered.corner_radius = r;
-    visuals.widgets.hovered.weak_bg_fill = GLASS_FILL_HOVER;
-    visuals.widgets.hovered.bg_fill = GLASS_FILL_SELECTED;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER_BRIGHT);
+    visuals.widgets.hovered.weak_bg_fill = GLASS_FILL_HOVER();
+    visuals.widgets.hovered.bg_fill = GLASS_FILL_SELECTED();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(0.8_f32, GLASS_BORDER_BRIGHT());
 
     visuals.widgets.active.corner_radius = r;
-    visuals.widgets.active.weak_bg_fill = GLASS_FILL_ACTIVE;
-    visuals.widgets.active.bg_fill = ACCENT_PILL_BG;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.active.weak_bg_fill = GLASS_FILL_ACTIVE();
+    visuals.widgets.active.bg_fill = ACCENT_PILL_BG();
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, PURPLE());
 
     visuals.widgets.open.corner_radius = r;
-    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG;
-    visuals.widgets.open.bg_fill = GLASS_FILL_STRONG;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG();
+    visuals.widgets.open.bg_fill = GLASS_FILL_STRONG();
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, PURPLE());
 
-    visuals.selection.bg_fill = SELECTION_BG;
-    visuals.selection.stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.selection.bg_fill = SELECTION_BG();
+    visuals.selection.stroke = Stroke::new(1.0_f32, PURPLE());
 
     // Pin Dark theme regardless of OS Light/Dark mode so egui never falls back to light #E6E6E6 widgets.
     ctx.set_theme(egui::Theme::Dark);
@@ -331,6 +378,9 @@ impl ThemePreset {
     }
 
     pub fn palette(self) -> (Color32, Color32, Color32) {
+        if crate::vscode_theme::is_active() {
+            return (BG_BASE(), ACCENT_PILL_BG(), BLUE());
+        }
         match self {
             Self::Twilight => (
                 Color32::from_rgb(0x10, 0x12, 0x21),
@@ -351,6 +401,9 @@ impl ThemePreset {
     }
 
     pub fn panel_color(self) -> Color32 {
+        if crate::vscode_theme::is_active() {
+            return DARK_PANEL_SOLID();
+        }
         match self {
             Self::Twilight => Color32::from_rgb(0x17, 0x19, 0x2B),
             Self::Lagoon => Color32::from_rgb(0x11, 0x23, 0x2F),
@@ -359,6 +412,9 @@ impl ThemePreset {
     }
 
     pub fn border_color(self) -> Color32 {
+        if crate::vscode_theme::is_active() {
+            return GLASS_BORDER();
+        }
         match self {
             Self::Twilight => Color32::from_rgb(0x2B, 0x30, 0x48),
             Self::Lagoon => Color32::from_rgb(0x20, 0x39, 0x45),
@@ -367,6 +423,9 @@ impl ThemePreset {
     }
 
     pub fn accent_color(self) -> Color32 {
+        if crate::vscode_theme::is_active() {
+            return ACCENT_PILL_BG();
+        }
         match self {
             Self::Twilight => Color32::from_rgb(0x69, 0x48, 0xE5),
             Self::Lagoon => Color32::from_rgb(0x02, 0x7A, 0x80),
@@ -375,6 +434,9 @@ impl ThemePreset {
     }
 
     pub fn purple_color(self) -> Color32 {
+        if crate::vscode_theme::is_active() {
+            return PURPLE();
+        }
         match self {
             Self::Twilight => Color32::from_rgb(0xB3, 0x9A, 0xFF),
             Self::Lagoon => Color32::from_rgb(0x55, 0xE3, 0xD8),
@@ -387,6 +449,9 @@ impl ThemePreset {
     }
 
     pub fn warn_color(self) -> Color32 {
+        if crate::vscode_theme::is_active() {
+            return WARNING();
+        }
         match self {
             Self::Twilight => Color32::from_rgb(0xF5, 0xBD, 0x6C),
             Self::Lagoon => Color32::from_rgb(0xF0, 0xC6, 0x74),
@@ -397,6 +462,7 @@ impl ThemePreset {
 
 /// Re-applies egui's theme visuals with the selected Figma Make preset tokens.
 pub fn apply_theme_preset(ctx: &egui::Context, preset: ThemePreset) {
+    crate::vscode_theme::deactivate();
     let (base, accent, _end) = preset.palette();
     let panel = preset.panel_color();
     let border = preset.border_color();
@@ -410,18 +476,18 @@ pub fn apply_theme_preset(ctx: &egui::Context, preset: ThemePreset) {
     visuals.window_fill = panel;
     visuals.extreme_bg_color = base;
     visuals.faint_bg_color = rgba(panel.r(), panel.g(), panel.b(), 238);
-    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.override_text_color = Some(TEXT_PRIMARY());
     visuals.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
-    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_BORDER_BRIGHT);
+    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_BORDER_BRIGHT());
 
     let r = CornerRadius::same(RADIUS_CHIP);
     visuals.widgets.noninteractive.corner_radius = r;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(0.8_f32, border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY());
 
     visuals.widgets.inactive.corner_radius = r;
     visuals.widgets.inactive.weak_bg_fill = rgba(panel.r().saturating_add(10), panel.g().saturating_add(10), panel.b().saturating_add(16), 240);
-    visuals.widgets.inactive.bg_fill = SCROLL_THUMB;
+    visuals.widgets.inactive.bg_fill = SCROLL_THUMB();
     visuals.widgets.inactive.bg_stroke = Stroke::new(0.8_f32, border);
 
     visuals.widgets.hovered.corner_radius = r;
@@ -435,7 +501,7 @@ pub fn apply_theme_preset(ctx: &egui::Context, preset: ThemePreset) {
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, purple);
 
     visuals.widgets.open.corner_radius = r;
-    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG;
+    visuals.widgets.open.weak_bg_fill = GLASS_FILL_STRONG();
     visuals.widgets.open.bg_fill = panel;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, purple);
 
@@ -820,6 +886,10 @@ pub fn paint_backdrop_preset(
     rect: Rect,
     preset: ThemePreset,
 ) {
+    if crate::vscode_theme::is_active() {
+        painter.rect_filled(rect, 0.0, BG_BASE());
+        return;
+    }
     let (base, g1, g2) = preset.palette();
     painter.rect_filled(rect, 0.0, base);
     let mut guard = BACKDROP_TEX.lock().unwrap();
@@ -866,12 +936,12 @@ mod tests {
 
     #[test]
     fn key_token_pairs_meet_wcag_aa() {
-        assert!(contrast_ratio(TEXT_PRIMARY, DARK_PANEL_SOLID) >= 4.5);
-        assert!(contrast_ratio(ACCENT_PILL_TEXT, ACCENT_PILL_BG) >= 4.5);
-        assert!(contrast_ratio(SUCCESS_DARK_TEXT, SUCCESS) >= 4.5);
-        assert!(contrast_ratio(SUCCESS, DARK_PANEL_SOLID) >= 4.5);
-        assert!(contrast_ratio(WARNING, DARK_PANEL_SOLID) >= 4.5);
-        assert!(contrast_ratio(REMOVED, DARK_PANEL_SOLID) >= 4.5);
-        assert!(contrast_ratio(TEXT_PRIMARY, BG_BASE) >= 4.5);
+        assert!(contrast_ratio(TEXT_PRIMARY(), DARK_PANEL_SOLID()) >= 4.5);
+        assert!(contrast_ratio(ACCENT_PILL_TEXT(), ACCENT_PILL_BG()) >= 4.5);
+        assert!(contrast_ratio(SUCCESS_DARK_TEXT, SUCCESS()) >= 4.5);
+        assert!(contrast_ratio(SUCCESS(), DARK_PANEL_SOLID()) >= 4.5);
+        assert!(contrast_ratio(WARNING(), DARK_PANEL_SOLID()) >= 4.5);
+        assert!(contrast_ratio(REMOVED(), DARK_PANEL_SOLID()) >= 4.5);
+        assert!(contrast_ratio(TEXT_PRIMARY(), BG_BASE()) >= 4.5);
     }
 }

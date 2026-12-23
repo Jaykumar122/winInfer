@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace wininfer::cuda {
 
@@ -156,9 +157,9 @@ public:
     // Cap at 2560 MiB on 4 GB WDDM GPUs (e.g. GTX 1650) so Windows DWM does not OOM.
     static constexpr u64 kDefaultWddmVramCapBytes = 2560ULL * 1024ULL * 1024ULL;
     static constexpr u64 kWddmSafetyReserveBytes = 256ULL * 1024ULL * 1024ULL;
-    static constexpr u32 kScratchMaxXFloats = 32u * 8192u;   // 1 MiB
-    static constexpr u32 kScratchMaxYFloats = 8u * 262144u;  // 8 MiB
-    static constexpr u32 kMaxBatchGemmM = 8u;
+    static constexpr u32 kScratchMaxXFloats = 256u * 8192u;   // 8 MiB (covers M=256 prefill @ K=8192)
+    static constexpr u32 kScratchMaxYFloats = 256u * 12288u;  // 12 MiB (covers M=256 prefill @ N=12288)
+    static constexpr u32 kMaxBatchGemmM = 256u;
 
     CudaBackend() = default;
     ~CudaBackend();
@@ -176,6 +177,7 @@ public:
     Status refresh_vram_info();
 
     u64 vram_budget_bytes() const noexcept { return device_info_.budget_vram_bytes; }
+    u64 query_free_vram_bytes() const noexcept;
     u64 vram_allocated_bytes() const noexcept {
         return vram_allocated_bytes_.load(std::memory_order_acquire);
     }
@@ -243,6 +245,28 @@ public:
                                     u32 rows,
                                     u32 cols);
 
+    // Fused resident Q/K/V batch GEMM: one H2D, three GEMMs, one D2H + single sync
+    // (eliminates 2/3 of WDDM round-trips per full-attention layer).
+    Status gemm_qkv_resident_batch_async(const VramAllocation& q_vram, u32 q_type, u32 q_rows,
+                                         const VramAllocation& k_vram, u32 k_type, u32 k_rows,
+                                         const VramAllocation& v_vram, u32 v_type, u32 v_rows,
+                                         const f32* host_X_flat,
+                                         u32 batch_m,
+                                         u32 cols);
+    Status gemm_qkv_resident_batch_finish(f32* host_q_out, u32 q_rows,
+                                          f32* host_k_out, u32 k_rows,
+                                          f32* host_v_out, u32 v_rows,
+                                          u32 batch_m);
+    Status gemm_qkv_resident_batch_sync(const VramAllocation& q_vram, u32 q_type, u32 q_rows,
+                                        const VramAllocation& k_vram, u32 k_type, u32 k_rows,
+                                        const VramAllocation& v_vram, u32 v_type, u32 v_rows,
+                                        const f32* host_X_flat,
+                                        f32* host_q_out,
+                                        f32* host_k_out,
+                                        f32* host_v_out,
+                                        u32 batch_m,
+                                        u32 cols);
+
     // Fused Hyper-Connection mix: [down -> silu_scale(+inject) -> up -> gated_sum] in one GPU sync.
     // Input: host_xn [hc * hs]. Output: host_layer_in [hs], optional host_inject [hc].
     Status hc_mix_fused_sync(const VramAllocation& down_vram,
@@ -257,8 +281,20 @@ public:
                              u32 hs,
                              u32 lr);
 
+    // Fused MTP eh_proj (W_e*e + W_h*h) in one H2D, two GEMMs, broadcast-add, one D2H + sync.
+    Status gemm_eh_pair_sync(const VramAllocation& we_vram,
+                             const VramAllocation& wh_vram,
+                             u32 q_type,
+                             const f32* host_e_norm,
+                             const f32* host_h_norm_batch,
+                             f32* host_out_batch,
+                             u32 batch_m,
+                             u32 hc,
+                             u32 hs);
+
     // Batched fused Hyper-Connection mix (Campaign E2): one H2D, per-token fused kernels on
-    // stream, one D2H + single synchronize for batch_m <= 4.
+    // stream, one D2H + single synchronize. When norm_vram is provided, host_xn_batch is raw
+    // unnormalized streams_batch and RMSNorm runs on GPU inside the same launch/graph.
     Status hc_mix_fused_batch_sync(const VramAllocation& down_vram,
                                    u32 down_type_id,
                                    const VramAllocation& up_vram,
@@ -270,7 +306,9 @@ public:
                                    u32 batch_m,
                                    u32 hc,
                                    u32 hs,
-                                   u32 lr);
+                                   u32 lr,
+                                   const VramAllocation* norm_vram = nullptr,
+                                   f32 rms_norm_eps = 1e-6f);
 
     // Asynchronous GPU shared-expert execution (gate+up -> SwiGLU -> down -> D2H)
     // Designed to overlap concurrently behind CPU routed-expert execution.
@@ -284,6 +322,9 @@ public:
                                      const VramAllocation& down_vram, u32 down_type,
                                      const f32* host_input_batch, u32 batch_m, u32 hs, u32 sh_inter);
     Status shared_expert_batch_finish(f32* host_out_batch, u32 batch_m, u32 hs);
+    // Records an event on the backend stream right after shared_expert_batch_async so a
+    // secondary offload compute stream can overlap DMA while waiting on shared expert SMs.
+    void* record_shared_event() noexcept;
 
     // Sparse-indexer F32 GEMM: S_out[m, t] = dot(Q_sum[m], K_idx[t])
     // Q_sum is [batch_m, head_dim], K_idx is [seq_len, head_dim], S_out is [batch_m, seq_len].
@@ -313,13 +354,39 @@ private:
     CudaDeviceInfo device_info_{};
     void* stream_ = nullptr;
     void* sync_event_ = nullptr;
+    void* shared_event_ = nullptr;
     VramAllocation d_x_scratch_{};
     VramAllocation d_y_scratch_{};
+    VramAllocation d_hc_xn_scratch_{};
     VramAllocation d_idx_q_{};
     VramAllocation d_idx_k_{};
     VramAllocation d_idx_s_{};
     PinnedAllocation h_pinned_x_{};
     PinnedAllocation h_pinned_y_{};
+    struct SharedGraphEntry {
+        const void* gate = nullptr;
+        const void* up = nullptr;
+        const void* down = nullptr;
+        u32 hs = 0;
+        u32 sh_inter = 0;
+        u32 batch_m = 0;
+        void* exec = nullptr;
+    };
+    std::vector<SharedGraphEntry> shared_batch_graphs_;
+    struct HcGraphEntry {
+        const void* down = nullptr;
+        const void* up = nullptr;
+        const void* norm = nullptr;
+        u32 down_type = 0;
+        u32 up_type = 0;
+        u32 hs = 0;
+        u32 hc = 0;
+        u32 lr = 0;
+        u32 batch_m = 0;
+        bool has_inject = false;
+        void* exec = nullptr;
+    };
+    std::vector<HcGraphEntry> hc_batch_graphs_;
     std::atomic<u64> vram_allocated_bytes_{0};
     std::atomic<u64> pcie_h2d_bytes_{0};
     std::atomic<u64> pcie_d2h_bytes_{0};

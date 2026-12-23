@@ -43,6 +43,12 @@ pub struct ChatRequest {
     pub stream: bool,
     #[serde(default)]
     pub enable_thinking: bool,
+    #[serde(default)]
+    pub repeat_penalty: Option<f32>,
+    #[serde(default)]
+    pub presence_penalty: Option<f32>,
+    #[serde(default)]
+    pub repeat_last_n: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

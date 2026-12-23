@@ -109,6 +109,15 @@ Qwen4Config parse_config_from_lookup(LookupFn&& lookup) {
     if (auto v = lookup_arch_uint(lookup, prefixes, {"block_count"})) {
         cfg.num_hidden_layers = static_cast<u32>(*v);
     }
+    // llama.cpp-style GGUFs that embed the MTP layer count it in block_count
+    // (`nextn_predict_layers` trailing blocks). Those are draft layers, not decoder layers.
+    if (auto v = lookup_arch_uint(lookup, prefixes, {"nextn_predict_layers"})) {
+        const u32 nextn = static_cast<u32>(*v);
+        if (nextn > 0 && nextn < cfg.num_hidden_layers) {
+            cfg.num_hidden_layers -= nextn;
+            cfg.embedded_mtp_layers = nextn;
+        }
+    }
     if (auto v = lookup_arch_uint(lookup, prefixes, {"full_attention_interval"})) {
         cfg.full_attention_interval = static_cast<u32>(*v);
     }

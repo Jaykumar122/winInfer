@@ -103,6 +103,36 @@ impl AgentToolCall {
     }
 }
 
+fn find_known_tool_json(
+    response: &str,
+    known_tools: &[&str],
+) -> Result<Option<serde_json::Value>, String> {
+    let mut found = None;
+    for (idx, _) in response.match_indices('{') {
+        let Some(Ok(value)) = serde_json::Deserializer::from_str(&response[idx..])
+            .into_iter::<serde_json::Value>()
+            .next()
+        else {
+            continue;
+        };
+        let is_known = value
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| known_tools.contains(&name))
+            && value
+                .get("arguments")
+                .and_then(serde_json::Value::as_object)
+                .is_some();
+        if is_known {
+            if found.is_some() {
+                return Err("Only one tool call is allowed per response".to_string());
+            }
+            found = Some(value);
+        }
+    }
+    Ok(found)
+}
+
 /// Read one explicit JSON tool request wrapped in `<tool_call>...</tool_call>`,
 /// or a bare `{"name": "<known_tool>", "arguments": {...}}` JSON object emitted
 /// by local models that omit the XML wrapper.
@@ -128,43 +158,65 @@ pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> 
         "git_stage",
         "git_commit",
     ];
+    // Fast path: raw XML `<write_file path="rel/path">...raw content...</write_file>`
+    // Avoids JSON escaping failures on large HTML/JS/code files and uses far fewer tokens.
+    if let Some(wf_start) = response.find("<write_file ") {
+        let after_tag = &response[wf_start + "<write_file ".len()..];
+        if let Some(gt_rel) = after_tag.find('>') {
+            let attrs = &after_tag[..gt_rel];
+            let path = attrs
+                .split_once("path=\"")
+                .and_then(|(_, rest)| rest.split_once('"').map(|(p, _)| p))
+                .or_else(|| {
+                    attrs
+                        .split_once("path='")
+                        .and_then(|(_, rest)| rest.split_once('\'').map(|(p, _)| p))
+                })
+                .map(|p| p.trim().to_string());
+            if let Some(path) = path.filter(|p| !p.is_empty()) {
+                let body_start = wf_start + "<write_file ".len() + gt_rel + 1;
+                if let Some(end_rel) = response[body_start..].find("</write_file>") {
+                    let raw = &response[body_start..body_start + end_rel];
+                    let content = raw
+                        .strip_prefix("\r\n")
+                        .or_else(|| raw.strip_prefix('\n'))
+                        .unwrap_or(raw)
+                        .to_string();
+                    return Ok(Some(AgentToolCall::CreateFile { path, content }));
+                }
+                return Err("Incomplete <write_file> block; reply was cut off before </write_file>".to_string());
+            }
+        }
+    }
+
     let value: serde_json::Value = if let Some(start) = response.find(OPEN) {
         let body_start = start + OPEN.len();
-        let Some(end_rel) = response[body_start..].find(CLOSE) else {
-            return Err("Incomplete tool call; expected </tool_call>".to_string());
-        };
-        if response[end_rel + body_start + CLOSE.len()..].contains(OPEN) {
-            return Err("Only one tool call is allowed per response".to_string());
+        let after_open = &response[body_start..];
+        let close_pos = [CLOSE, "</invoke>", "</code></invoke>", "</code>", "</function_call>"]
+            .iter()
+            .filter_map(|tag| after_open.find(tag))
+            .min();
+        if let Some(end_rel) = close_pos {
+            let after_close = &after_open[end_rel..];
+            let skip = [CLOSE, "</invoke>", "</code></invoke>", "</code>", "</function_call>"]
+                .iter()
+                .find(|tag| after_close.starts_with(*tag))
+                .map_or(0, |tag| tag.len());
+            if after_close[skip..].contains(OPEN) {
+                return Err("Only one tool call is allowed per response".to_string());
+            }
+            let slice = after_open[..end_rel].trim();
+            serde_json::from_str(slice).or_else(|e| {
+                find_known_tool_json(slice, KNOWN_TOOLS)?
+                    .ok_or_else(|| format!("Invalid tool-call JSON: {e}"))
+            })?
+        } else {
+            // Tolerate wrapper text or a missing closing tag around one complete tool object.
+            find_known_tool_json(after_open, KNOWN_TOOLS)?
+                .ok_or_else(|| "Incomplete tool call; expected </tool_call>".to_string())?
         }
-        serde_json::from_str(response[body_start..body_start + end_rel].trim())
-            .map_err(|e| format!("Invalid tool-call JSON: {e}"))?
     } else {
-        // Fallback: detect a bare JSON tool call matching one of our exact known tools.
-        let mut found: Option<serde_json::Value> = None;
-        for (idx, _) in response.match_indices('{') {
-            let slice = &response[idx..];
-            if !slice.contains("\"name\"") || !slice.contains("\"arguments\"") {
-                continue;
-            }
-            if let Some(Ok(val)) = serde_json::Deserializer::from_str(slice)
-                .into_iter::<serde_json::Value>()
-                .next()
-            {
-                let is_known = val
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|n| KNOWN_TOOLS.contains(&n))
-                    && val
-                        .get("arguments")
-                        .and_then(serde_json::Value::as_object)
-                        .is_some();
-                if is_known {
-                    found = Some(val);
-                    break;
-                }
-            }
-        }
-        match found {
+        match find_known_tool_json(response, KNOWN_TOOLS)? {
             Some(v) => v,
             None => return Ok(None),
         }
@@ -455,6 +507,19 @@ mod tests {
         )
         .is_err());
         assert!(parse_tool_call("<tool_call>{").is_err());
+        assert_eq!(
+            parse_tool_call(
+                "<tool_call>toolu_local\n{\"name\":\"create_dir\",\"arguments\":{\"path\":\"assets\"}}</tool_call>"
+            )
+            .unwrap(),
+            Some(AgentToolCall::CreateDir {
+                path: "assets".to_string(),
+            })
+        );
+        assert!(parse_tool_call(
+            "prefix {\"name\":\"git_status\",\"arguments\":{}} then {\"name\":\"git_status\",\"arguments\":{}}"
+        )
+        .is_err());
     }
 
     #[test]
@@ -532,6 +597,31 @@ mod tests {
             parse_tool_call(r#"{"name": "example", "arguments": {"a": 1}}"#).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn parses_tool_call_with_mismatched_closing_tag() {
+        let resp = "<write_文件>\n</write_文件>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"pagoda-garden.html\",\"content\":\"<h1>Hi</h1>\"}}</code></invoke>";
+        assert_eq!(
+            parse_tool_call(resp).unwrap(),
+            Some(AgentToolCall::CreateFile {
+                path: "pagoda-garden.html".to_string(),
+                content: "<h1>Hi</h1>".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_raw_write_file_tag_with_html() {
+        let resp = "Creating garden.\n<write_file path=\"garden.html\">\n<!DOCTYPE html>\n<html><script>console.log(\"hi\");</script></html>\n</write_file>";
+        assert_eq!(
+            parse_tool_call(resp).unwrap(),
+            Some(AgentToolCall::CreateFile {
+                path: "garden.html".to_string(),
+                content: "<!DOCTYPE html>\n<html><script>console.log(\"hi\");</script></html>\n".to_string(),
+            })
+        );
+        assert!(parse_tool_call("<write_file path=\"a.html\"><div>cut off").is_err());
     }
 
     #[test]

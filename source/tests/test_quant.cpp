@@ -58,7 +58,7 @@ void test_quant_traits_and_unsupported() {
     std::array<f32, 256> dummy_x{};
 
     const GGMLType unsupported[] = {
-        GGMLType::Q2_K, GGMLType::Q3_K, GGMLType::IQ2_XXS, GGMLType::I8, static_cast<GGMLType>(999)
+        GGMLType::IQ3_S, GGMLType::IQ3_XXS, GGMLType::IQ2_XXS, GGMLType::I8, static_cast<GGMLType>(999)
     };
     for (GGMLType t : unsupported) {
         const Status st = dequantize_row_to_f32(t, dummy_src.data(), dummy_dst.data(), 256);

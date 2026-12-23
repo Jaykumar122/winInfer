@@ -19,6 +19,10 @@ inline constexpr u32 kGGMLTypeQ4_K   = 12;
 inline constexpr u32 kGGMLTypeQ6_K   = 14;
 inline constexpr u32 kGGMLTypeIQ4_NL = 20;
 inline constexpr u32 kGGMLTypeBF16   = 30;
+inline constexpr u32 kGGMLTypeQ5_0   = 6;
+inline constexpr u32 kGGMLTypeQ5_1   = 7;
+inline constexpr u32 kGGMLTypeQ5_K   = 13;
+inline constexpr u32 kGGMLTypeIQ4_XS = 23;
 
 inline constexpr u64 kQK4_0   = 32;
 inline constexpr u64 kQK8_0   = 32;
@@ -91,6 +95,38 @@ struct BlockIQ4_NL {
     u8 qs[kQK4_NL / 2]; // 16 bytes = 32 4-bit indices
 };
 static_assert(sizeof(BlockIQ4_NL) == 18, "BlockIQ4_NL must be 18 bytes");
+
+struct BlockQ5_0 {
+    u16 d;       // fp16 scale
+    u8 qh[4];    // 32 high bits (bit j -> element j)
+    u8 qs[16];   // low 4 bits: elements j (lo nibble) and j+16 (hi nibble)
+};
+static_assert(sizeof(BlockQ5_0) == 22, "BlockQ5_0 must be 22 bytes");
+
+struct BlockQ5_1 {
+    u16 d;       // fp16 scale
+    u16 m;       // fp16 min
+    u8 qh[4];
+    u8 qs[16];
+};
+static_assert(sizeof(BlockQ5_1) == 24, "BlockQ5_1 must be 24 bytes");
+
+struct BlockQ5_K {
+    u16 d;              // fp16 super-block scale
+    u16 dmin;           // fp16 super-block min
+    u8 scales[12];      // packed 6-bit scales and mins (same packing as Q4_K)
+    u8 qh[kQK_K / 8];   // 32 bytes: 5th bit of each quant
+    u8 qs[kQK_K / 2];   // 128 bytes: low 4 bits
+};
+static_assert(sizeof(BlockQ5_K) == 176, "BlockQ5_K must be 176 bytes");
+
+struct BlockIQ4_XS {
+    u16 d;                 // fp16 super-block scale
+    u16 scales_h;          // high 2 bits of the 8 sub-block 6-bit scales
+    u8 scales_l[kQK_K / 64]; // 4 bytes: low 4 bits of the 8 sub-block scales
+    u8 qs[kQK_K / 2];      // 128 bytes: 4-bit indices into the non-linear IQ4 table
+};
+static_assert(sizeof(BlockIQ4_XS) == 136, "BlockIQ4_XS must be 136 bytes");
 
 inline constexpr std::array<i8, 16> kValuesIQ4NL = {
     -127, -104, -83, -65, -49, -35, -22, -10,
@@ -174,6 +210,10 @@ inline u64 ggml_row_bytes(u32 ggml_type_id, u64 cols) noexcept {
         case kGGMLTypeQ4_K:   return (cols / kQK_K) * sizeof(BlockQ4_K);
         case kGGMLTypeQ6_K:   return (cols / kQK_K) * sizeof(BlockQ6_K);
         case kGGMLTypeIQ4_NL: return (cols / kQK4_NL) * sizeof(BlockIQ4_NL);
+        case kGGMLTypeQ5_0:   return (cols / 32) * sizeof(BlockQ5_0);
+        case kGGMLTypeQ5_1:   return (cols / 32) * sizeof(BlockQ5_1);
+        case kGGMLTypeQ5_K:   return (cols / kQK_K) * sizeof(BlockQ5_K);
+        case kGGMLTypeIQ4_XS: return (cols / kQK_K) * sizeof(BlockIQ4_XS);
         default:              return 0;
     }
 }

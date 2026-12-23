@@ -50,7 +50,7 @@ pub enum ExtDetailTab {
     Changelog,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtAction {
     None,
     OpenDevTools,
@@ -61,6 +61,8 @@ pub enum ExtAction {
     OpenSearch,
     OpenGit,
     OpenAgentFocus,
+    /// Apply a VS Code color theme contributed by an installed extension (`ext_id|label`).
+    ApplyVsxTheme(String),
 }
 
 #[derive(Debug, Clone)]
@@ -153,11 +155,9 @@ impl ExtensionsState {
     pub fn new(workspace_root: &Path) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut catalog = builtin_catalog();
-        let state_dir = if workspace_root.join("Cargo.toml").exists() {
-            workspace_root.to_path_buf()
-        } else {
-            PathBuf::from(r"D:\WinInfer\editor")
-        };
+        // Extensions are user-level (shared by every workspace and window), like VS Code/Kiro.
+        let _ = workspace_root;
+        let state_dir = crate::settings::ide_home();
         let state_path = state_dir.join(".extensions.state");
         let local_dir = state_dir.join("extensions");
 
@@ -603,11 +603,11 @@ pub fn parse_manifest(raw: &str) -> Option<Extension> {
 
 fn ext_badge_color(cat: ExtCategory, preset: ThemePreset) -> egui::Color32 {
     match cat {
-        ExtCategory::Languages => theme::SYN_NUMBER,
+        ExtCategory::Languages => theme::SYN_NUMBER(),
         ExtCategory::AiAgents => preset.purple_color(),
-        ExtCategory::Themes => theme::SYN_KEYWORD,
-        ExtCategory::Tools => theme::SYN_FUNCTION,
-        ExtCategory::Git => theme::WARNING,
+        ExtCategory::Themes => theme::SYN_KEYWORD(),
+        ExtCategory::Tools => theme::SYN_FUNCTION(),
+        ExtCategory::Git => theme::WARNING(),
     }
 }
 
@@ -627,7 +627,7 @@ pub fn render_extensions_sidebar(
         ui.label(
             RichText::new("EXTENSIONS")
                 .font(theme::ui_font(10.0))
-                .color(theme::TEXT_MUTED),
+                .color(theme::TEXT_MUTED()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
@@ -638,7 +638,7 @@ pub fn render_extensions_sidebar(
                             .font(theme::ui_font(9.5))
                             .color(preset.purple_color()),
                     )
-                    .fill(theme::GLASS_FILL_HOVER)
+                    .fill(theme::GLASS_FILL_HOVER())
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(4)),
                 )
@@ -656,15 +656,15 @@ pub fn render_extensions_sidebar(
                         RichText::new("+ .vsix")
                             .font(theme::ui_font(9.5))
                             .color(if state.show_vsix_input {
-                                theme::ACCENT_PILL_TEXT
+                                theme::ACCENT_PILL_TEXT()
                             } else {
-                                theme::SUCCESS
+                                theme::SUCCESS()
                             }),
                     )
                     .fill(if state.show_vsix_input {
                         preset.accent_color()
                     } else {
-                        theme::GLASS_FILL_HOVER
+                        theme::GLASS_FILL_HOVER()
                     })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(4)),
@@ -679,7 +679,7 @@ pub fn render_extensions_sidebar(
                     egui::Button::new(
                         RichText::new("Reload")
                             .font(theme::ui_font(9.5))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     )
                     .fill(egui::Color32::TRANSPARENT)
                     .stroke(Stroke::NONE),
@@ -696,8 +696,8 @@ pub fn render_extensions_sidebar(
     if state.show_vsix_input {
         ui.add_space(4.0);
         egui::Frame::new()
-            .fill(theme::DARK_CODE_BOX)
-            .stroke(Stroke::new(0.8_f32, theme::SUCCESS))
+            .fill(theme::DARK_CODE_BOX())
+            .stroke(Stroke::new(0.8_f32, theme::SUCCESS()))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(6, 5))
             .show(ui, |ui| {
@@ -706,7 +706,7 @@ pub fn render_extensions_sidebar(
                         TextEdit::singleline(&mut state.vsix_path_input)
                             .frame(false)
                             .font(theme::code_font(10.0))
-                            .text_color(theme::TEXT_PRIMARY)
+                            .text_color(theme::TEXT_PRIMARY())
                             .desired_width((ui.available_width() - 52.0).max(60.0))
                             .hint_text("Path to .vsix file..."),
                     );
@@ -724,23 +724,23 @@ pub fn render_extensions_sidebar(
     // VS Code-style Search Extensions input (Enter searches Open VSX live!)
     let mut trigger_online_search = false;
     egui::Frame::new()
-        .fill(theme::DARK_CODE_BOX)
+        .fill(theme::DARK_CODE_BOX())
         .stroke(Stroke::new(0.8_f32, preset.border_color()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                draw_icon(ui, Icon::Search, 11.0, theme::TEXT_MUTED);
+                draw_icon(ui, Icon::Search, 11.0, theme::TEXT_MUTED());
                 let te = ui.add(
                     TextEdit::singleline(&mut state.query)
                         .frame(false)
                         .font(theme::ui_font(11.0))
-                        .text_color(theme::TEXT_PRIMARY)
+                        .text_color(theme::TEXT_PRIMARY())
                         .desired_width((ui.available_width() - 48.0).max(60.0))
                         .hint_text(
                             RichText::new("Search Open VSX / local...")
                                 .font(theme::ui_font(10.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::TEXT_DIM()),
                         ),
                 );
                 if (te.has_focus() || te.lost_focus())
@@ -753,7 +753,7 @@ pub fn render_extensions_sidebar(
                         egui::Button::new(
                             RichText::new(if state.market_busy { "..." } else { "Web" })
                                 .font(theme::ui_font(9.5))
-                                .color(theme::ACCENT_PILL_TEXT),
+                                .color(theme::ACCENT_PILL_TEXT()),
                         )
                         .fill(preset.accent_color())
                         .stroke(Stroke::NONE)
@@ -779,15 +779,15 @@ pub fn render_extensions_sidebar(
                         RichText::new(short)
                             .font(theme::ui_font(9.0))
                             .color(if act {
-                                theme::ACCENT_PILL_TEXT
+                                theme::ACCENT_PILL_TEXT()
                             } else {
-                                theme::TEXT_DIM
+                                theme::TEXT_DIM()
                             }),
                     )
                     .fill(if act {
                         preset.purple_color()
                     } else {
-                        theme::GLASS_FILL
+                        theme::GLASS_FILL()
                     })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(4)),
@@ -807,7 +807,7 @@ pub fn render_extensions_sidebar(
         ui.label(
             RichText::new(&state.market_status)
                 .font(theme::code_font(9.0))
-                .color(theme::TEXT_MUTED),
+                .color(theme::TEXT_MUTED()),
         );
     }
 
@@ -828,15 +828,15 @@ pub fn render_extensions_sidebar(
                         RichText::new(lbl)
                             .font(theme::ui_font(10.0))
                             .color(if active {
-                                theme::ACCENT_PILL_TEXT
+                                theme::ACCENT_PILL_TEXT()
                             } else {
-                                theme::TEXT_MUTED
+                                theme::TEXT_MUTED()
                             }),
                     )
                     .fill(if active {
                         preset.accent_color()
                     } else {
-                        theme::GLASS_FILL_HOVER
+                        theme::GLASS_FILL_HOVER()
                     })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(5)),
@@ -980,7 +980,7 @@ pub fn render_extensions_sidebar(
                     ui.label(
                         RichText::new("No local match — press Enter or Web to search Open VSX")
                             .font(theme::ui_font(10.5))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     );
                 });
             }
@@ -1035,13 +1035,13 @@ fn section_header(ui: &mut Ui, label: &str, open: bool) -> bool {
                     Icon::ChevronRight
                 },
                 10.0,
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
             );
             ui.label(
                 RichText::new(label)
                     .font(theme::ui_font(9.5))
                     .strong()
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::TEXT_MUTED()),
             );
         })
         .response
@@ -1070,9 +1070,9 @@ fn render_ext_row(
 ) -> (bool, RowBtn) {
     let mut btn = RowBtn::None;
     let fill = if selected {
-        theme::GLASS_FILL_SELECTED
+        theme::GLASS_FILL_SELECTED()
     } else {
-        theme::DARK_CODE_BOX
+        theme::DARK_CODE_BOX()
     };
     let border = if selected {
         Stroke::new(0.9_f32, preset.purple_color())
@@ -1117,7 +1117,7 @@ fn render_ext_row(
                         Rect::from_center_size(ir.center(), egui::vec2(14.0, 14.0)),
                         ext.icon,
                         if installed && !enabled {
-                            theme::TEXT_DIM
+                            theme::TEXT_DIM()
                         } else {
                             badge_col
                         },
@@ -1131,15 +1131,15 @@ fn render_ext_row(
                             .font(theme::ui_font(11.0))
                             .strong()
                             .color(if installed && !enabled {
-                                theme::TEXT_MUTED
+                                theme::TEXT_MUTED()
                             } else {
-                                theme::TEXT_PRIMARY
+                                theme::TEXT_PRIMARY()
                             }),
                     );
                     ui.label(
                         RichText::new(&ext.description)
                             .font(theme::ui_font(9.5))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     );
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
@@ -1147,7 +1147,7 @@ fn render_ext_row(
                         ui.label(
                             RichText::new(format!("v{}", ext.version))
                                 .font(theme::code_font(9.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::TEXT_DIM()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
@@ -1157,7 +1157,7 @@ fn render_ext_row(
                                         egui::Button::new(
                                             RichText::new("Install")
                                                 .font(theme::ui_font(9.5))
-                                                .color(theme::ACCENT_PILL_TEXT),
+                                                .color(theme::ACCENT_PILL_TEXT()),
                                         )
                                         .fill(preset.accent_color())
                                         .stroke(Stroke::NONE)
@@ -1174,9 +1174,9 @@ fn render_ext_row(
                                             egui::Button::new(
                                                 RichText::new("Remove")
                                                     .font(theme::ui_font(9.0))
-                                                    .color(theme::REMOVED),
+                                                    .color(theme::REMOVED()),
                                             )
-                                            .fill(theme::GLASS_FILL_HOVER)
+                                            .fill(theme::GLASS_FILL_HOVER())
                                             .stroke(Stroke::NONE)
                                             .corner_radius(CornerRadius::same(4)),
                                         )
@@ -1190,12 +1190,12 @@ fn render_ext_row(
                                             RichText::new(if enabled { "Disable" } else { "Enable" })
                                                 .font(theme::ui_font(9.0))
                                                 .color(if enabled {
-                                                    theme::TEXT_MUTED
+                                                    theme::TEXT_MUTED()
                                                 } else {
-                                                    theme::SUCCESS
+                                                    theme::SUCCESS()
                                                 }),
                                         )
-                                        .fill(theme::GLASS_FILL_HOVER)
+                                        .fill(theme::GLASS_FILL_HOVER())
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(4)),
                                     )
@@ -1247,7 +1247,7 @@ pub fn render_extension_details_panel(
     let mut do_toggle = false;
 
     egui::Frame::new()
-        .fill(theme::DARK_CODE_BOX)
+        .fill(theme::DARK_CODE_BOX())
         .inner_margin(Margin::symmetric(24, 20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1285,7 +1285,7 @@ pub fn render_extension_details_panel(
                         RichText::new(&ext.name)
                             .font(theme::ui_font(19.0))
                             .strong()
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::TEXT_PRIMARY()),
                     );
                     // Clean wrapped metadata pills (never splits mid-badge)
                     ui.horizontal_wrapped(|ui| {
@@ -1309,14 +1309,14 @@ pub fn render_extension_details_panel(
                         }
                         for chip in meta_chips {
                             egui::Frame::new()
-                                .fill(theme::GLASS_FILL_HOVER)
+                                .fill(theme::GLASS_FILL_HOVER())
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(chip)
                                             .font(theme::code_font(10.0))
-                                            .color(theme::TEXT_MUTED),
+                                            .color(theme::TEXT_MUTED()),
                                     );
                                 });
                         }
@@ -1330,7 +1330,7 @@ pub fn render_extension_details_panel(
                                     egui::Button::new(
                                         RichText::new("Install")
                                             .font(theme::ui_font(11.5))
-                                            .color(theme::ACCENT_PILL_TEXT),
+                                            .color(theme::ACCENT_PILL_TEXT()),
                                     )
                                     .fill(preset.accent_color())
                                     .stroke(Stroke::NONE)
@@ -1346,9 +1346,9 @@ pub fn render_extension_details_panel(
                                     egui::Button::new(
                                         RichText::new(if enabled { "Disable" } else { "Enable" })
                                             .font(theme::ui_font(11.5))
-                                            .color(theme::TEXT_PRIMARY),
+                                            .color(theme::TEXT_PRIMARY()),
                                     )
-                                    .fill(theme::GLASS_FILL_STRONG)
+                                    .fill(theme::GLASS_FILL_STRONG())
                                     .stroke(Stroke::new(0.8_f32, preset.border_color()))
                                     .corner_radius(CornerRadius::same(5)),
                                 )
@@ -1362,9 +1362,9 @@ pub fn render_extension_details_panel(
                                         egui::Button::new(
                                             RichText::new("Uninstall")
                                                 .font(theme::ui_font(11.5))
-                                                .color(theme::REMOVED),
+                                                .color(theme::REMOVED()),
                                         )
-                                        .fill(theme::GLASS_FILL_STRONG)
+                                        .fill(theme::GLASS_FILL_STRONG())
                                         .stroke(Stroke::new(0.8_f32, preset.border_color()))
                                         .corner_radius(CornerRadius::same(5)),
                                     )
@@ -1380,7 +1380,7 @@ pub fn render_extension_details_panel(
                                         egui::Button::new(
                                             RichText::new("Open / Apply")
                                                 .font(theme::ui_font(11.5))
-                                                .color(theme::ACCENT_PILL_TEXT),
+                                                .color(theme::ACCENT_PILL_TEXT()),
                                         )
                                         .fill(preset.accent_color())
                                         .stroke(Stroke::NONE)
@@ -1393,6 +1393,37 @@ pub fn render_extension_details_panel(
                             if let Some(ref c) = ext.custom_command {
                                 if enabled && ui.button("Run Command").clicked() {
                                     custom_cmd = Some(c.clone());
+                                }
+                            }
+                            if enabled && !ext.contributed_themes.is_empty() {
+                                if ext.contributed_themes.len() == 1 {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Set Color Theme")
+                                                    .font(theme::ui_font(11.5))
+                                                    .color(theme::ACCENT_PILL_TEXT()),
+                                            )
+                                            .fill(preset.accent_color())
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(5)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = ExtAction::ApplyVsxTheme(format!(
+                                            "{}|{}",
+                                            ext.id, ext.contributed_themes[0]
+                                        ));
+                                    }
+                                } else {
+                                    ui.menu_button("Set Color Theme ▾", |ui| {
+                                        for th in &ext.contributed_themes {
+                                            if ui.button(th).clicked() {
+                                                action = ExtAction::ApplyVsxTheme(format!("{}|{}", ext.id, th));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
                                 }
                             }
                         }
@@ -1419,7 +1450,7 @@ pub fn render_extension_details_panel(
                                 .color(if act {
                                     preset.purple_color()
                                 } else {
-                                    theme::TEXT_MUTED
+                                    theme::TEXT_MUTED()
                                 }),
                         )
                         .sense(Sense::click()),
@@ -1442,7 +1473,7 @@ pub fn render_extension_details_panel(
                     egui::pos2(tab_row.response.rect.left(), ly),
                     egui::pos2(tab_row.response.rect.right(), ly),
                 ],
-                Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE),
+                Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE()),
             );
             if let Some(ar) = tab_row.inner {
                 ui.painter().line_segment(
@@ -1459,13 +1490,13 @@ pub fn render_extension_details_panel(
                         ui.label(
                             RichText::new(&ext.long_desc)
                                 .font(theme::ui_font(13.0))
-                                .color(theme::TEXT_BODY),
+                                .color(theme::TEXT_BODY()),
                         );
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new(format!("Category: {}", ext.category.label()))
                                 .font(theme::ui_font(11.5))
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::TEXT_MUTED()),
                         );
                     }
                     ExtDetailTab::Features => {
@@ -1484,15 +1515,15 @@ pub fn render_extension_details_panel(
                                     },
                                     13.0,
                                     if is_host_warning {
-                                        theme::WARNING
+                                        theme::WARNING()
                                     } else {
-                                        theme::SUCCESS
+                                        theme::SUCCESS()
                                     },
                                 );
                                 ui.label(
                                     RichText::new(f)
                                         .font(theme::ui_font(12.5))
-                                        .color(theme::TEXT_PRIMARY),
+                                        .color(theme::TEXT_PRIMARY()),
                                 );
                             });
                         }
@@ -1502,13 +1533,13 @@ pub fn render_extension_details_panel(
                                 RichText::new("THEMES")
                                     .font(theme::ui_font(10.0))
                                     .strong()
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::TEXT_MUTED()),
                             );
                             for t in &ext.contributed_themes {
                                 ui.label(
                                     RichText::new(format!("• {t}"))
                                         .font(theme::code_font(11.5))
-                                        .color(theme::TEXT_BODY),
+                                        .color(theme::TEXT_BODY()),
                                 );
                             }
                         }
@@ -1518,13 +1549,13 @@ pub fn render_extension_details_panel(
                                 RichText::new("LANGUAGES")
                                     .font(theme::ui_font(10.0))
                                     .strong()
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::TEXT_MUTED()),
                             );
                             for l in &ext.contributed_languages {
                                 ui.label(
                                     RichText::new(format!("• {l}"))
                                         .font(theme::code_font(11.5))
-                                        .color(theme::TEXT_BODY),
+                                        .color(theme::TEXT_BODY()),
                                 );
                             }
                         }
@@ -1533,7 +1564,7 @@ pub fn render_extension_details_panel(
                             ui.label(
                                 RichText::new(format!("SNIPPETS: {} pack(s)", ext.contributed_snippets))
                                     .font(theme::code_font(11.5))
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::TEXT_MUTED()),
                             );
                         }
                         if !ext.contributed_commands.is_empty() {
@@ -1542,13 +1573,13 @@ pub fn render_extension_details_panel(
                                 RichText::new("COMMANDS")
                                     .font(theme::ui_font(10.0))
                                     .strong()
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::TEXT_MUTED()),
                             );
                             for c in &ext.contributed_commands {
                                 ui.label(
                                     RichText::new(format!("• {c}"))
                                         .font(theme::code_font(11.5))
-                                        .color(theme::TEXT_BODY),
+                                        .color(theme::TEXT_BODY()),
                                 );
                             }
                         }
@@ -1557,7 +1588,7 @@ pub fn render_extension_details_panel(
                         ui.label(
                             RichText::new(&ext.changelog)
                                 .font(theme::code_font(12.0))
-                                .color(theme::TEXT_BODY),
+                                .color(theme::TEXT_BODY()),
                         );
                     }
                 });

@@ -20,6 +20,12 @@ pub struct LocalModelEntry {
     pub mtp_sidecar: Option<String>,
     pub compat: CompatBadge,
     pub fit: FitVerdict,
+    /// Human-readable reason when the model cannot run (unsupported formats, missing shards).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Bytes that must live in RAM (excludes the SSD-paged n-gram / PLE table).
+    #[serde(default)]
+    pub resident_bytes: u64,
 }
 
 /// Recursively scans `root` for `.gguf` files (ignoring `.part`), groups shards, attaches
@@ -61,15 +67,46 @@ pub fn scan_local_models(
             .and_then(|n| n.to_str())
             .unwrap_or(&key);
         let (role, _) = classify_gguf_file(first_name);
+        // Standalone n-gram (PLE) tables are data files for other builds, not models.
+        let role = if first_name.to_ascii_lowercase().contains("-ngram-") { "ngram" } else { role };
         let total_bytes: u64 = paths
             .iter()
             .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
             .sum();
 
         // Read metadata safely via wininfer-gguf (read-only mmap, zero mutation).
-        let (arch, quants) = inspect_gguf_header(&paths[0], first_name);
-        let compat = check_compat(caps, arch.as_deref(), &quants);
-        let fit = check_fit(total_bytes, total_ram_mib, free_ram_mib, context_tokens, caps);
+        let (arch, quants, embedded_mtp) = inspect_gguf_header(&paths[0], first_name);
+        let mut compat = check_compat(caps, arch.as_deref(), &quants);
+        let mut note: Option<String> = None;
+        // Formats the WinInfer kernels cannot execute make the model unrunnable.
+        let unsupported: Vec<&String> = quants.iter().filter(|q| !caps.supports_quant(q)).collect();
+        if !unsupported.is_empty() && (role == "model" || role == "shard") {
+            compat = CompatBadge::Unsupported;
+            note = Some(format!(
+                "Uses quantization formats WinInfer cannot run yet: {}. Pick a K-quant build (Q3_K_XL / Q4_K_S / Q4_K_M).",
+                unsupported.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        // Split GGUFs: every -0000N-of-0000M file must be present.
+        if let Some(expected) = split_count_from_name(first_name) {
+            if (paths.len() as u32) < expected {
+                compat = CompatBadge::Unsupported;
+                note = Some(format!(
+                    "Incomplete download: {} of {} files present. The missing file is usually the n-gram table (see the repo README).",
+                    paths.len(),
+                    expected
+                ));
+            }
+        }
+        // The n-gram table (per_layer_token_embd) is paged from SSD on demand, so it does not
+        // count against RAM.
+        let ple_bytes: u64 = paths
+            .iter()
+            .filter_map(|p| GgufModelSet::open(&[p]).ok())
+            .filter_map(|s| s.tensors.get("per_layer_token_embd.weight").map(|t| t.byte_size as u64))
+            .sum();
+        let resident_bytes = total_bytes.saturating_sub(ple_bytes);
+        let fit = check_fit(resident_bytes, total_ram_mib, free_ram_mib, context_tokens, caps);
         let folder_tag = parent
             .file_name()
             .and_then(|n| n.to_str())
@@ -80,9 +117,14 @@ pub fn scan_local_models(
             format!("{key} ({folder_tag})")
         };
         let mtp_sidecar = if role == "model" || role == "shard" {
-            mtp_by_dir
-                .get(&parent)
-                .map(|p| p.to_string_lossy().to_string())
+            if embedded_mtp {
+                // MTP (nextn) layer lives inside the model file itself (llama.cpp-style GGUF).
+                Some(paths[0].to_string_lossy().to_string())
+            } else {
+                mtp_by_dir
+                    .get(&parent)
+                    .map(|p| p.to_string_lossy().to_string())
+            }
         } else {
             None
         };
@@ -98,6 +140,8 @@ pub fn scan_local_models(
             mtp_sidecar,
             compat,
             fit,
+            note,
+            resident_bytes,
         });
     }
     // Prefer verified primary models first, then sidecars.
@@ -137,21 +181,34 @@ fn collect_gguf_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn inspect_gguf_header(path: &Path, filename: &str) -> (Option<String>, Vec<String>) {
+fn inspect_gguf_header(path: &Path, filename: &str) -> (Option<String>, Vec<String>, bool) {
     if let Ok(set) = GgufModelSet::open(&[path]) {
         let arch = (!set.arch.is_empty()).then_some(set.arch);
         let mut qset = BTreeSet::new();
         if let Some(q) = infer_quant_from_filename(filename) {
             qset.insert(q);
         }
-        for info in set.tensors.values().take(64) {
+        for info in set.tensors.values() {
             let label = format!("{:?}", info.dtype);
             if label != "Unknown" {
                 qset.insert(label);
             }
         }
-        return (arch, qset.into_iter().collect());
+        let embedded_mtp = set
+            .kv_u64
+            .iter()
+            .any(|(k, v)| k.ends_with(".nextn_predict_layers") && *v > 0)
+            && set.tensors.keys().any(|k| k.contains(".nextn."));
+        return (arch, qset.into_iter().collect(), embedded_mtp);
     }
     let q: Vec<String> = infer_quant_from_filename(filename).into_iter().collect();
-    (None, q)
+    (None, q, false)
+}
+
+/// Parses the `M` of `...-0000N-of-0000M.gguf`.
+fn split_count_from_name(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    let idx = lower.rfind("-of-")?;
+    let digits: String = lower[idx + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|n| *n > 1)
 }

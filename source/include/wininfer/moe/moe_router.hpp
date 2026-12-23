@@ -5,6 +5,7 @@
 #include "wininfer/core/types.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/cuda/cuda_backend.hpp"
+#include "wininfer/cuda/cuda_moe_offload.hpp"
 #include "wininfer/moe/expert_cache.hpp"
 #include "wininfer/moe/expert_predictor.hpp"
 
@@ -153,10 +154,14 @@ struct MoeWorkspace {
     ExpertPredictor* predictor = nullptr;
     ExpertCache* expert_cache = nullptr;
     cuda::CudaBackend* cuda_backend = nullptr;
+    cuda::GpuMoeOffload* gpu_moe_offload = nullptr;
     u32 layer_idx = 0;
     bool is_speculative = false;
     std::array<CachedExpertView, 16> cached_experts{};
     std::vector<f32> shared_gpu_out;
+    std::vector<f32> moe_gpu_out;
+    std::vector<cuda::MoeOffloadJob> gpu_offload_jobs;
+    std::vector<cuda::MoeOffloadAssign> gpu_offload_assigns;
 
     void init(u32 num_threads) {
         const u32 nt = (num_threads > 0u) ? num_threads : 1u;
