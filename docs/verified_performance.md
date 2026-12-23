@@ -1,5 +1,9 @@
 # Verified Inference Performance and IDE Footprint
 
+## Benchmark device
+
+The documented benchmark machine is a Windows 11 Lenovo Legion 5 with an AMD Ryzen 5 4600H (6 cores / 12 threads, Zen 2), 32 GB DDR4-3200, and an NVIDIA GTX 1650 Laptop GPU (4 GB GDDR6, SM 7.5, peak bandwidth `192.03 GB/s`). Campaign 070 observed discrete-only graphics mode, with the AMD integrated GPU unavailable to Windows. A design report recorded `3,296.75 MiB` free VRAM for its test setup; free VRAM varies with system load and is not a fixed device specification.
+
 ## Benchmark results
 
 The table below records the supplied comparison of the previous `task-1052` baseline with the newer `task-1408` / `task-1393` / `task-1351` results. These figures describe inference performance, not editor rendering or typing latency.
@@ -33,7 +37,7 @@ These are **inference** improvements. They do not establish that editor typing, 
 
 Campaign 070 measured `wininfer-ide.exe` at about **278.5 MB resident system RAM while idle**. Starting the IDE added about **75 MiB of dedicated GPU memory** on the measured GTX 1650 Vulkan setup. GPU memory is separate from system RAM.
 
-The idle IDE figure does **not** include the local model host and loaded model. Total system RAM during inference depends on the GGUF model and quantization, context/KV-cache size, and CPU/GPU offload settings; the checked measurements do not establish one total RAM requirement. See [`gpu_setup.md`](gpu_setup.md) and the [Campaign 070 report](../artifacts/campaign_070/WININFER_CAMPAIGN_070_REPORT.md) for the underlying IDE footprint measurements.
+The idle IDE figure does **not** include the local model host and loaded model. Total system RAM during inference depends on the GGUF model and quantization, context/KV-cache size, and CPU/GPU offload settings; the checked measurements do not establish one total RAM requirement. These IDE footprint measurements were recorded in Campaign 070.
 
 ## Provenance
 

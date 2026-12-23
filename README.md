@@ -50,6 +50,21 @@ graph TD
 5. **Decode and continue.** The chosen ID is checked for EOS and the token limit, converted back to a text piece, and streamed to the caller. If generation continues, the model evaluates that token to produce the next logits.
 6. **Optional speculative path.** When enabled for greedy generation, MTP or DFlash2 drafts candidate tokens. The target model verifies them; accepted tokens are committed and rejected state is rolled back.
 
+## Benchmark device
+
+The documented performance tests use this Windows 11 laptop configuration:
+
+| Component | Specification |
+| --- | --- |
+| Laptop | Lenovo Legion 5 |
+| CPU | AMD Ryzen 5 4600H, 6 cores / 12 threads (Zen 2) |
+| System RAM | 32 GB DDR4-3200 |
+| GPU | NVIDIA GTX 1650 Laptop, 4 GB GDDR6 (SM 7.5) |
+| GPU memory bandwidth | `192.03 GB/s` peak |
+| Graphics mode | Discrete-only in the Campaign 070 measurement; the AMD integrated GPU was not exposed to Windows |
+
+A GPU design report recorded `3,296.75 MiB` of free VRAM for its test setup. Free VRAM is a point-in-time measurement and changes with Windows, display, and other applications; it is not a fixed device specification.
+
 ## Performance and IDE memory
 
 The supplied comparison reports faster prefill and decode for the newer verified tasks. The figures below describe inference performance, not editor rendering or typing latency.
