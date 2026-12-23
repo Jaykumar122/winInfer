@@ -1,8 +1,0 @@
-﻿{
-    "ctx_8k3_moe_ms":  107385,
-    "policy":  "Single-barrier LPT work-stealing CPU batched for U\u003e=12, 4-row AVX2 for cnt==1, CPU fallback when not VRAM-resident",
-    "ctx_2k3_warm_moe_ms":  30775.3,
-    "ctx_16k_moe_ms":  211985,
-    "ctx_4k6_moe_ms":  61211.1,
-    "campaign":  "011"
-}

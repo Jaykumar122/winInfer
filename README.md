@@ -90,8 +90,8 @@ graph TD
 | `editor/` | Rust IDE, local host, and supporting workspace crates |
 | `rust_backend/` | Rust GGUF, quantization, and KV-cache backend |
 | `tools/` | Model inspection, download, and benchmark utilities |
-
-| `artifacts/`, `reports/` | Experimental results and validation records |
+| `docs/` | Technical setup and architecture notes |
+| `research/` | Optional research scripts; not required to build or run the runtime |
 
 ## Verify
 

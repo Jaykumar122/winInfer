@@ -1,9 +1,0 @@
-﻿{
-    "ctx_534_ple_batch1_vs_32":  {
-                                     "batch1_cold_tok_s":  18.665,
-                                     "batch32_warm_tok_s":  21.417,
-                                     "batch32_cold_tok_s":  19.706
-                                 },
-    "campaign":  "010",
-    "implementation":  "run_ple_layer_batch (batched read_rows_batch, parallel IQ4_NL dequant, gemm_tensor_ref, parallel RMSNorms, sequential 4-tap conv1d)"
-}

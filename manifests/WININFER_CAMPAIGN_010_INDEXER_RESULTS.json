@@ -1,6 +1,0 @@
-﻿{
-    "auto_backend_selection":  "Avx2 (5.3x faster than CUDA at 4.6K due to PCIe transfer overhead)",
-    "gqa_optimization":  "1-time unique block gather + KV-head-shared 8-Q-head loop (7.82x faster GQA at 4.6K)",
-    "campaign":  "010",
-    "algebraic_reduction":  "4x FLOP/bandwidth reduction via Q_sum = idx_scale * sum_{ih=0..3} idx_q[ih] (since indexer_kv_heads == 1)"
-}
