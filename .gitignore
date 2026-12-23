@@ -32,5 +32,6 @@ editor/extensions/vsx/
 models/hf/
 docs/shots/
 
-# Generated campaign prompts; keep source/docs and reports trackable
+# Generated campaign prompts and top-level report exports
 artifacts/campaign_*/prompt_*.txt
+/WININFER_CAMPAIGN_*_FINAL_REPORT.md
