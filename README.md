@@ -90,7 +90,7 @@ graph TD
 | `editor/` | Rust IDE, local host, and supporting workspace crates |
 | `rust_backend/` | Rust GGUF, quantization, and KV-cache backend |
 | `tools/` | Model inspection, download, and benchmark utilities |
-| `benchmarks/` | Reproducible benchmark inputs and summaries |
+
 | `artifacts/`, `reports/` | Experimental results and validation records |
 
 ## Verify
@@ -103,4 +103,4 @@ cargo test --manifest-path rust_backend/Cargo.toml
 
 ## Local data
 
-Build output, model weights, downloaded repositories, local IDE state, temporary experiments, and installed extension bundles are not part of the source release. See [`.gitignore`](.gitignore) for the exact exclusions.
+Model weights, downloaded repositories, generated build output, local IDE state, and temporary experiments are workstation data, not project source. Keep them outside version control when working locally.
