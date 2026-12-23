@@ -1,35 +1,60 @@
 <div align="center">
   <h1>WinInfer</h1>
-  <p><strong>A Windows-native inference runtime and local AI IDE.</strong></p>
-  <p>Run quantized Qwen4 GGUF models with a custom C++20 engine, optional CUDA acceleration, and a Rust desktop workspace.</p>
+  <p><strong>A Windows-native Qwen4 inference runtime and local AI IDE.</strong></p>
+  <p>Custom C++20 inference · optional CUDA · Rust desktop workspace</p>
   <p>
-    <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white">
-    <img alt="Runtime: C++20" src="https://img.shields.io/badge/runtime-C%2B%2B20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
-    <img alt="IDE: Rust" src="https://img.shields.io/badge/IDE-Rust-CE412B?style=for-the-badge&logo=rust&logoColor=white">
-    <img alt="CUDA: optional" src="https://img.shields.io/badge/CUDA-optional-76B900?style=for-the-badge&logo=nvidia&logoColor=white">
+    <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white">
+    <img alt="C++20" src="https://img.shields.io/badge/runtime-C%2B%2B20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
+    <img alt="Rust IDE" src="https://img.shields.io/badge/IDE-Rust-CE412B?style=for-the-badge&logo=rust&logoColor=white">
+    <img alt="Optional CUDA" src="https://img.shields.io/badge/CUDA-optional-76B900?style=for-the-badge&logo=nvidia&logoColor=white">
   </p>
-  <p><a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#project-map">Project map</a></p>
+  <p>GGUF in → prompt tokens → model inference → streamed text out</p>
 </div>
 
 ---
 
-> **Model weights are not included.** WinInfer loads GGUF files already available on your machine.
+> Model weights are not included. Use GGUF model files available on your machine.
 
-## Features
+## What’s included
 
-| Inference runtime | Local IDE |
+| Runtime | IDE |
 | --- | --- |
-| Custom GGUF loading and quantized kernels | Rust desktop app with a local model host |
-| AVX2/FMA CPU execution | Agent workspace tools with approval controls |
-| Optional CUDA and experimental backends | Model browser, syntax highlighting, and extensions |
-| Qwen4 attention, DeltaNet, MoE, and KV cache paths | Integrated terminal, editor, and Focus mode |
-| MTP speculative decoding | Mock mode for a quick start without model downloads |
+| GGUF BPE tokenizer and Qwen4 execution | Rust desktop application and local model host |
+| AVX2/FMA quantized CPU kernels | Agent tools, editor, syntax highlighting, and terminal |
+| Optional CUDA, KV cache tiers, and prefill batching | Model browser, extension support, and streaming chat |
+| Greedy, temperature, top-k, and top-p decoding | Mock mode for trying the UI without a model |
+| Optional MTP/DFlash2 speculative decoding | Local-first workflow on Windows |
+
+## Prompt processing and token generation
+
+The runtime turns a text request into model input, prefills that input into the context, then generates and decodes one token at a time. The IDE and CLI share the same GGUF tokenizer and inference engine.
+
+```mermaid
+graph TD
+    Input[CLI prompt or IDE messages] --> Template[ChatML formatting or raw prompt]
+    Template --> BPE[GGUF vocabulary and BPE merges]
+    BPE --> IDs[Prompt token IDs]
+    IDs --> Prefill[Chunked model prefill and KV context]
+    Prefill --> Logits[Next-token logits]
+    Logits --> Decode[Greedy or configured sampler]
+    Decode --> Token[Generated token ID]
+    Token --> Stop{EOS or token limit?}
+    Stop -->|No| Logits
+    Stop -->|Yes| Text[Decode token pieces and return text]
+```
+
+1. **Format the prompt.** The normal CLI path wraps a prompt in the Qwen ChatML user/assistant template. `--raw` skips this wrapper. The IDE host serializes message roles into ChatML; when thinking is disabled it adds an empty think block, and marks the prompt raw so the runtime does not wrap it a second time.
+2. **Tokenize from the model.** The BPE vocabulary, merge ranks, special-token IDs, and BOS/EOS IDs are loaded from GGUF metadata. Special strings such as `<|im_start|>` map directly to their token IDs; ordinary text is segmented and BPE-encoded. The runtime checks the prompt against the configured context length and limits generation to the remaining room.
+3. **Prefill the context.** Prompt IDs are evaluated in chunks (or sequentially, depending on prefill settings) to populate the model’s attention/KV state. Eligible requests can reuse an exact cached session prefix. The final prompt position produces the initial logits.
+4. **Choose the next token.** Greedy decoding selects the highest logit. With CLI `--sample`, the current CLI config uses temperature `0.7`, top-k `20`, and top-p `0.8`; the sampler applies the configured repetition/presence penalties before selecting from the remaining distribution.
+5. **Decode and continue.** The chosen ID is checked for EOS and the token limit, converted back to a text piece, and streamed to the caller. If generation continues, the model evaluates that token to produce the next logits.
+6. **Optional speculative path.** When enabled for greedy generation, MTP or DFlash2 drafts candidate tokens. The target model verifies them; accepted tokens are committed and rejected state is rolled back.
 
 ## Quick start
 
 ### Build the inference runtime
 
-**Requirements:** Windows x64, Visual Studio with the MSVC C++20 toolchain, CMake, Ninja, and optionally the CUDA Toolkit. Run these commands from a Developer PowerShell at the repository root:
+Requirements: Windows x64, Visual Studio with the MSVC C++20 toolchain, CMake, Ninja, and optionally the CUDA Toolkit. Run from a Developer PowerShell at the repository root:
 
 ```powershell
 cmake -S source -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -39,59 +64,26 @@ ctest --test-dir build/release --output-on-failure
 
 For a CPU-only build, add `-DWININFER_ENABLE_CUDA=OFF` to the configure command.
 
-### Launch the IDE
-
-Mock mode starts the editor without requiring a large local model:
-
-```powershell
-pwsh -File editor/scripts/run-dev.ps1 -Mock
-```
-
-See [`editor/README.md`](editor/README.md) for the IDE architecture, model setup, agent tools, terminal, and keyboard shortcuts.
-
 ### Run a model
-
-Point the CLI at local GGUF shards. Add the matching MTP sidecar if you want speculative decoding:
 
 ```powershell
 .\build\release\wininfer_cli.exe run `
   --model path\to\model-part-00001-of-00003.gguf `
   --model path\to\model-part-00002-of-00003.gguf `
   --model path\to\model-part-00003-of-00003.gguf `
-  --mtp path\to\mtp-model.gguf `
-  --mtp-drafts 2 `
-  --no-cuda `
-  --threads 6 `
-  --prompt "Write a Python function to add two numbers." `
-  --max-tokens 32
+  --prompt "Explain how token generation works." `
+  --max-tokens 128
 ```
 
-Use `wininfer_cli.exe --help` to see all commands. Runtime options include `--kv-cache-mode`, `--kv-compression`, `--moe-backend`, `--deltanet-backend`, `--indexer-backend`, and the `--*-stats` diagnostics.
+Generation is greedy by default; add `--sample` to use the CLI sampling configuration. Use `wininfer_cli.exe --help` for model, KV-cache, prefill, and backend options.
 
-## Architecture
+### Launch the IDE
 
-```mermaid
-graph TD
-    User --> IDE[WinInfer IDE]
-    IDE --> Host[wininfer-host]
-    Host --> CLI[wininfer_cli]
-    User --> CLI
-    CLI --> Runtime[C++20 inference runtime]
-    Runtime --> CPU[AVX2 and FMA CPU kernels]
-    Runtime --> CUDA[Optional CUDA backend]
-    Runtime --> KV[RAM and SSD-backed KV cache]
+Mock mode starts the editor without requiring model weights:
+
+```powershell
+pwsh -File editor/scripts/run-dev.ps1 -Mock
 ```
-
-## Project map
-
-| Path | Purpose |
-| --- | --- |
-| `source/` | C++20 runtime, CUDA kernels, CLI, headers, and CTest suite |
-| `editor/` | Rust IDE, local host, and supporting workspace crates |
-| `rust_backend/` | Rust GGUF, quantization, and KV-cache backend |
-| `tools/` | Model inspection, download, and benchmark utilities |
-| `docs/` | Technical setup and architecture notes |
-| `research/` | Optional research scripts; not required to build or run the runtime |
 
 ## Verify
 
@@ -101,6 +93,12 @@ cargo test --manifest-path editor/Cargo.toml --workspace
 cargo test --manifest-path rust_backend/Cargo.toml
 ```
 
-## Local data
+## Project map
 
-Model weights, downloaded repositories, generated build output, local IDE state, and temporary experiments are workstation data, not project source. Keep them outside version control when working locally.
+| Path | Purpose |
+| --- | --- |
+| `source/` | C++20 runtime, tokenizer, CUDA kernels, CLI, tests, and benchmark source targets |
+| `editor/` | Rust IDE, local host, and supporting crates |
+| `rust_backend/` | Rust GGUF, quantization, and KV-cache backend |
+| `tools/` | Model inspection, download, and benchmark utilities |
+| `research/` | Optional research scripts; not required to build or run the runtime |
