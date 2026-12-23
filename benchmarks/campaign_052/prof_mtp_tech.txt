@@ -1,0 +1,47 @@
+﻿wininfer_cli.exe : 2026-12-19 01:14:59 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:28 char:3
++   & $profCli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 01:1...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 01:14:59 [INFO] [Runtime] Qwen4Engine loaded in 543.770700 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 543.808 ms
+Prompt: Explain how CPU cache hierarchies, TLB misses, and NUMA topology affect memory-bound matrix multiplication.
+Output: <think>The user is asking a technical systems question about how CPU cache hierarchies, TLB misses, and NUMA topology affect memory-bound matrix multiplication. This is a deep computer architecture / HPC question. Let me give a thorough, well-organized technical explanation.
+
+Let me think about what I know:
+
+**Matrix multiplication basics**
+
+C = A × B where A is M×K, B is K×N, C is M×N.
+
+Naive triple loop: for i in M, for j in N, for k in K: C[i][j] += A[i][k]*B[k
+
+--- Stats ---
+  prompt_tokens=32 generated_tokens=128
+  ttft_ms=3321.88 prefill_tok_s=9.63311 decode_tok_s=10.0115
+  median_itl_ms=88.487 p90_itl_ms=130.813 p95_itl_ms=136.745 p99_itl_ms=221.654
+  ple_hits=352 ple_misses=2519
+  peak_ram_mb=13878 peak_vram_mb=0 cpu_ops=249146 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=49 total_drafts=98 accepted_drafts=79 accept_rate=80.6122%
+  draft_ms=1679.42 verify_ms=10845 accepted_tok_s=6.179
+--- Prefill Breakdown (total over 32 prompt tokens) ---
+  prefill_ple_ms=26.1236
+  prefill_hc_ms=219.232
+  prefill_attn_ms=124.063
+  prefill_deltanet_ms=443.261
+  prefill_moe_ms=2288
+  prefill_lm_head_ms=56.1683
+  prefill_total_ms=3321.88
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=352 ple_misses=2519 prefill_ple_ms=26.1236
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=189.95 moe_routed_gemm_ms=7034.13 moe_shared_ms=543.81
+  moe_unique_experts=37925 moe_total_assignments=57280 moe_barriers=10136
+  dn_proj_ms=402.612 dn_conv_norm_ms=110.98 dn_recurrence_ms=329.39 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

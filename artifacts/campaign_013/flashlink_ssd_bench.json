@@ -1,0 +1,16 @@
+{
+  "campaign": "013",
+  "workstream": "D (FlashLink Windows IOCP SSD Research)",
+  "directory": "D:\\WinInfer\\cache\\hypercache",
+  "api": "Windows IOCP + OVERLAPPED (no GPU-direct NVMe, no custom storage driver, no Hopper TMA)",
+  "measured_read_mb_s": {
+    "seq_4kb_qd1": 84.78, "seq_4kb_qd16": 95.87,
+    "seq_64kb_qd1": 537.85, "seq_64kb_qd4": 563.32,
+    "seq_256kb_qd1": 824.20, "seq_1024kb_qd1": 1047.74,
+    "rand_4kb_qd1": 46.75, "rand_4kb_qd16": 45.11,
+    "rand_64kb_qd1": 387.77, "rand_64kb_qd8": 388.95,
+    "rand_256kb_qd1": 720.09, "rand_256kb_qd16": 742.21,
+    "rand_1024kb_qd1": 1028.63, "rand_1024kb_qd4": 1045.90
+  },
+  "key_finding": "1024 KB random read at QD=4 reaches 1,045.90 MB/s (99.8% of 1024 KB sequential read 1,047.74 MB/s and 22.4x faster than 4 KB random read 46.75 MB/s)."
+}

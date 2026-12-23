@@ -1,0 +1,9 @@
+{
+  "campaign": "013",
+  "workstream": "A (MoE Register-Blocked AVX2)",
+  "changes": [
+    "Added dot_q4k_q8k_2rows_m_tokens_avx2 (2 rows x up to 4 tokens, <=8 YMM accumulators, 3-CL prefetch +0/+64/+128 on both rows) for cnt >= 2 in run_moe_layer_batch",
+    "Replaced scalar silu_scalar loop with cpu::swiglu_avx2 for both cnt == 1 and cnt >= 2"
+  ],
+  "measured_534_warm": {"moe_total_ms": 10321.9, "grouping_ms": 333.445, "routed_gemm_ms": 9138.99, "shared_ms": 842.892, "c12_moe_total_ms": 10170.6}
+}

@@ -1,0 +1,39 @@
+﻿wininfer_cli.exe : 2026-12-14 23:47:54 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:53 char:1
++ & $profCli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-d ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-14 23:4...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-14 23:47:54 [INFO] [Runtime] Qwen4Engine loaded in 517.813800 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 517.847 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple Python function to add two numbers. This is a straightforward coding request. I should provide a clean, working solution with a
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1369.9 prefill_tok_s=12.4097 decode_tok_s=11.2521
+  median_itl_ms=86.3815 p90_itl_ms=106.499 p95_itl_ms=160.802 p99_itl_ms=208.09
+  ple_hits=96 ple_misses=736
+  peak_ram_mb=9994 peak_vram_mb=0 cpu_ops=72401 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=12 total_drafts=23 accepted_drafts=19 accept_rate=82.6087%
+  draft_ms=390.079 verify_ms=2397.31 accepted_tok_s=6.68093
+--- Prefill Breakdown (total over 17 prompt tokens) ---
+  prefill_ple_ms=10.1618
+  prefill_hc_ms=155.408
+  prefill_attn_ms=85.6136
+  prefill_deltanet_ms=290.573
+  prefill_moe_ms=701.78
+  prefill_lm_head_ms=58.6535
+  prefill_total_ms=1369.9
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=96 ple_misses=736 prefill_ple_ms=10.1618
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=69.5016 moe_routed_gemm_ms=1499.47 moe_shared_ms=155.378
+  moe_unique_experts=10396 moe_total_assignments=16320 moe_barriers=2672
+  dn_proj_ms=235.048 dn_conv_norm_ms=30.6671 dn_recurrence_ms=85.7587 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

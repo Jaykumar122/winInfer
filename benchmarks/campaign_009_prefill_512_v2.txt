@@ -1,0 +1,58 @@
+﻿=== C09 v2 533-TOK: BATCH=16 AUTO ===
+wininfer_cli.exe : 2026-12-13 15:01:28 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:8 char:1
++ & $cli run --model $s[0].FullName --model $s[1].FullName --model $s[2 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 15:0...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 15:01:28 [INFO] [Runtime] Qwen4Engine loaded in 1531.211900 ms, WorkingSet=2955 MB
+Loaded Qwen4 model in 1531.3 ms
+Prompt: The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=533 generated_tokens=16
+  ttft_ms=30610.1 prefill_tok_s=17.4126 decode_tok_s=9.13504
+  median_itl_ms=114.097 p90_itl_ms=122.751 p95_itl_ms=147.58 p99_itl_ms=147.58
+  ple_hits=7706 ple_misses=1063
+  peak_ram_mb=15117 peak_vram_mb=2292 cpu_ops=609376 gpu_ops=131568
+--- Prefill Breakdown (total over 533 prompt tokens) ---
+  prefill_ple_ms=405.909
+  prefill_hc_ms=6110.51
+  prefill_attn_ms=5345.14
+  prefill_deltanet_ms=7376.08
+  prefill_moe_ms=11359.1
+  prefill_lm_head_ms=6.9065
+  prefill_total_ms=30610.1
+
+=== C09 v2 533-TOK: BATCH=32 PARALLEL ===
+wininfer_cli.exe : 2026-12-13 15:02:04 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:11 char:1
++ & $cli run --model $s[0].FullName --model $s[1].FullName --model $s[2 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 15:0...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 15:02:04 [INFO] [Runtime] Qwen4Engine loaded in 1487.761000 ms, WorkingSet=2955 MB
+Loaded Qwen4 model in 1487.85 ms
+Prompt: The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. The quick brown fox jumps over the lazy dog while computing sparse attention and Gated DeltaNet states across forty layers. Based on the text, what is 2 + 2? Answer concisely.
+Output: <think>The user asks 2+2. Answer: 4.</think>4
+
+--- Stats ---
+  prompt_tokens=533 generated_tokens=16
+  ttft_ms=28481.6 prefill_tok_s=18.7138 decode_tok_s=9.22113
+  median_itl_ms=113.282 p90_itl_ms=131.081 p95_itl_ms=133.804 p99_itl_ms=133.804
+  ple_hits=7706 ple_misses=1063
+  peak_ram_mb=15124 peak_vram_mb=2292 cpu_ops=609376 gpu_ops=131568
+--- Prefill Breakdown (total over 533 prompt tokens) ---
+  prefill_ple_ms=428.571
+  prefill_hc_ms=5559.98
+  prefill_attn_ms=5272.07
+  prefill_deltanet_ms=6812.84
+  prefill_moe_ms=10395.5
+  prefill_lm_head_ms=6.8113
+  prefill_total_ms=28481.6
+

@@ -1,0 +1,32 @@
+{
+  "campaign": "021",
+  "auditor": "Agent G (Independent Verification)",
+  "baseline_head": "ecbf99705621398fdd977f3a1166e54bdb9b46af",
+  "model_integrity": {
+    "dflash2_gguf_bytes": 240356608,
+    "dflash2_gguf_sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+    "mtp_sidecar_sha256": "a0ffbc982c16e9a51d47a1cd71259ee1aef68bcf37f1435b1d6df23949e2ae57",
+    "target_shards_modified": false
+  },
+  "semantic_gates": {
+    "hc_mixed_tap_location_confirmed": "PASS (qwen4_engine.cpp:1588-1595 run_hyper_conn_mix_ref -> layer_in_)",
+    "live_hc_capture_single_batch_reset": "PASS",
+    "real_q4k_selector_gather_and_mask_248077": "PASS (gather=0.049ms, walk=0.0039ms, scalar==avx2)",
+    "conv_block_isolation_zero_cross_block_leakage": "PASS",
+    "state_equivalence_matrix_10_cases": "PASS (MtpVerifier + mock KV/DeltaNet snapshot/rollback)",
+    "ffn_backend_sweep_parity": "PASS (max_diff=0.00e+00 across all 5 backends)",
+    "live_40layer_target_dflash2_e2e_wired": false,
+    "three_way_e2e_benchmark_completed": false
+  },
+  "ctest_summary": {
+    "release": "16/16 PASS (3.17s)",
+    "debug": "16/16 PASS (22.68s)",
+    "profile": "16/16 PASS (3.04s)"
+  },
+  "runtime_independence": {
+    "llama_cpp_dependency": false,
+    "ggml_dependency": false
+  },
+  "decision": "EXPERIMENTAL",
+  "production_default": "MTP K=2"
+}

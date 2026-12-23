@@ -22,7 +22,7 @@ public:
     static constexpr u32 kMinThreads = 1;
     static constexpr u32 kMaxThreads = 12;
 
-    explicit ThreadPool(u32 num_threads = 1, bool pin_physical_cores = false);
+    explicit ThreadPool(u32 num_threads = 1, bool pin_physical_cores = false, u32 idle_spin_count = 131072u);
     ~ThreadPool();
 
     ThreadPool(const ThreadPool&) = delete;
@@ -87,6 +87,7 @@ private:
 
     u32 num_threads_ = 1;
     bool pin_physical_cores_ = false;
+    u32 idle_spin_count_ = 131072u;
     u64 prev_caller_affinity_ = 0;
 
     std::vector<std::thread> workers_;

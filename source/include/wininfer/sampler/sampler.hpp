@@ -27,6 +27,11 @@ public:
 
     void reset(u32 seed);
 
+    void apply_penalties(
+        f32* logits,
+        u32 vocab_size,
+        const std::vector<u32>& recent_tokens) const;
+
     u32 sample(
         const f32* logits,
         u32 vocab_size,

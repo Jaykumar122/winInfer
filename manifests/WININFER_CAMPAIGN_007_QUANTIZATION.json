@@ -1,0 +1,7 @@
+﻿{
+    "model_quantization":  "Q4_K_M (with Q8_0 shared experts, IQ4_NL PLE table, Q4_0 MTP sidecar)",
+    "original_model_unmodified":  true,
+    "campaign":  "007",
+    "derived_experimental_quantizations_created":  false,
+    "cuda_shared_expert_kernel":  "kernel_swiglu_mul + Q8_0 GEMV (shared_expert_async)"
+}

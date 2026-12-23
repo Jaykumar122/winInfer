@@ -1,7 +1,12 @@
-# Build outputs & binaries
+# WinInfer build, cache, temporary, and large model artifacts
 build/
-out/
-cmake-build-*/
+cache/
+temp/
+logs/
+models/*/downloads/
+models/*/verified/
+*.gguf
+*.bin
 *.exe
 *.dll
 *.lib
@@ -9,46 +14,23 @@ cmake-build-*/
 *.obj
 *.ilk
 *.exp
-*.so
-*.a
-*.o
 
-# Model weights & large local artifacts
-models/
-*.gguf
-*.bin
-*.safetensors
-*.pt
-*.pth
-
-# Runtime caches, logs, temp, and local dependencies
-cache/
-temp/
+# Local build trees, experiments, and temporary test data
+dependencies/oracle_build/
+scratch/
 tmp/
-logs/
-dependencies/
-*.log
-*.dmp
+.worktrees/
 
-# Local campaign reports, raw benchmarks, manifests, and research snapshots (root-anchored)
-/reports/
-/artifacts/
-/benchmarks/
-/manifests/
-/research/
-/WININFER_CAMPAIGN_*.md
+# Local IDE state and installed extension downloads
+.vscode/settings.json
+editor/.extensions.state
+editor/.ide-settings
+editor/.recent-projects
+editor/extensions/vsx/
 
-# Ignore markdown files other than README.md
-*.md
-!README.md
+# Downloaded model repositories and local UI QA captures
+models/hf/
+docs/shots/
 
-# IDE / OS / Python cache
-.vs/
-.vscode/
-.idea/
-*.user
-*.suo
-Thumbs.db
-.DS_Store
-__pycache__/
-*.pyc
+# Generated campaign prompts; keep source/docs and reports trackable
+artifacts/campaign_*/prompt_*.txt

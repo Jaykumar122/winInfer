@@ -1,0 +1,50 @@
+﻿wininfer_cli.exe : 2026-12-19 11:20:16 [INFO] [C053-F1] Prefaulted 18703 MiB in 6089.524000 ms
+At line:28 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 11:2... 6089.524000 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 11:20:17 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 11:20:17 [INFO] [CUDA] GpuDeltaNet C064 ready: 30 layers (1275 MiB)
+2026-12-19 11:20:17 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 11:20:17 [INFO] [Runtime] Qwen4Engine loaded in 7378.695200 ms, WorkingSet=20509 MB
+Loaded Qwen4 model in 7378.72 ms
+Prompt: Explain how virtual memory and page tables work in modern operating systems.
+Output: <think>The user is asking for an explanation of virtual memory and page tables in modern operating systems. This is a technical/educational question. I should give a thorough, well-organized explanation. Let me think about what to cover:
+
+1. The core problem virtual memory solves
+2. Address translation basics: virtual addresses → physical addresses
+3. Paging: pages, page frames, page table entries
+4. The multi-level page table problem (why not flat page tables)
+5. TLBs and page walk performance
+6. Page table entry bits: valid, permissions, dirty, accessed, etc.
+7. Page
+
+--- Stats ---
+  prompt_tokens=22 generated_tokens=128
+  ttft_ms=1509.99 prefill_tok_s=14.5696 decode_tok_s=15.271
+  median_itl_ms=50.1975 p90_itl_ms=137.758 p95_itl_ms=140.939 p99_itl_ms=145.702
+  ple_hits=292 ple_misses=2764
+  peak_ram_mb=21525 peak_vram_mb=788 cpu_ops=253882 gpu_ops=281
+--- MTP Speculative Decoding ---
+  draft_steps=56 total_drafts=112 accepted_drafts=72 accept_rate=64.2857%
+  draft_ms=809.717 verify_ms=7268.03 accepted_tok_s=8.58994
+--- Prefill Breakdown (total over 22 prompt tokens) ---
+  prefill_ple_ms=202.278
+  prefill_hc_ms=1789.07
+  prefill_attn_ms=709.786
+  prefill_deltanet_ms=1662.48
+  prefill_moe_ms=3935.38
+  prefill_lm_head_ms=383.918
+  prefill_total_ms=1509.99
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=292 ple_misses=2764 prefill_ple_ms=202.278
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=227.024 moe_routed_gemm_ms=3304.58 moe_shared_ms=397.4
+  moe_unique_experts=41276 moe_total_assignments=60800 moe_barriers=11364
+  dn_proj_ms=222.501 dn_conv_norm_ms=9.8619 dn_recurrence_ms=31.3037 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0

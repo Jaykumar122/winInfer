@@ -1,0 +1,58 @@
+{
+  "campaign": "041",
+  "baseline_commit": "67951f2bb358239c254eb35724ea0a74b9cf0816",
+  "baseline_parent": "b3cab13b36be5a2cbfaba8e32f5569a96396d80e",
+  "branch": "master",
+  "production_command": "--mtp <sidecar> --mtp-drafts 2 --no-cuda --threads 6",
+  "production_env_truth_audit": {
+    "WININFER_DISABLE_FUSED_SHARED": "unset (fused shared-expert enabled; =1 for unfused fallback)",
+    "WININFER_DISABLE_MOE_KERNEL_OPT": "unset (C038 F16C/HADD + templated 2rows<M> + outer-row prefetch enabled; =1 for C037 fallback)",
+    "WININFER_DISABLE_SINGLEPASS_Q8_0": "unset (C037 single-pass Q8_0 2rows_mt<3,4> enabled; =1 for 2x-read fallback)",
+    "WININFER_DISABLE_SINGLEPASS_BF16": "unset (C041 single-pass BF16 2rows_mt<3,4> enabled; =1 for 2x-read fallback)",
+    "WININFER_ENABLE_C039_OPT": "unset (rejected C039 opt-in only)",
+    "WININFER_ENABLE_SNAKE_LPT": "unset (rejected Snake LPT opt-in only; Round-Robin LPT active)"
+  },
+  "bf16_singlepass_optimization": {
+    "file": "source/src/cpu/ops_avx2.cpp",
+    "kernel": "vec_dot_bf16_2rows_mt_avx2<MT> (MT in {3, 4})",
+    "fallback_env": "WININFER_DISABLE_SINGLEPASS_BF16=1",
+    "diff_test": "test_bf16_singlepass_parity: PASS in both SinglePass and fallback modes (mt=1,2,3,4,5,17, -0.0, subnormal, large finite 0x477F, aligned + odd tail)"
+  },
+  "unified_binary_10pair_ab": {
+    "warmup_tok_s": 12.2349,
+    "sp_10trials_tok_s": [12.0387, 12.3891, 11.8621, 11.8425, 11.9367, 12.3259, 12.0930, 12.3203, 12.4358, 11.9546],
+    "base_10trials_tok_s": [10.6117, 12.0470, 12.4106, 11.7332, 11.7030, 11.6404, 12.0483, 12.2757, 12.2152, 11.8997],
+    "sp_median_tok_s": 12.0659,
+    "base_median_tok_s": 11.9734,
+    "sp_median_itl_ms": 77.9455,
+    "sp_p95_itl_ms": 105.388,
+    "base_median_itl_ms": 79.5947,
+    "base_p95_itl_ms": 107.753,
+    "median_paired_diff_tok_s": 0.2272,
+    "sp_wins_out_of_10": 9,
+    "accept_rate_all_21_pct": 90.9091,
+    "prof_sp": {"decode_tok_s": 12.3419, "verify_ms": 2187.68, "moe_routed_gemm_ms": 1452.3, "moe_shared_ms": 142.049, "dn_proj_ms": 263.835},
+    "prof_base": {"decode_tok_s": 12.3774, "verify_ms": 2180.38, "moe_routed_gemm_ms": 1467.36, "moe_shared_ms": 173.863, "dn_proj_ms": 244.697}
+  },
+  "multi_prompt_no_cuda_t6": {
+    "py_ord_tok_s": 7.6565,
+    "geo_mtp_tok_s": 9.52636,
+    "arith_mtp_tok_s": 9.35279,
+    "long_os_mtp_tok_s": 11.1071
+  },
+  "thread_sweep_python_mtp_k2": {
+    "4": {"decode_tok_s": 8.73583, "accept_rate_pct": 73.0769},
+    "6": {"decode_tok_s": 11.571, "accept_rate_pct": 90.9091},
+    "8": {"decode_tok_s": 9.40994, "accept_rate_pct": 83.3333},
+    "12": {"decode_tok_s": 9.44274, "accept_rate_pct": 73.0769}
+  },
+  "ctest_matrix": {
+    "release_j4": "16/16 PASS (2.69s)",
+    "debug_j4_r1": "16/16 PASS (20.32s)",
+    "debug_j4_r2": "16/16 PASS (20.10s)",
+    "profile_j4_r1": "16/16 PASS (2.37s)",
+    "profile_j4_r2": "16/16 PASS (2.33s)",
+    "total_passed": 80,
+    "total_failed": 0
+  }
+}

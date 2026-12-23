@@ -1,0 +1,37 @@
+﻿Test project D:/WinInfer/build/debug
+      Start  1: wininfer_test_core
+ 1/16 Test  #1: wininfer_test_core ...............   Passed    0.01 sec
+      Start  2: wininfer_test_gguf
+ 2/16 Test  #2: wininfer_test_gguf ...............   Passed    5.31 sec
+      Start  3: wininfer_test_quant
+ 3/16 Test  #3: wininfer_test_quant ..............   Passed    0.01 sec
+      Start  4: wininfer_test_cpu
+ 4/16 Test  #4: wininfer_test_cpu ................   Passed    0.15 sec
+      Start  5: wininfer_test_hypercache
+ 5/16 Test  #5: wininfer_test_hypercache .........   Passed    0.07 sec
+      Start  6: wininfer_test_cuda
+ 6/16 Test  #6: wininfer_test_cuda ...............   Passed    0.90 sec
+      Start  7: wininfer_test_qwen4_arch
+ 7/16 Test  #7: wininfer_test_qwen4_arch .........   Passed    6.34 sec
+      Start  8: wininfer_test_mtp
+ 8/16 Test  #8: wininfer_test_mtp ................   Passed    0.01 sec
+      Start  9: wininfer_test_predictor
+ 9/16 Test  #9: wininfer_test_predictor ..........   Passed    0.01 sec
+      Start 10: wininfer_test_expert_cache
+10/16 Test #10: wininfer_test_expert_cache .......   Passed    0.08 sec
+      Start 11: wininfer_test_kv_block_store
+11/16 Test #11: wininfer_test_kv_block_store .....   Passed    0.05 sec
+      Start 12: wininfer_test_kv_quant
+12/16 Test #12: wininfer_test_kv_quant ...........   Passed    1.06 sec
+      Start 13: wininfer_test_kv_hierarchy
+13/16 Test #13: wininfer_test_kv_hierarchy .......   Passed    3.18 sec
+      Start 14: wininfer_test_dflash2_ops
+14/16 Test #14: wininfer_test_dflash2_ops ........   Passed    0.21 sec
+      Start 15: wininfer_test_dflash2_engine
+15/16 Test #15: wininfer_test_dflash2_engine .....   Passed    3.03 sec
+      Start 16: wininfer_test_dflash2_verify
+16/16 Test #16: wininfer_test_dflash2_verify .....   Passed   17.12 sec
+
+100% tests passed out of 16
+
+Total Test time (real) =  37.57 sec

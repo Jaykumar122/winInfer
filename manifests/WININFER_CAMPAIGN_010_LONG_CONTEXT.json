@@ -1,0 +1,18 @@
+﻿{
+    "ctx_16k":  {
+                    "output":  "\u003cthink\u003e\u003c/think\u003e4",
+                    "prefill_tok_s":  20.745,
+                    "prompt_tokens":  16588,
+                    "ttft_s":  799.6,
+                    "decode_tok_s":  4.918
+                },
+    "max_verified_tokens":  16588,
+    "campaign":  "010",
+    "ctx_32k_feasibility":  {
+                                "projected_peak_ram_gb":  18.5,
+                                "projected_indexer_k_mb":  160,
+                                "projected_prefill_s":  "1600-1800",
+                                "projected_kv_int8_mb":  333,
+                                "executed":  false
+                            }
+}

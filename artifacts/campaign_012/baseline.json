@@ -1,0 +1,24 @@
+{
+  "campaign": "012",
+  "baseline_commit": "d2aaeaf2282c6f175b8ffbbd6020e33c36fa6622",
+  "branch": "master",
+  "d_drive_free_bytes_start": 70813691904,
+  "campaign_011_reference": {
+    "534_warm_tok_s": 26.35,
+    "2k3_warm_tok_s": 25.05,
+    "4k6_cold_tok_s": 23.95,
+    "8k3_cold_tok_s": 23.48,
+    "16k6_cold_tok_s": 22.23,
+    "short_decode_tok_s": 11.11
+  },
+  "campaign_012_baseline_534_hybrid": {
+    "cold": {"ttft_ms": 30519.5, "prefill_tok_s": 17.497, "decode_tok_s": 6.74505, "hc_ms": 7567.87, "attn_ms": 2429.95, "deltanet_ms": 7218.98, "moe_ms": 13064.5},
+    "warm": {"ttft_ms": 29996.2, "prefill_tok_s": 17.8022, "decode_tok_s": 9.35959, "hc_ms": 7812.54, "attn_ms": 2408.99, "deltanet_ms": 7395.42, "moe_ms": 12079.1}
+  },
+  "gguf_sha256_verified": {
+    "mtp_q4_0": "A0FFBC982C16E9A51D47A1CD71259EE1AEF68BCF37F1435B1D6DF23949E2AE57",
+    "shard_00001": "3541F3A49FA532033534566924D059F408365636FB0BB7E43743E3A1868E972C",
+    "shard_00002": "5ADEE87DAC6970B651DAE0221D822F8FFBE99F3DBD49B9F654C750AE091A0634",
+    "shard_00003": "70D8EDE707BB6C36BDD91C3D728B76378E61A991177CDCC7B65BEE70DDE5F5E7"
+  }
+}

@@ -61,7 +61,7 @@ add_library(wininfer_cpu STATIC
 if(MSVC)
     set_source_files_properties(src/cpu/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 endif()
-target_link_libraries(wininfer_cpu PUBLIC wininfer_core)
+target_link_libraries(wininfer_cpu PUBLIC wininfer_core wininfer_gguf_quant)
 
 # HyperCache, Storage, PLE (Agent E)
 add_library(wininfer_hypercache STATIC
@@ -90,7 +90,7 @@ set(WININFER_CUDA_SOURCES
     src/scheduler/hybrid_scheduler.cpp
 )
 if(WININFER_ENABLE_CUDA)
-    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu)
+    list(APPEND WININFER_CUDA_SOURCES src/cuda/cuda_kernels.cu src/cuda/cuda_deltanet.cu src/cuda/cuda_moe_offload.cu)
 endif()
 add_library(wininfer_cuda_sched STATIC ${WININFER_CUDA_SOURCES})
 target_link_libraries(wininfer_cuda_sched PUBLIC wininfer_core)
@@ -99,6 +99,7 @@ if(WININFER_ENABLE_CUDA)
     target_compile_definitions(wininfer_cuda_sched PUBLIC WININFER_ENABLE_CUDA)
     target_link_libraries(wininfer_cuda_sched PUBLIC CUDA::cudart)
     set_source_files_properties(src/cuda/cuda_kernels.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=/W3")
+    set_source_files_properties(src/cuda/cuda_moe_offload.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=/W3;-Xcompiler=/arch:AVX2")
 endif()
 
 # Qwen4 Architecture, MoE, Attention, Recurrent, Tokenizer, Sampler (Agent D)
@@ -160,6 +161,7 @@ endif()
 # CLI
 add_executable(wininfer_cli
     src/cli/main.cpp
+    src/cli/serve_cmd.cpp
 )
 target_link_libraries(wininfer_cli PRIVATE wininfer_runtime)
 
@@ -261,3 +263,47 @@ if(MSVC)
     target_compile_options(wininfer_test_dflash2_verify PRIVATE /arch:AVX2)
 endif()
 add_test(NAME wininfer_test_dflash2_verify COMMAND wininfer_test_dflash2_verify)
+
+if(WININFER_ENABLE_CUDA)
+    add_executable(wininfer_test_deltanet_gpu tests/test_deltanet_gpu.cpp)
+    target_link_libraries(wininfer_test_deltanet_gpu PRIVATE wininfer_cuda_sched wininfer_qwen4)
+    add_test(NAME wininfer_test_deltanet_gpu COMMAND wininfer_test_deltanet_gpu)
+
+    add_executable(wininfer_test_shared_gpu tests/test_shared_gpu.cpp)
+    target_link_libraries(wininfer_test_shared_gpu PRIVATE wininfer_cuda_sched wininfer_qwen4)
+    add_test(NAME wininfer_test_shared_gpu COMMAND wininfer_test_shared_gpu)
+endif()
+
+add_executable(wininfer_test_longctx_kv tests/test_longctx_kv.cpp)
+target_link_libraries(wininfer_test_longctx_kv PRIVATE wininfer_qwen4)
+add_test(NAME wininfer_test_longctx_kv COMMAND wininfer_test_longctx_kv)
+
+add_executable(wininfer_test_prefix_cache tests/test_prefix_cache.cpp)
+target_link_libraries(wininfer_test_prefix_cache PRIVATE wininfer_core)
+add_test(NAME wininfer_test_prefix_cache COMMAND wininfer_test_prefix_cache)
+
+add_executable(wininfer_test_serve_protocol tests/test_serve_protocol.cpp)
+target_link_libraries(wininfer_test_serve_protocol PRIVATE wininfer_core)
+add_test(NAME wininfer_test_serve_protocol COMMAND wininfer_test_serve_protocol $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_serve_warm tests/test_serve_warm.cpp)
+target_link_libraries(wininfer_test_serve_warm PRIVATE wininfer_core)
+add_test(NAME wininfer_test_serve_warm COMMAND wininfer_test_serve_warm $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_caps tests/test_caps.cpp)
+target_link_libraries(wininfer_test_caps PRIVATE wininfer_core)
+add_test(NAME wininfer_test_caps COMMAND wininfer_test_caps $<TARGET_FILE:wininfer_cli>)
+
+add_executable(wininfer_test_q2k_q3k tests/test_q2k_q3k.cpp)
+target_link_libraries(wininfer_test_q2k_q3k PRIVATE wininfer_cpu)
+if(MSVC)
+    target_compile_options(wininfer_test_q2k_q3k PRIVATE /arch:AVX2)
+endif()
+add_test(NAME wininfer_test_q2k_q3k COMMAND wininfer_test_q2k_q3k)
+
+add_executable(wininfer_test_quant_formats tests/test_quant_formats.cpp)
+target_link_libraries(wininfer_test_quant_formats PRIVATE wininfer_cpu wininfer_gguf_quant)
+if(MSVC)
+    target_compile_options(wininfer_test_quant_formats PRIVATE /arch:AVX2)
+endif()
+add_test(NAME wininfer_test_quant_formats COMMAND wininfer_test_quant_formats)

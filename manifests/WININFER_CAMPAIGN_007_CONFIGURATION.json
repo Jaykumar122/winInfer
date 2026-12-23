@@ -1,0 +1,11 @@
+﻿{
+    "build_system":  "CMake + Ninja",
+    "default_prefill_batch":  8,
+    "cuda_driver":  "621.14",
+    "cuda_toolkit":  "13.4",
+    "os":  "Windows 11 x64",
+    "default_threads":  6,
+    "campaign":  "007",
+    "llama_cpp_or_ggml_dependency":  false,
+    "compiler":  "MSVC C++20 (/W4 /WX /permissive-)"
+}

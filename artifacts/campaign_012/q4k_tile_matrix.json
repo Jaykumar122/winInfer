@@ -1,0 +1,18 @@
+{
+  "campaign": "012",
+  "stages": ["012.05", "012.06", "012.07"],
+  "threads": 6,
+  "prefetch": "Moderate",
+  "results_us_gflops": [
+    {"type": "Q4_K", "shape": "2048x2048", "m": 4, "Avx2_us": 757.27, "Tiled4x4_us": 711.27, "Tiled4x8_us": 472.53, "Tiled4x16_us": 873.89},
+    {"type": "Q4_K", "shape": "2048x2048", "m": 16, "Avx2_us": 1330.11, "Tiled4x4_us": 2923.45, "Tiled4x8_us": 1721.27, "Tiled4x16_us": 1844.08},
+    {"type": "Q4_K", "shape": "2048x2048", "m": 32, "Avx2_us": 1828.95, "Tiled4x4_us": 2080.31, "Tiled4x8_us": 1867.63, "Tiled4x16_us": 1608.45},
+    {"type": "Q4_K", "shape": "4096x2048", "m": 4, "Avx2_us": 426.47, "Tiled4x4_us": 470.31, "Tiled4x8_us": 449.51, "Tiled4x16_us": 508.47},
+    {"type": "Q4_K", "shape": "4096x2048", "m": 16, "Avx2_us": 2483.85, "Tiled4x4_us": 1767.40, "Tiled4x8_us": 1870.47, "Tiled4x16_us": 2125.61},
+    {"type": "Q4_K", "shape": "4096x2048", "m": 32, "Avx2_us": 4191.15, "Tiled4x4_us": 2943.34, "Tiled4x8_us": 3532.12, "Tiled4x16_us": 3683.20},
+    {"type": "Q4_K", "shape": "2048x4096", "m": 4, "Avx2_us": 685.17, "Tiled4x4_us": 448.65, "Tiled4x8_us": 837.34, "Tiled4x16_us": 468.35},
+    {"type": "Q4_K", "shape": "2048x4096", "m": 16, "Avx2_us": 1753.25, "Tiled4x4_us": 1670.28, "Tiled4x8_us": 1523.80, "Tiled4x16_us": 1525.09},
+    {"type": "Q4_K", "shape": "2048x4096", "m": 32, "Avx2_us": 3173.59, "Tiled4x4_us": 3100.67, "Tiled4x8_us": 2980.15, "Tiled4x16_us": 3098.59}
+  ],
+  "auto_selected": "Tiled4x8"
+}

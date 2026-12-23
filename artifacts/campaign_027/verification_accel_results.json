@@ -1,0 +1,43 @@
+{
+  "campaign": "027",
+  "baseline_commit": "6b0e30cfe543df5addb07812544e86c045f9cf60",
+  "parent_campaign_025_commit": "c615dda20b4338bcfa7274c769d440d6b14fd038",
+  "key_discovery": "On Ryzen 5 4600H + DDR4-3200 + GTX 1650 4 GB (PCIe Gen 3 x8), CPU-only (--no-cuda) outperforms Hybrid CUDA for speculative verification by avoiding 40-layer PCIe launch/sync overhead.",
+  "verification_profile_python_adaptive_cuda": {
+    "moe_routed_gemm_ms": 1755.29,
+    "moe_shared_ms": 184.831,
+    "moe_grouping_ms": 101.09,
+    "moe_unique_experts": 12487,
+    "moe_total_assignments": 20800,
+    "moe_barriers": 1320,
+    "dn_proj_ms": 190.405,
+    "dn_conv_norm_ms": 8.7304,
+    "dn_recurrence_ms": 25.127,
+    "total_verify_ms": 3583.63
+  },
+  "benchmarks": {
+    "python_32tok_6t": {
+      "mtp_k2_nocuda": { "decode_tok_s": 11.1919, "median_itl_ms": 80.5021, "p95_itl_ms": 123.529, "accept_rate": 0.909091, "accepted": 20, "drafts": 22, "load_ms": 478.283, "peak_ram_mb": 9954, "peak_vram_mb": 0 },
+      "mtp_k2_cuda": { "decode_tok_s": 11.0701, "median_itl_ms": 78.3884, "p95_itl_ms": 249.198, "accept_rate": 0.791667, "accepted": 19, "drafts": 24, "load_ms": 1547.49, "peak_ram_mb": 10177, "peak_vram_mb": 2088 },
+      "dflash2_adaptive_nocuda_r1": { "decode_tok_s": 9.75935, "median_itl_ms": 74.5345, "p95_itl_ms": 281.388, "accept_rate": 0.588235, "accepted": 20, "drafts": 34, "verify_ms": 2792.15, "peak_ram_mb": 10312, "peak_vram_mb": 0 },
+      "dflash2_adaptive_nocuda_r2": { "decode_tok_s": 9.68453, "median_itl_ms": 83.3801, "p95_itl_ms": 294.297, "accept_rate": 0.606061, "accepted": 20, "drafts": 33, "verify_ms": 2818.13, "peak_ram_mb": 10273, "peak_vram_mb": 0 },
+      "dflash2_w3_nocuda": { "decode_tok_s": 8.64088, "median_itl_ms": 69.8087, "p95_itl_ms": 273.407, "accept_rate": 0.461538, "accepted": 18, "drafts": 39, "verify_ms": 3136.35, "peak_ram_mb": 10324, "peak_vram_mb": 0 },
+      "ordinary_nocuda": { "decode_tok_s": 8.10952, "median_itl_ms": 122.72, "p95_itl_ms": 162.386, "peak_ram_mb": 9139, "peak_vram_mb": 0 },
+      "dflash2_adaptive_cuda": { "decode_tok_s": 7.91453, "median_itl_ms": 94.1098, "p95_itl_ms": 333.216, "accept_rate": 0.527778, "accepted": 19, "drafts": 36, "verify_ms": 3583.63, "peak_ram_mb": 10414, "peak_vram_mb": 2292 },
+      "dflash2_adaptive_tiled4x16_cuda": { "decode_tok_s": 7.79131, "median_itl_ms": 86.4261, "p95_itl_ms": 381.503, "accept_rate": 0.527778, "accepted": 19, "drafts": 36, "verify_ms": 3642.87, "peak_ram_mb": 10380, "peak_vram_mb": 2292 }
+    },
+    "geography_16tok_6t": {
+      "dflash2_adaptive_nocuda": { "decode_tok_s": 7.71089, "median_itl_ms": 101.533, "accept_rate": 0.470588, "accepted": 8, "drafts": 17, "verify_ms": 1744.92 }
+    },
+    "arithmetic_11tok_6t": {
+      "dflash2_adaptive_nocuda": { "decode_tok_s": 5.57483, "median_itl_ms": 221.506, "accept_rate": 0.1875, "accepted": 3, "drafts": 16, "verify_ms": 1689.87 }
+    }
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.77 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 20.94 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.37 }
+  },
+  "functional_decision": "PASS",
+  "performance_decision": "EXPERIMENTAL_OPT_IN (DFlash2 adaptive --no-cuda hits 9.759 tok/s, beating Ordinary --no-cuda 8.110 tok/s by +20.3%; MTP K=2 --no-cuda leads at 11.192 tok/s)"
+}

@@ -1,0 +1,14 @@
+{
+  "campaign": "016",
+  "quantization_formats_present": ["F32 (32)", "Q4_K (45)", "Q6_K (4)"],
+  "unsupported_quantization_formats": [],
+  "operators": {
+    "rmsnorm": "SUPPORTED (rmsnorm_avx2)",
+    "causal_gqa_sliding_window_2048": "SUPPORTED (16Q/2KV, head_dim=128, rope_freq_base=1e7)",
+    "swiglu_ffn_2048_6144": "SUPPORTED (swiglu_avx2 + Q4_K/Q6_K GEMV/GEMM)",
+    "fc_10240_to_2048": "SUPPORTED (Q4_K GEMV/GEMM)",
+    "dynamic_grouped_causal_conv_k2_g16": "NEW_OPERATOR_REQUIRED (attn_conv_base/ffn_conv_base [2048,2,2] F32 + *_conv_proj [2048,512] Q4_K, 10 instances)",
+    "rank_256_selector_head_topk_16": "NEW_OPERATOR_REQUIRED (selector_hidden [2048,256], selector_predecessor [256,248320], selector_successor [256,248320])"
+  },
+  "missing_reference_formula": "Exact math combining *_conv_base + *_conv_proj and selector_predecessor + selector_successor requires inspecting RadixArk/Qwen4-35B-A3B-Dflash2 Python modeling code before implementing to avoid silent semantic guesses."
+}

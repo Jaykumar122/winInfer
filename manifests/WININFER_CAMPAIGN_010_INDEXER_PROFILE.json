@@ -1,0 +1,30 @@
+﻿{
+    "ctx_4k6_auto_ms":  {
+                            "topk":  606.101,
+                            "score":  156.071,
+                            "gqa":  17593.8
+                        },
+    "ctx_8k3_auto_ms":  {
+                            "topk":  1789.04,
+                            "c09_attn_s":  291.92,
+                            "gqa":  39834.5,
+                            "score":  589.357,
+                            "speedup_vs_c09":  6.915,
+                            "combined_s":  42.213
+                        },
+    "ctx_16k_auto_ms":  {
+                            "topk":  5943.05,
+                            "score":  2326.9,
+                            "gqa":  103086
+                        },
+    "ctx_4k6_cuda_vs_avx2_score_ms":  {
+                                          "cuda":  825.63,
+                                          "avx2":  156.071
+                                      },
+    "ctx_2k_auto_ms":  {
+                           "topk":  62.185,
+                           "score":  11.879,
+                           "gqa":  5848.83
+                       },
+    "campaign":  "010"
+}

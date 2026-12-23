@@ -1,0 +1,28 @@
+﻿wininfer_cli.exe : 2026-12-19 01:33:35 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:18 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 01:3...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 01:33:35 [INFO] [Runtime] Qwen4Engine loaded in 486.695300 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 486.742 ms
+Prompt: Write a short science fiction opening scene about an engineer waking up aboard a quiet orbital station.
+Output: <think>The user wants a short science fiction opening scene about an engineer waking up aboard a quiet orbital station. Let me write something evocative, with sensory detail, a sense of unease, and character voice. Keep it short — an opening scene, maybe 400-600 words. Let me make it vivid and specific, with technical texture that feels earned rather than generic.
+
+Let me think about an interesting hook. Quiet orbital station — something's wrong, or something is subtly off. Ideas:
+- The station is silent because the crew is gone / missing
+- The engineer wakes from cryo-sleep
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=1822.65 prefill_tok_s=14.2649 decode_tok_s=11.2006
+  median_itl_ms=71.0645 p90_itl_ms=108.789 p95_itl_ms=195.343 p99_itl_ms=208.33
+  ple_hits=408 ple_misses=2640
+  peak_ram_mb=12347 peak_vram_mb=0 cpu_ops=264222 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=55 total_drafts=109 accepted_drafts=73 accept_rate=66.9725%
+  draft_ms=1702.48 verify_ms=9447.73 accepted_tok_s=6.38785
+--- Physical Memory & I/O Stats (Decode Phase) ---
+  logical_active_mb=399545 os_read_ops=2224 os_read_mb=34.75 page_faults=1111554
+  pcie_h2d_mb=0 pcie_d2h_mb=0 ple_ssd_mb=34.75 ws_mb=12347

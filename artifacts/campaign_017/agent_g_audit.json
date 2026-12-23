@@ -1,0 +1,14 @@
+{
+  "campaign": "017",
+  "stage": "017.23",
+  "verdict": "PASS (synthetic ops & 14/14 CTest; full end-to-end DFlash2 runtime remains gated on exact sglang-day0-qwen4 equation verification)",
+  "baseline_commit": "6a57034c7e64ca3bb912b847fcf017c1b2dce067",
+  "checks": {
+    "approved_gguf_integrity": "PASS (240,356,608 B, SHA-256 matched)",
+    "upstream_config_and_readme_pinned": "PASS (RadixArk @ 162f0a55c9d0649a91eaf7d4514df15f6c5c95c8, Apache-2.0)",
+    "zero_llama_cpp_or_ggml_runtime_deps": "PASS",
+    "dynamic_grouped_conv2_parity": "PASS (max_diff=1.19e-7, step==block)",
+    "selector_top_k_and_viterbi_dp_parity": "PASS (scalar==avx2, deterministic tie-breaking)",
+    "default_mtp_path_unchanged": "PASS"
+  }
+}

@@ -5,9 +5,20 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #ifdef WININFER_HAS_CUDA
 #include <cuda_runtime.h>
@@ -23,6 +34,34 @@ u64 elapsed_us(std::chrono::steady_clock::time_point start) noexcept {
     const auto end = std::chrono::steady_clock::now();
     return static_cast<u64>(
         std::chrono::duration_cast<std::chrono::microseconds>(end - start).count());
+}
+
+bool query_avail_phys_bytes(u64& out_avail) noexcept {
+#ifdef _WIN32
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    if (GlobalMemoryStatusEx(&mem)) {
+        out_avail = static_cast<u64>(mem.ullAvailPhys);
+        return true;
+    }
+#endif
+    return false;
+}
+
+u64 resolve_safety_reserve_bytes(u64 default_bytes) noexcept {
+    const char* v = std::getenv("WININFER_KV_SAFETY_RESERVE_MB");
+    if (v != nullptr && v[0] != '\0') {
+        const u64 mb = std::strtoull(v, nullptr, 10);
+        if (mb > 0ULL) {
+            return mb * 1024ULL * 1024ULL;
+        }
+    }
+    return default_bytes;
+}
+
+bool is_adaptive_pressure_env_enabled() noexcept {
+    const char* v = std::getenv("WININFER_ENABLE_ADAPTIVE_KV_PRESSURE_C051");
+    return v != nullptr && v[0] == '1';
 }
 
 }  // namespace
@@ -477,13 +516,15 @@ void KvHierarchy::dispatch_writes(std::vector<PendingWrite>& writes) {
         const u32 payload_bytes = static_cast<u32>(pw.payload.size());
         const u8* payload_ptr = pw.payload.data();
 
+        const auto io_start = std::chrono::steady_clock::now();
         Status ws = block_store_.write_block_async(
             store_key,
             tc,
             config_.compression,
             payload_ptr,
             payload_bytes,
-            [this, map_key](Status st) {
+            [this, map_key, io_start](Status st) {
+                ssd_write_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
                 std::lock_guard<std::mutex> lk(mutex_);
                 auto it = blocks_.find(map_key);
                 if (it != blocks_.end()) {
@@ -537,11 +578,37 @@ Status KvHierarchy::ensure_ram_budget_locked(std::unique_lock<std::mutex>& lock,
                                              u64 required_bytes,
                                              const BlockKey* exclude_key,
                                              std::vector<PendingWrite>& out_writes) {
-    if (config_.ram_budget_bytes == 0) {
+    const bool adaptive = config_.adaptive_pressure_enabled || is_adaptive_pressure_env_enabled();
+    if (config_.ram_budget_bytes == 0 && !adaptive) {
         return Status::ok();
     }
 
-    while (resident_ram_bytes_ + required_bytes > config_.ram_budget_bytes) {
+    const u64 safety_reserve = adaptive ? resolve_safety_reserve_bytes(config_.safety_reserve_bytes) : 0ULL;
+    auto needs_eviction = [&]() -> bool {
+        if (config_.ram_budget_bytes > 0 && resident_ram_bytes_ + required_bytes > config_.ram_budget_bytes) {
+            return true;
+        }
+        if (adaptive) {
+            if (pressure_active_ || (pressure_check_counter_++ % 16ULL) == 0ULL || cached_avail_phys_bytes_ == 0ULL) {
+                u64 avail = 0ULL;
+                if (query_avail_phys_bytes(avail)) {
+                    cached_avail_phys_bytes_ = avail;
+                }
+            }
+            if (cached_avail_phys_bytes_ > 0ULL) {
+                const u64 threshold = safety_reserve + required_bytes + (pressure_active_ ? config_.hysteresis_bytes : 0ULL);
+                if (cached_avail_phys_bytes_ < threshold) {
+                    pressure_active_ = true;
+                    return true;
+                }
+                pressure_active_ = false;
+            }
+        }
+        return false;
+    };
+
+    u32 pressure_evictions = 0;
+    while (needs_eviction()) {
         if (effective_mode_ == KvCacheMode::RamOnly) {
             if (config_.mode == KvCacheMode::Auto) {
                 effective_mode_ = KvCacheMode::Hybrid;
@@ -553,6 +620,10 @@ Status KvHierarchy::ensure_ram_budget_locked(std::unique_lock<std::mutex>& lock,
                 return Status::error(StatusCode::BoundsError,
                                      "RAM budget exceeded in RamOnly mode");
             }
+        }
+        if (pressure_active_ && config_.ram_budget_bytes == 0 && pressure_evictions >= 8U) {
+            // Bounded per-call eviction batch under external OS memory pressure
+            break;
         }
 
         // Backpressure if async SSD write queue is full
@@ -1115,7 +1186,9 @@ Status KvHierarchy::get_block_view(u32 layer_id,
     KvCompression comp = config_.compression;
 
     lock.unlock();
+    const auto io_start = std::chrono::steady_clock::now();
     Status rs = block_store_.read_block(store_key, payload, tc, comp);
+    ssd_read_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
     lock.lock();
     if (!rs.is_ok()) {
         return rs;
@@ -1344,9 +1417,11 @@ Status KvHierarchy::prefetch_blocks(u32 layer_id, const std::vector<u32>& block_
 
     for (const BlockKey& key : to_prefetch) {
         const KvBlockKey store_key{key.layer_id, sequence_id_, key.block_idx};
+        const auto io_start = std::chrono::steady_clock::now();
         Status rs = block_store_.read_block_async(
             store_key,
-            [this, key](Status st, std::vector<u8> payload, u32 tc, KvCompression comp) {
+            [this, key, io_start](Status st, std::vector<u8> payload, u32 tc, KvCompression comp) {
+                ssd_read_us_.fetch_add(elapsed_us(io_start), std::memory_order_relaxed);
                 std::vector<PendingWrite> writes;
                 std::unique_lock<std::mutex> lock(mutex_);
                 auto it = blocks_.find(key);
@@ -1586,6 +1661,8 @@ KvCacheTelemetry KvHierarchy::telemetry() const {
     t.prefetch_wasted = prefetch_wasted_;
     t.encode_us = encode_us_;
     t.decode_us = decode_us_;
+    t.ssd_read_us = ssd_read_us_.load(std::memory_order_relaxed);
+    t.ssd_write_us = ssd_write_us_.load(std::memory_order_relaxed);
 
     u64 dirty = 0;
     for (const auto& kv : blocks_) {

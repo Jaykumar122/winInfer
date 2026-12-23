@@ -1,0 +1,17 @@
+﻿{
+    "read_rand_1mb_qd1_mb_s":  1011.56,
+    "read_rand_4kb_qd1_avg_us":  71.23,
+    "tool":  "wininfer_bench_storage.exe",
+    "read_rand_4kb_qd1_mb_s":  46.59,
+    "write_rand_4kb_qd1_mb_s":  74.63,
+    "directory":  "D:\\WinInfer\\cache\\hypercache",
+    "ple_warm_ssd_read_mb":  0,
+    "read_seq_1mb_qd8_avg_us":  2975.06,
+    "read_seq_4kb_qd1_mb_s":  87.81,
+    "write_seq_1mb_qd1_mb_s":  1035.57,
+    "read_seq_4kb_qd1_avg_us":  35.83,
+    "campaign":  "007",
+    "read_seq_1mb_qd8_mb_s":  985.8,
+    "read_rand_1mb_qd1_avg_us":  551.56,
+    "ple_cold_ssd_read_mb":  13.5156
+}

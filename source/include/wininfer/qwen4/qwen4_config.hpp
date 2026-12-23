@@ -71,6 +71,8 @@ struct Qwen4Config {
     // Core dimensions
     u32 hidden_size = 2048;
     u32 num_hidden_layers = 40;
+    // MTP (nextn) layers stored inside the main GGUF after the decoder blocks (0 = none).
+    u32 embedded_mtp_layers = 0;
     u32 full_attention_interval = 4;
     u32 vocab_size = 248320;
     f32 rms_norm_eps = 1e-6f;

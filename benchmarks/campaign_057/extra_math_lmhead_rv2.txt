@@ -1,0 +1,29 @@
+﻿wininfer_cli.exe : 2026-12-19 02:26:44 [INFO] [C053-F1] Prefaulted 18703 MiB in 5982.107200 ms
+At line:31 char:3
++   & $cli @argsList 2>&1 | Out-File $outFile -Encoding UTF8
++   ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:2... 5982.107200 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:26:44 [INFO] [CUDA] Uploaded 1 resident tensors (515 MiB / budget 2560 MiB, mode=C057_LMHEAD_ONLY)
+2026-12-19 02:26:45 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:26:45 [INFO] [Runtime] Qwen4Engine loaded in 6892.262100 ms, WorkingSet=20504 MB
+Loaded Qwen4 model in 6892.29 ms
+Prompt: Prove that the square root of 2 is irrational step by step.
+Output: <think>We need to prove √2 is irrational, step by step. Provide a rigorous proof, perhaps by contradiction using the fundamental theorem of arithmetic or parity argument. Let me give a careful, complete proof with lemmas.
+
+Structure:
+1. Definitions: rational number, integer, even/odd.
+2. Lemma: if n² is even then n is even (contrapositive: if n odd then n² odd).
+3. Suppose √2 = p/q in lowest terms (or with p, q integers, q ≠ 0). Then 2q² = p².
+4. Show
+
+--- Stats ---
+  prompt_tokens=23 generated_tokens=128
+  ttft_ms=1327.87 prefill_tok_s=17.321 decode_tok_s=12.5353
+  median_itl_ms=61.5811 p90_itl_ms=102.874 p95_itl_ms=177.53 p99_itl_ms=182.334
+  ple_hits=207 ple_misses=2767
+  peak_ram_mb=21531 peak_vram_mb=788 cpu_ops=257062 gpu_ops=271
+--- MTP Speculative Decoding ---
+  draft_steps=54 total_drafts=108 accepted_drafts=73 accept_rate=67.5926%
+  draft_ms=1148.94 verify_ms=8776.73 accepted_tok_s=7.14903

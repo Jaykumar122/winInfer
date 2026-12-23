@@ -1,0 +1,5 @@
+﻿pair_1:cand,base
+pair_2:cand,base
+pair_3:base,cand
+pair_4:cand,base
+pair_5:cand,base

@@ -66,9 +66,10 @@ std::vector<u64> query_physical_core_masks() {
 
 }  // namespace
 
-ThreadPool::ThreadPool(u32 num_threads, bool pin_physical_cores)
+ThreadPool::ThreadPool(u32 num_threads, bool pin_physical_cores, u32 idle_spin_count)
     : num_threads_(std::clamp(num_threads, kMinThreads, kMaxThreads)),
-      pin_physical_cores_(pin_physical_cores) {
+      pin_physical_cores_(pin_physical_cores),
+      idle_spin_count_(idle_spin_count) {
     if (pin_physical_cores_) {
         core_masks_ = query_physical_core_masks();
         if (!core_masks_.empty()) {
@@ -155,10 +156,11 @@ void ThreadPool::worker_loop(u32 worker_index) {
 
     u64 my_gen = 0;
     for (;;) {
-        // Spin ~32768 pauses before sleeping on the condition variable so hot
-        // decode loops avoid mutex/CV kernel transitions.
+        // Spin idle_spin_count_ pauses before sleeping: decode pool uses ~131K (~1 ms on Zen 2)
+        // to bridge GPU DeltaNet/HC waits; SMT prefill pool uses a shorter spin (~8K) so idle
+        // sibling threads yield power/execution units during GPU prefill waits.
         bool has_work = false;
-        for (u32 spin = 0; spin < 32768; ++spin) {
+        for (u32 spin = 0; spin < idle_spin_count_; ++spin) {
             if (generation_.load(std::memory_order_acquire) != my_gen) {
                 has_work = true;
                 break;

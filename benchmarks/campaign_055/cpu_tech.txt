@@ -1,0 +1,30 @@
+﻿wininfer_cli.exe : 2026-12-19 02:01:22 [INFO] [C053-F1] Prefaulted 18703 MiB in 5997.863600 ms
+At line:17 char:3
++   & $cli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp-dra ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 02:0... 5997.863600 ms:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 02:01:23 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 02:01:23 [INFO] [Runtime] Qwen4Engine loaded in 6467.190400 ms, WorkingSet=19588 MB
+Loaded Qwen4 model in 6467.21 ms
+Prompt: Explain how CPU cache hierarchies, TLB misses, and NUMA topology affect memory-bound matrix multiplication.
+Output: <think>The user is asking a technical systems question about how CPU cache hierarchies, TLB misses, and NUMA topology affect memory-bound matrix multiplication. This is a deep computer architecture / HPC question. Let me give a thorough, well-organized technical explanation.
+
+Let me think about what I know:
+
+**Matrix multiplication basics**
+
+C = A × B where A is M×K, B is K×N, C is M×N.
+
+Naive triple loop: for i in M, for j in N, for k in K: C[i][j] += A[i][k]*B[k
+
+--- Stats ---
+  prompt_tokens=32 generated_tokens=128
+  ttft_ms=1781.17 prefill_tok_s=17.9657 decode_tok_s=12.9518
+  median_itl_ms=66.4642 p90_itl_ms=97.2709 p95_itl_ms=103.2 p99_itl_ms=187.411
+  ple_hits=352 ple_misses=2519
+  peak_ram_mb=21407 peak_vram_mb=0 cpu_ops=249146 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=49 total_drafts=98 accepted_drafts=79 accept_rate=80.6122%
+  draft_ms=1557.26 verify_ms=8072.93 accepted_tok_s=7.9937

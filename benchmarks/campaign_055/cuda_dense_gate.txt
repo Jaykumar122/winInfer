@@ -1,0 +1,10 @@
+﻿=== Campaign 055 GPU Dense GEMV Gate (SM 7.5, peak=192.03 GB/s) ===
+attn_qkv_gate          | Q8_0 | M=1 |  25.50 MiB | 0.2922 ms |  91.52 GB/s ( 47.7% peak)
+attn_qkv_gate          | Q8_0 | M=2 |  25.50 MiB | 0.3391 ms |  78.86 GB/s ( 41.1% peak)
+attn_qkv_gate          | Q8_0 | M=3 |  25.50 MiB | 0.4096 ms |  65.28 GB/s ( 34.0% peak)
+ssm_out                | Q8_0 | M=1 |   8.50 MiB | 0.1075 ms |  82.93 GB/s ( 43.2% peak)
+ssm_out                | Q8_0 | M=3 |   8.50 MiB | 0.2156 ms |  41.33 GB/s ( 21.5% peak)
+lm_head                | Q8_0 | M=1 | 515.31 MiB | 5.0576 ms | 106.84 GB/s ( 55.6% peak)
+lm_head                | Q8_0 | M=3 | 515.31 MiB | 6.6647 ms |  81.08 GB/s ( 42.2% peak)
+shared_gate_up         | Q8_0 | M=3 |   2.12 MiB | 0.0341 ms |  65.29 GB/s ( 34.0% peak)
+hc_dense_layer         | BF16 | M=3 |   8.00 MiB | 0.1459 ms |  57.51 GB/s ( 29.9% peak)

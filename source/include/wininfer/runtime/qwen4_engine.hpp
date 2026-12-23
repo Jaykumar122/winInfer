@@ -8,6 +8,8 @@
 #include "wininfer/cpu/ops_avx2.hpp"
 #include "wininfer/cpu/thread_pool.hpp"
 #include "wininfer/cuda/cuda_backend.hpp"
+#include "wininfer/cuda/cuda_deltanet.hpp"
+#include "wininfer/cuda/cuda_moe_offload.hpp"
 #include "wininfer/dflash2/dflash2_engine.hpp"
 #include "wininfer/gguf/gguf_parser.hpp"
 #include "wininfer/hypercache/block_store.hpp"
@@ -141,11 +143,27 @@ struct RuntimeProfile {
     u64 gemm_tiled_calls = 0;
     u64 gemm_q4k_weight_bytes = 0;
     u64 gemm_q8k_bytes = 0;
+    // Batched decode verification (MTP / speculative) stage timings.
+    u64 verify_batches = 0;
+    u64 verify_tokens = 0;
+    f64 verify_ple_ms = 0.0;
+    f64 verify_hc_ms = 0.0;
+    f64 verify_attn_ms = 0.0;
+    f64 verify_deltanet_ms = 0.0;
+    f64 verify_moe_ms = 0.0;
+    f64 verify_moe_grouping_ms = 0.0;
+    f64 verify_moe_routed_ms = 0.0;
+    f64 verify_lm_head_ms = 0.0;
 };
 
 struct GenerationStats {
     u32 prompt_tokens = 0;
     u32 generated_tokens = 0;
+    u32 reused_tokens = 0;
+    u32 prefill_tokens = 0;
+    std::string finish_reason = "stop";
+    bool cancelled = false;
+    bool truncated_by_context = false;
     f64 model_load_ms = 0.0;
     f64 ttft_ms = 0.0;
     f64 prefill_ms = 0.0;
@@ -214,7 +232,12 @@ public:
         u32 max_new_tokens,
         const sampler::SamplerConfig& sampling,
         GenerationStats& out_stats,
-        const std::function<void(const std::string&)>& on_token = nullptr);
+        const std::function<void(const std::string&)>& on_token = nullptr,
+        const std::string& session_key = std::string(),
+        const std::function<void(u32 prompt_tokens, u32 reused_tokens, u32 prefill_tokens)>& on_started = nullptr,
+        const std::function<void(u32 done, u32 total)>& on_prefill_progress = nullptr,
+        const std::function<bool()>& should_cancel = nullptr,
+        bool prefill_only = false);
 
     // Run a single forward step for token_id at position pos, optionally computing logits_[vocab_size]
     Status forward_token(u32 token_id, u32 pos, bool compute_logits = true);
@@ -245,14 +268,22 @@ private:
         const u8* data = nullptr;
         u64 byte_size = 0;
         u32 type_id = 0;
+        u32 vram_type_id = 0xFFFFFFFFu;  // Overrides type_id when transcoded for GPU VRAM (e.g. BF16 -> Q8_0)
+        bool vram_is_slice = false;
         cuda::VramAllocation vram{};
+
+        u32 gpu_type_id() const noexcept {
+            return (vram_type_id != 0xFFFFFFFFu) ? vram_type_id : type_id;
+        }
     };
 
     struct LayerTensorRefs {
         const f32* hc_attn_norm = nullptr;
+        cuda::VramAllocation hc_attn_norm_vram{};
         TensorViewRef hc_attn_down{};
         TensorViewRef hc_attn_up{};
         const f32* hc_ffn_norm = nullptr;
+        cuda::VramAllocation hc_ffn_norm_vram{};
         TensorViewRef hc_ffn_down{};
         TensorViewRef hc_ffn_up{};
 
@@ -310,6 +341,55 @@ private:
         u64 step_count = 0;
     };
 
+    // In-memory per-session prefix state snapshot for the common ChatML prefix.
+    struct DeltaNetSnapshot {
+        std::vector<f32> conv_buffer;
+        std::vector<f32> recurrent_state;
+        u32 conv_pos = 0;
+        u64 step_count = 0;
+    };
+    struct KvCacheSnapshot {
+        u32 seq_len = 0;
+        u32 num_kv_heads = 0;
+        u32 head_dim = 0;
+        u32 indexer_kv_heads = 0;
+        u32 indexer_head_dim = 0;
+        std::vector<f32> k_cache;
+        std::vector<f32> v_cache;
+        std::vector<f32> indexer_k_cache;
+    };
+    struct SessionPrefixSnapshot {
+        bool valid = false;
+        std::string session_key;
+        std::vector<u32> prompt_ids;
+        u32 boundary = 0;
+        bool mtp_valid = false;
+        std::vector<DeltaNetSnapshot> deltanet;
+        std::vector<KvCacheSnapshot> kv;
+        KvCacheSnapshot mtp_kv;
+        std::vector<u32> token_history;
+        std::vector<f32> ple_conv_buf;
+        u32 ple_conv_pos = 0;
+        std::vector<f32> streams;
+    };
+    void clear_prefix_snapshot();
+    bool prefix_snapshot_usable(const std::string& session_key,
+                                const std::vector<u32>& prompt_ids,
+                                bool track_mtp_prefill) const;
+    u32 prefix_snapshot_reuse_len(const std::vector<u32>& prompt_ids) const;
+    void restore_prefix_snapshot();
+    void capture_prefix_snapshot_trunk(SessionPrefixSnapshot& snap,
+                                       const std::string& session_key,
+                                       const std::vector<u32>& prompt_ids,
+                                       u32 boundary,
+                                       bool mtp_valid);
+    void capture_prefix_snapshot_mtp(SessionPrefixSnapshot& snap, u32 boundary);
+
+    SessionPrefixSnapshot prefix_snapshot_;
+    u32 im_start_token_id_ = 0;
+    bool im_start_resolved_ = false;
+    bool im_start_found_ = false;
+
     Status load_mtp(const std::filesystem::path& mtp_path);
     void allocate_mtp_checkpoints(u32 num_slots);
     void capture_mtp_deltanet_ckpt(u32 slot, u32 dn_idx, const recurrent::DeltaNetLayerState& st);
@@ -322,6 +402,11 @@ private:
         f32* out_h_nextn,
         f32* out_logits,
         bool compute_logits);
+    Status prefill_mtp_kv_batch(
+        const u32* token_ids,
+        const f32* h_states_hc,
+        u32 batch_m,
+        u32 start_pos);
 
     Status resolve_and_validate_tensors();
     void upload_selected_gpu_tensors();
@@ -351,15 +436,21 @@ private:
     std::unique_ptr<cpu::ThreadPool> pool_;
     std::unique_ptr<cpu::ThreadPool> prefill_pool_;
     std::unique_ptr<storage::AsyncIoEngine> ple_async_io_;
+    u32 ple_type_id_ = 20;  // GGML type of per_layer_token_embd (default IQ4_NL)
     std::unique_ptr<ple::PlePager> ple_pager_;
     std::unique_ptr<hypercache::HyperCacheManager> hypercache_;
     std::unique_ptr<cuda::CudaBackend> cuda_;
+    cuda::VramAllocation resident_arena_{};
+    std::unique_ptr<cuda::GpuDeltaNet> gpu_dn_;
+    std::unique_ptr<cuda::GpuMoeOffload> gpu_moe_offload_;
+    bool gpu_dn_states_synced_ = false;
     std::unique_ptr<scheduler::HybridScheduler> scheduler_;
 
     // Pre-resolved tensor views (zero per-token string/map lookups)
     TensorViewRef token_embd_ref_{};
     u64 token_embd_row_bytes_ = 0;
     const f32* output_hc_norm_ptr_ = nullptr;
+    cuda::VramAllocation output_hc_norm_vram_{};
     TensorViewRef output_hc_down_ref_{};
     TensorViewRef output_hc_up_ref_{};
     TensorViewRef output_weight_ref_{};
@@ -456,6 +547,11 @@ private:
     std::vector<f32> mtp_h_next_;
     std::vector<f32> mtp_enorm_buf_;
     std::vector<f32> mtp_eh_in_buf_;
+    std::vector<f32> mtp_eh_batch_buf_;
+    std::vector<f32> mtp_eh_e_out_buf_;
+    cuda::VramAllocation mtp_eh_arena_{};
+    cuda::VramAllocation mtp_eh_we_vram_{};
+    cuda::VramAllocation mtp_eh_wh_vram_{};
     std::vector<f32> mtp_logits_;
     std::vector<f32> mtp_verify_logits_;
     std::vector<f32> mtp_prefill_h_hist_;

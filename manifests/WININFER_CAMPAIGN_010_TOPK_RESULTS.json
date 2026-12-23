@@ -1,0 +1,9 @@
+﻿{
+    "ctx_8k3_topk_ms":  1789.04,
+    "ctx_4k6_topk_ms":  606.101,
+    "exact_tie_break_preserved":  true,
+    "ctx_16k_topk_ms":  5943.05,
+    "self_pin_1e30_preserved":  true,
+    "algorithm":  "Parallel std::nth_element (O(N)) + ascending std::sort across batch_m",
+    "campaign":  "010"
+}

@@ -1,0 +1,11 @@
+2026-12-13 21:48:47 [INFO] [Runtime] Qwen4Engine loaded in 335.615300 ms, WorkingSet=695 MB
+Loaded Qwen4 model in 336.741 ms
+Prompt: Write a Python function to add two numbers.
+Output: <think>The user is asking for a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation
+
+--- Stats ---
+  prompt_tokens=17 generated_tokens=32
+  ttft_ms=1277.28 prefill_tok_s=13.3095 decode_tok_s=8.10952
+  median_itl_ms=122.72 p90_itl_ms=147.811 p95_itl_ms=162.386 p99_itl_ms=174.684
+  ple_hits=88 ple_misses=680
+  peak_ram_mb=9139 peak_vram_mb=0 cpu_ops=64992 gpu_ops=0

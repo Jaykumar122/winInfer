@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wininfer-gguf",
+    "crates/editor-core",
+    "crates/syntax",
+    "crates/workspace",
+    "crates/llm",
+    "crates/context",
+    "crates/models",
+    "crates/host",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "deny"

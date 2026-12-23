@@ -1,0 +1,57 @@
+{
+  "campaign": "036",
+  "baseline_commit": "1fd979cb8c41de86b9f2eaf343cc601ffc458156",
+  "baseline_parent": "b895439f65a872e821781aa78cfa5661ed708823",
+  "branch": "master",
+  "production_command": "--mtp <sidecar> --mtp-drafts 2 --no-cuda --threads 6",
+  "simd_saturation_certification": {
+    "kernel": "dot_q4k_q8k_2rows_m_tokens_avx2",
+    "maddubs_domain": "u8 q4 in [0, 15], i8 q8 in [-128, 127] => pairwise int16 in [-3840, +3810], strictly inside [-32768, +32767] (8.5x margin, zero saturation)",
+    "madd_epi16_domain": "p in [-3840, +3810], 6-bit sc in [0, 63] => pairwise int32 in [-483840, +480060], superblock sum <= 3,870,720 << INT32_MAX",
+    "differential_test": "test_q4k_2rows_saturation_and_diff: PASS (exact integer equality across scalar, original, and optimized for all-zero, -128*15, +127*15, alternating, and 500 random blocks)",
+    "moe_batch_test_fused_and_unfused": "wininfer_test_expert_cache across batch_m={1,2,3,4,8,16,32}: PASS"
+  },
+  "unified_binary_fused_vs_unfused_5pair": {
+    "warmup_tok_s": 9.90824,
+    "fused_5trials_tok_s": [11.2353, 11.2567, 11.4348, 11.3291, 11.0190],
+    "unfused_5trials_tok_s": [11.5041, 11.3835, 11.2383, 11.0560, 11.0562],
+    "fused_median_tok_s": 11.2567,
+    "unfused_median_tok_s": 11.2383,
+    "fused_median_itl_ms": 83.1336,
+    "fused_p95_itl_ms": 106.932,
+    "unfused_median_itl_ms": 83.3745,
+    "unfused_p95_itl_ms": 102.539,
+    "median_paired_diff_tok_s": -0.0372,
+    "fused_wins_out_of_5": 2,
+    "decision": "Statistically tied/inconclusive end-to-end; keep selectable with WININFER_DISABLE_FUSED_SHARED=1 fallback and retain production default."
+  },
+  "full_bottleneck_profile": {
+    "decode_tok_s": 11.2629,
+    "draft_ms": 377.721,
+    "verify_ms": 2411.67,
+    "moe_routed_gemm_ms": 1499.56,
+    "dn_proj_ms": 245.135,
+    "moe_shared_ms": 154.231,
+    "moe_grouping_ms": 56.8319,
+    "dn_recurrence_ms": 13.6425,
+    "dn_conv_norm_ms": 8.4143
+  },
+  "multi_prompt_and_cuda": {
+    "py_ord_no_cuda_tok_s": 8.21226,
+    "geo_mtp_no_cuda_tok_s": 9.3758,
+    "arith_mtp_no_cuda_tok_s": 8.38149,
+    "long_os_mtp_no_cuda_tok_s": 7.64275,
+    "py_mtp_cuda_tok_s": 10.1151,
+    "py_mtp_cuda_load_ms": 1577.77,
+    "py_mtp_cuda_vram_mb": 2088
+  },
+  "ctest_matrix": {
+    "release_j4": "16/16 PASS (2.61s)",
+    "debug_j4_r1": "16/16 PASS (20.36s)",
+    "debug_j4_r2": "16/16 PASS (20.03s)",
+    "profile_j4_r1": "16/16 PASS (2.31s)",
+    "profile_j4_r2": "16/16 PASS (2.26s)",
+    "total_passed": 80,
+    "total_failed": 0
+  }
+}

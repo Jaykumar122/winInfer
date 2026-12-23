@@ -1,0 +1,37 @@
+﻿wininfer_cli.exe : 2026-12-19 01:26:56 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+At line:20 char:3
++   & $profCli run --model $s1 --model $s2 --model $s3 --mtp $mtp --mtp ...
++   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 01:2...-A3B-Q4_0.gguf):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-19 01:26:56 [INFO] [Runtime] Qwen4Engine loaded in 524.523700 ms, WorkingSet=884 MB
+Loaded Qwen4 model in 524.56 ms
+Prompt: Output a valid JSON object representing a weather tool call for Mumbai in Celsius with fields city, units, and include_hourly.
+Output: <think>The user wants a valid JSON object representing a weather tool call for Mumbai in Celsius with fields city, units, and include_hourly.
+
+I should output a JSON object. Let me think about what a reasonable weather tool call looks like. Fields: city, units, include_hourly.
+
+Something like:
+```json
+{
+  "city": "Mumbai",
+  "units": "celsius",
+  "include_hourly": true
+}
+```
+
+That's valid JSON. Maybe I should include a name/tool wrapper? The user said "a valid JSON object representing a weather tool
+
+--- Stats ---
+  prompt_tokens=34 generated_tokens=128
+  ttft_ms=3507.39 prefill_tok_s=9.69382 decode_tok_s=10.9369
+  median_itl_ms=82.4246 p90_itl_ms=107.5 p95_itl_ms=110.825 p99_itl_ms=227.635
+  ple_hits=736 ple_misses=2073
+  peak_ram_mb=13808 peak_vram_mb=0 cpu_ops=243908 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=47 total_drafts=94 accepted_drafts=80 accept_rate=85.1064%
+  draft_ms=1485.39 verify_ms=9978.8 accepted_tok_s=6.83558
+--- Physical Memory & I/O Stats (Decode Phase) ---
+  logical_active_mb=399545 os_read_ops=1528 os_read_mb=23.875 page_faults=1125361
+  pcie_h2d_mb=0 pcie_d2h_mb=0 ple_ssd_mb=23.875 ws_mb=13808

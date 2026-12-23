@@ -1,0 +1,25 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wininfer-ide"
+path = "src/main.rs"
+
+[dependencies]
+context = { path = "../context" }
+editor-core = { path = "../editor-core" }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+llm = { path = "../llm" }
+serde_json = "1"
+portable-pty = "0.9"
+vt100 = "0.16"
+arboard = { version = "3", default-features = false }
+syntax = { path = "../syntax" }
+workspace = { path = "../workspace" }
+
+[lints]
+workspace = true

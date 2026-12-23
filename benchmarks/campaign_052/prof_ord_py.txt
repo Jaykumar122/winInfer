@@ -1,0 +1,51 @@
+﻿wininfer_cli.exe : 2026-12-19 01:14:05 [INFO] [Runtime] Qwen4Engine loaded in 352.575400 ms, WorkingSet=695 MB
+At line:22 char:1
++ & $profCli run --model $s1 --model $s2 --model $s3 --prompt $prompts[ ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-19 01:1...rkingSet=695 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 354.766 ms
+Prompt: Write a Python function to implement binary search on a sorted list and explain its time complexity.
+Output: <think>The user wants a Python function implementing binary search plus an explanation of time complexity. Straightforward technical request. Let me write clean code, explain, and cover complexity analysis. I should include both iterative and maybe recursive versions, edge cases, and complexity discussion (O(log n) time, O(1) space iterative, O(log n) recursive due to call stack). Also mention built-in `bisect` module.
+
+Let me write good code with docstrings, type hints, and a brief explanation. Format with headers and code blocks. Keep it focused but thorough.
+
+I'll include:
+1. Iterative implementation
+
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=128
+  ttft_ms=4688.79 prefill_tok_s=5.54514 decode_tok_s=6.32108
+  median_itl_ms=146.588 p90_itl_ms=208.628 p95_itl_ms=241.066 p99_itl_ms=305.734
+  ple_hits=121 ple_misses=2333
+  peak_ram_mb=12161 peak_vram_mb=0 cpu_ops=207240 gpu_ops=0
+--- Prefill Breakdown (total over 26 prompt tokens) ---
+  prefill_ple_ms=55.8116
+  prefill_hc_ms=217.862
+  prefill_attn_ms=122.446
+  prefill_deltanet_ms=417.075
+  prefill_moe_ms=3804.1
+  prefill_lm_head_ms=56.4824
+  prefill_total_ms=4688.79
+--- Indexer & PLE Stats ---
+  indexer_score_ms=0 indexer_topk_ms=0 indexer_gqa_ms=0
+  indexer_scored_pairs=0 indexer_avx2_calls=0 indexer_cuda_calls=0
+  ple_hits=121 ple_misses=2333 prefill_ple_ms=55.8116
+--- MoE & DeltaNet Batch Stats ---
+  moe_grouping_ms=34.1115 moe_routed_gemm_ms=3610.57 moe_shared_ms=940.425
+  moe_unique_experts=4469 moe_total_assignments=8320 moe_barriers=458
+  dn_proj_ms=362.308 dn_conv_norm_ms=12.6478 dn_recurrence_ms=41.3041 dn_chunk_size=1
+--- GEMM Kernel Stats ---
+  gemm_q4k_calls=0 gemm_tiled_calls=0 gemm_q8k_quant_ms=0 gemm_q4k_kernel_ms=0 gemm_q4k_logical_gbs=0
+--- Decode Profile (avg ms/token over 127 forward_token steps) ---
+  embd_ms=0.201607
+  ple_io_ms=0.943719 ple_compute_ms=0.816476
+  hc_mix_combine_ms=18.4182
+  deltanet_proj_ms=32.5183 deltanet_core_ms=2.63107
+  attn_proj_ms=9.46562 attn_core_ms=1.1388
+  moe_total_ms=77.801 (router=2.35147 b1_gu=49.0432 b2_down=20.1574 shared=7.40493)
+  output_hc_ms=0.244328 lm_head_ms=14.8184
+  sampler_ms=0.302537
+  total_forward_ms=159.103

@@ -156,6 +156,83 @@ f32 vec_dot_q8_0_f32_ref(const void* vx, const f32* y, u64 n) {
     return total;
 }
 
+f32 vec_dot_q2_k_f32_ref(const void* vx, const f32* y, u64 n) {
+    const auto* blocks = static_cast<const BlockQ2_K*>(vx);
+    const u64 nb = n / kQK_K;
+    f32 total = 0.0f;
+
+    for (u64 b = 0; b < nb; ++b) {
+        const BlockQ2_K& blk = blocks[b];
+        const f32 d = fp16_to_fp32(blk.d);
+        const f32 dmin = fp16_to_fp32(blk.dmin);
+        const f32* yb = y + b * kQK_K;
+        const u8* q = blk.qs;
+        u32 is = 0;
+        u64 y_off = 0;
+
+        for (u32 half = 0; half < 2; ++half) {
+            for (u32 shift = 0; shift < 8; shift += 2) {
+                {
+                    const u8 sc = blk.scales[is++];
+                    const f32 dl = d * static_cast<f32>(sc & 0x0Fu);
+                    const f32 ml = dmin * static_cast<f32>(sc >> 4);
+                    for (u32 l = 0; l < 16; ++l) {
+                        total += (dl * static_cast<f32>((q[l] >> shift) & 3u) - ml) * yb[y_off++];
+                    }
+                }
+                {
+                    const u8 sc = blk.scales[is++];
+                    const f32 dl = d * static_cast<f32>(sc & 0x0Fu);
+                    const f32 ml = dmin * static_cast<f32>(sc >> 4);
+                    for (u32 l = 16; l < 32; ++l) {
+                        total += (dl * static_cast<f32>((q[l] >> shift) & 3u) - ml) * yb[y_off++];
+                    }
+                }
+            }
+            q += 32;
+        }
+    }
+    return total;
+}
+
+f32 vec_dot_q3_k_f32_ref(const void* vx, const f32* y, u64 n) {
+    const auto* blocks = static_cast<const BlockQ3_K*>(vx);
+    const u64 nb = n / kQK_K;
+    f32 total = 0.0f;
+
+    for (u64 b = 0; b < nb; ++b) {
+        const BlockQ3_K& blk = blocks[b];
+        const f32 d = fp16_to_fp32(blk.d);
+        i8 sc[16]{};
+        unpack_q3_k_scales(blk.scales, sc);
+
+        const f32* yb = y + b * kQK_K;
+        const u8* q = blk.qs;
+        const u8* hm = blk.hmask;
+        u32 is = 0;
+        u32 m = 1u;
+        u64 y_off = 0;
+
+        for (u32 half = 0; half < 2; ++half) {
+            for (u32 shift = 0; shift < 8; shift += 2) {
+                const f32 dl0 = d * static_cast<f32>(sc[is++]);
+                for (u32 l = 0; l < 16; ++l) {
+                    const i32 q3 = static_cast<i32>((q[l] >> shift) & 3u) - ((hm[l] & m) ? 0 : 4);
+                    total += dl0 * static_cast<f32>(q3) * yb[y_off++];
+                }
+                const f32 dl1 = d * static_cast<f32>(sc[is++]);
+                for (u32 l = 16; l < 32; ++l) {
+                    const i32 q3 = static_cast<i32>((q[l] >> shift) & 3u) - ((hm[l] & m) ? 0 : 4);
+                    total += dl1 * static_cast<f32>(q3) * yb[y_off++];
+                }
+                m <<= 1;
+            }
+            q += 32;
+        }
+    }
+    return total;
+}
+
 f32 vec_dot_q4_k_f32_ref(const void* vx, const f32* y, u64 n) {
     const auto* blocks = static_cast<const BlockQ4_K*>(vx);
     const u64 nb = n / kQK_K;

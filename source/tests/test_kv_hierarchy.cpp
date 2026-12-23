@@ -515,6 +515,84 @@ void test_append_batch_parity(const std::filesystem::path& base_dir) {
     CHECK(kv_bat.shutdown().is_ok(), "append_batch bat shutdown");
 }
 
+void test_adaptive_memory_pressure_c051(const std::filesystem::path& base_dir) {
+    std::cout << "[TEST] Adaptive memory-pressure KV tiering (no-pressure vs pressure)...\n";
+    const std::filesystem::path dir_ok = base_dir / "adaptive_ok";
+    const std::filesystem::path dir_press = base_dir / "adaptive_press";
+    clean_dir(dir_ok);
+    clean_dir(dir_press);
+
+    constexpr u32 kLayers = 2;
+    constexpr u32 kHeads = 2;
+    constexpr u32 kHeadDim = 64;
+    constexpr u32 kStride = kHeads * kHeadDim;
+
+    // 1. Sufficient headroom: 64 MiB safety reserve -> zero SSD I/O
+    {
+        KvMemoryConfig cfg;
+        cfg.mode = KvCacheMode::Auto;
+        cfg.compression = KvCompression::NoneF32;
+        cfg.ram_budget_bytes = 0;
+        cfg.ssd_budget_bytes = 16ULL * 1024ULL * 1024ULL;
+        cfg.block_size_tokens = 32;
+        cfg.adaptive_pressure_enabled = true;
+        cfg.safety_reserve_bytes = 64ULL * 1024ULL * 1024ULL;
+        cfg.cache_dir = dir_ok.string();
+
+        KvHierarchy kv;
+        CHECK(kv.init(cfg, kLayers, kHeads, kHeadDim, 0xA1ULL, 0xB1ULL).is_ok(), "adaptive ok init");
+        std::vector<f32> k_tok, v_tok;
+        for (u32 pos = 0; pos < 96; ++pos) {
+            for (u32 l = 0; l < kLayers; ++l) {
+                make_token_kv(l, pos, kStride, k_tok, v_tok);
+                CHECK(kv.append_token(l, pos, k_tok.data(), v_tok.data()).is_ok(), "adaptive ok append");
+            }
+        }
+        const auto tel = kv.telemetry();
+        CHECK(kv.effective_mode() == KvCacheMode::RamOnly, "adaptive ok stays RamOnly");
+        CHECK(tel.ssd_writes == 0 && tel.ssd_reads == 0, "adaptive ok zero SSD I/O");
+        CHECK(kv.shutdown().is_ok(), "adaptive ok shutdown");
+    }
+
+    // 2. Simulated pressure: reserve > physical RAM -> transitions to Hybrid, spills & restores exact FP32
+    {
+        KvMemoryConfig cfg;
+        cfg.mode = KvCacheMode::Auto;
+        cfg.compression = KvCompression::NoneF32;
+        cfg.ram_budget_bytes = 0;
+        cfg.ssd_budget_bytes = 16ULL * 1024ULL * 1024ULL;
+        cfg.block_size_tokens = 32;
+        cfg.adaptive_pressure_enabled = true;
+        cfg.safety_reserve_bytes = 256ULL * 1024ULL * 1024ULL * 1024ULL;  // 256 GiB > 32 GiB
+        cfg.cache_dir = dir_press.string();
+
+        KvHierarchy kv;
+        CHECK(kv.init(cfg, kLayers, kHeads, kHeadDim, 0xA2ULL, 0xB2ULL).is_ok(), "adaptive press init");
+        std::vector<f32> k_tok, v_tok;
+        for (u32 pos = 0; pos < 160; ++pos) {
+            for (u32 l = 0; l < kLayers; ++l) {
+                make_token_kv(l, pos, kStride, k_tok, v_tok);
+                CHECK(kv.append_token(l, pos, k_tok.data(), v_tok.data()).is_ok(), "adaptive press append");
+            }
+        }
+        CHECK(kv.drain().is_ok(), "adaptive press drain");
+        const auto tel = kv.telemetry();
+        CHECK(kv.effective_mode() == KvCacheMode::Hybrid, "adaptive press transitions to Hybrid");
+        CHECK(tel.ssd_writes > 0, "adaptive press spills cold blocks to SSD");
+
+        const f32* out_k = nullptr;
+        const f32* out_v = nullptr;
+        u32 out_tc = 0;
+        CHECK(kv.get_block_view(0, 0, out_k, out_v, out_tc, false).is_ok(), "adaptive press reload block 0");
+        CHECK(out_tc == 32, "adaptive press block 0 token count == 32");
+        make_token_kv(0, 0, kStride, k_tok, v_tok);
+        for (u32 d = 0; d < kStride; ++d) {
+            CHECK(out_k[d] == k_tok[d] && out_v[d] == v_tok[d], "adaptive press exact FP32 KV parity");
+        }
+        CHECK(kv.shutdown().is_ok(), "adaptive press shutdown");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -529,6 +607,7 @@ int main() {
     test_mtp_rollback_truncate(base_dir);
     test_persistence_and_model_mismatch(base_dir);
     test_append_batch_parity(base_dir);
+    test_adaptive_memory_pressure_c051(base_dir);
 
     if (g_failures == 0) {
         std::cout << "[PASS] All test_kv_hierarchy tests passed!\n";

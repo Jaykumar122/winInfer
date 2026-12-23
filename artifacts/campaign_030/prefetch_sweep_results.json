@@ -1,0 +1,41 @@
+{
+  "campaign": "030",
+  "baseline_commit": "9cf60261c20c89a7f99f7d2acb87f85af04d6d43",
+  "parent_campaign_028_commit": "53f7f72d1e063775e37493d86ddbc850d1d09c77",
+  "microbenchmark_20_rand_trials_72mb_pool": {
+    "gateup_2048x512_nb8": {
+      "b+0_HW":  { "median_ms": 10.111, "min_ms": 9.573, "max_ms": 10.561, "std_ms": 0.285, "eff_gbs": 6.95 },
+      "b+1_T0":  { "median_ms": 10.580, "min_ms": 10.462, "max_ms": 11.812, "std_ms": 0.368, "eff_gbs": 6.65 },
+      "b+2_T0":  { "median_ms": 12.830, "min_ms": 12.543, "max_ms": 13.719, "std_ms": 0.313, "eff_gbs": 5.48 },
+      "b+3_T0":  { "median_ms": 13.640, "min_ms": 13.434, "max_ms": 14.536, "std_ms": 0.284, "eff_gbs": 5.15 },
+      "b+4_T0":  { "median_ms": 13.600, "min_ms": 13.376, "max_ms": 15.011, "std_ms": 0.414, "eff_gbs": 5.17 },
+      "b+2_T1":  { "median_ms": 12.903, "min_ms": 12.749, "max_ms": 14.270, "std_ms": 0.392, "eff_gbs": 5.45 },
+      "b+2_NTA": { "median_ms": 12.816, "min_ms": 12.534, "max_ms": 13.844, "std_ms": 0.296, "eff_gbs": 5.49 }
+    },
+    "down_512x2048_nb2": {
+      "b+0_HW":  { "median_ms": 8.644, "min_ms": 8.550, "max_ms": 9.218, "std_ms": 0.144, "eff_gbs": 8.13 },
+      "b+1_T0":  { "median_ms": 8.940, "min_ms": 8.881, "max_ms": 9.166, "std_ms": 0.075, "eff_gbs": 7.86 },
+      "b+2_T0":  { "median_ms": 8.749, "min_ms": 8.607, "max_ms": 9.197, "std_ms": 0.127, "eff_gbs": 8.04 },
+      "b+3_T0":  { "median_ms": 8.745, "min_ms": 8.625, "max_ms": 9.731, "std_ms": 0.320, "eff_gbs": 8.04 },
+      "b+4_T0":  { "median_ms": 8.719, "min_ms": 8.630, "max_ms": 8.998, "std_ms": 0.079, "eff_gbs": 8.06 },
+      "b+2_T1":  { "median_ms": 8.711, "min_ms": 8.617, "max_ms": 9.554, "std_ms": 0.192, "eff_gbs": 8.07 },
+      "b+2_NTA": { "median_ms": 8.727, "min_ms": 8.602, "max_ms": 9.917, "std_ms": 0.273, "eff_gbs": 8.06 }
+    }
+  },
+  "end_to_end_b0_hw_t6_nocuda": {
+    "mtp_k2_trials_tok_s": [10.0356, 10.3424, 12.2801],
+    "mtp_k2_median_tok_s": 10.3424,
+    "mtp_k2_peak_tok_s": 12.2801,
+    "mtp_k2_peak_accept_rate": 1.0,
+    "ordinary_tok_s": 8.24491,
+    "dflash2_adaptive_tok_s": 7.96326,
+    "prefill_moe_ms": 683.224
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.76 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 20.88 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.62 }
+  },
+  "functional_decision": "PASS",
+  "performance_decision": "PERFORMANCE_PASS_MICROBENCH_AND_PREFILL (b+0_HW +26.9% GateUp microbench, -4.9% prefill_moe, +1.0% MTP median / 12.280 tok/s all-time peak!)"
+}

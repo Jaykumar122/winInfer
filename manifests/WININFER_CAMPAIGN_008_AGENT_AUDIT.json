@@ -1,0 +1,16 @@
+﻿{
+    "ctest_debug":  "13/13 (16.40s)",
+    "verdict":  "PASS",
+    "agent_g_id":  "79a46e0d-3c70-43eb-b996-dd696a9f8a61",
+    "campaign":  "008",
+    "reproduced_short_context_tok_s":  {
+                                           "ram_only_none":  10.83,
+                                           "ram_only_fp16":  10.72,
+                                           "unified_adaptive_hybrid_mtp":  11.51,
+                                           "hybrid_1mb":  10.32
+                                       },
+    "ctest_profile_cpu_only":  "13/13 (3.47s)",
+    "ctest_release":  "13/13 (3.44s)",
+    "hello_hybrid_parity_verified":  true,
+    "cli_path_isolation_verified":  true
+}

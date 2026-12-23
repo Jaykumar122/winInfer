@@ -1,0 +1,10 @@
+{
+  "campaign": "013",
+  "workstream": "B (Q8_0/BF16 DeltaNet Projections)",
+  "changes": [
+    "Hoisted token-1 X loads (x1_0..x1_3) out of the 4-row loop in vec_dot_q8_0_4rows_m_tokens_avx2 (cuts X loads in half when nt == 2)",
+    "Increased Q8_0 prefetch distance to b + 4 (+136B)"
+  ],
+  "note": "AVX2 implementation uses standard FP32 FMA; does not claim VNNI VPDPBUSD or dp4a.",
+  "measured_534_warm": {"dn_total_ms": 6025.76, "dn_proj_ms": 5323.66, "dn_conv_norm_ms": 244.466, "dn_recurrence_ms": 455.354, "c12_dn_proj_ms": 5585.68, "dn_proj_delta_pct": -4.69}
+}

@@ -1,0 +1,23 @@
+﻿{
+    "python_64tok_unified_adaptive":  {
+                                          "draft_ms":  319.069,
+                                          "verify_ms":  3575.06,
+                                          "accepted_drafts":  26,
+                                          "draft_steps":  16,
+                                          "warm_median_tok_s":  11.5225,
+                                          "total_drafts":  31,
+                                          "accept_rate_pct":  83.871
+                                      },
+    "france_22tok_unified_adaptive":  {
+                                          "draft_ms":  185.172,
+                                          "verify_ms":  2118.29,
+                                          "accepted_drafts":  15,
+                                          "draft_steps":  8,
+                                          "warm_median_tok_s":  12.5787,
+                                          "total_drafts":  15,
+                                          "accept_rate_pct":  100
+                                      },
+    "sidecar_sha256":  "a0ffbc982c16e9a51d47a1cd71259ee1aef68bcf37f1435b1d6df23949e2ae57",
+    "campaign":  "007",
+    "sidecar":  "mtp-Qwen4-35B-A3B-Q4_0.gguf"
+}

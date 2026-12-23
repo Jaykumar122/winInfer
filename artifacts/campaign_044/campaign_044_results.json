@@ -1,0 +1,43 @@
+{
+  "campaign": "044",
+  "baseline_commit": "913bb5b5e1b57eadccef2b51268371e9d422a5d2",
+  "baseline_parent": "635f4e5de27b1eb0083179faa975566aa9358973",
+  "branch": "master",
+  "production_command": "--mtp <sidecar> --mtp-drafts 2 --no-cuda --threads 6",
+  "c043_reconciliation": {
+    "opt_median_tok_s": 11.8010,
+    "base_median_tok_s": 11.4406,
+    "diff_of_medians_tok_s": 0.3604,
+    "paired_median_diff_tok_s": 0.0935,
+    "paired_mean_diff_tok_s": 0.1807,
+    "opt_ver_med_ms": 2278.84,
+    "base_ver_med_ms": 2329.03,
+    "diff_of_ver_med_ms": -50.19,
+    "paired_ver_med_diff_ms": -13.55
+  },
+  "baseline_5trial": {
+    "trials_tok_s": [11.2422, 10.7635, 11.6789, 11.056, 11.396],
+    "median_tok_s": 11.2422,
+    "profile": {"decode_tok_s": 11.7371, "verify_ms": 2303.27, "moe_routed_gemm_ms": 1483.98, "moe_shared_ms": 214.162, "moe_grouping_ms": 59.404}
+  },
+  "moe_split_ab_10pair": {
+    "classification": "OPT-IN EXPERIMENTAL (WININFER_ENABLE_MOE_SPLIT=1)",
+    "split_median_tok_s": 11.7405,
+    "base_median_tok_s": 11.5006,
+    "diff_of_medians_tok_s": 0.23995,
+    "paired_median_diff_tok_s": 0.2711,
+    "paired_mean_diff_tok_s": 0.0766,
+    "paired_stdev_tok_s": 0.8190,
+    "wins_out_of_10": 7,
+    "split_ver_med_ms": 2283.25,
+    "base_ver_med_ms": 2342.64,
+    "paired_ver_med_diff_ms": -66.14,
+    "output_parity": "10/10",
+    "accept_rate_pct": 82.6087
+  },
+  "ctest_matrix": {
+    "total_passed": 80,
+    "total_failed": 0
+  },
+  "agent_g_verdict": "PASS"
+}

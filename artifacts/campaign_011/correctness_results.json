@@ -1,0 +1,25 @@
+﻿{
+    "ctx_4k6_output":  "\u003cthink\u003e\u003c/think\u003e4",
+    "moe_batch_equivalence":  {
+                                  "rel_err_tol":  0.0001,
+                                  "status":  "PASSED",
+                                  "cos_sim_min":  0.999999
+                              },
+    "ctx_16k_output":  "\u003cthink\u003e\u003c/think\u003e4",
+    "campaign":  "011",
+    "ctx_8k3_output":  "\u003cthink\u003e\u003c/think\u003e**4**",
+    "ctx_2k3_output":  "\u003cthink\u003e\u003c/think\u003e4",
+    "hello_parity":  ", I\u0027m trying to use",
+    "ctx_534_output":  "\u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4",
+    "deltanet_chunked_parity":  {
+                                    "status":  "PASSED",
+                                    "cos_sim_min":  0.999999,
+                                    "chunk_sizes":  [
+                                                        4,
+                                                        8,
+                                                        16,
+                                                        32
+                                                    ],
+                                    "max_abs_tol":  0.0001
+                                }
+}

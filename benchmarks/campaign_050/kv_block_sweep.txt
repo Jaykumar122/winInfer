@@ -1,0 +1,12 @@
+﻿rand_read_qd4          | Read  | Rand | blk= 16384 | QD= 4 | MB/s=  179.77 | IOPS= 11505.5 | avg=  346.6 | p50=  336.1 | p95=  397.3 | p99=  484.2
+rand_write_qd4         | Write | Rand | blk= 16384 | QD= 4 | MB/s=  332.45 | IOPS= 21276.5 | avg=  187.3 | p50=  184.4 | p95=  222.4 | p99=  256.0
+seq_write_qd4          | Write | Seq  | blk= 16384 | QD= 4 | MB/s=  335.15 | IOPS= 21449.6 | avg=  185.5 | p50=  181.0 | p95=  220.6 | p99=  304.2
+rand_read_qd4          | Read  | Rand | blk= 65536 | QD= 4 | MB/s=  433.20 | IOPS=  6931.2 | avg=  575.7 | p50=  569.9 | p95=  644.1 | p99=  760.2
+rand_write_qd4         | Write | Rand | blk= 65536 | QD= 4 | MB/s= 1023.01 | IOPS= 16368.2 | avg=  243.6 | p50=  228.8 | p95=  286.6 | p99=  342.3
+seq_write_qd4          | Write | Seq  | blk= 65536 | QD= 4 | MB/s= 1021.90 | IOPS= 16350.4 | avg=  243.7 | p50=  232.7 | p95=  286.7 | p99=  527.4
+rand_read_qd4          | Read  | Rand | blk=262144 | QD= 4 | MB/s= 1077.20 | IOPS=  4308.8 | avg=  920.2 | p50=  908.6 | p95= 1057.5 | p99= 1337.4
+rand_write_qd4         | Write | Rand | blk=262144 | QD= 4 | MB/s= 2063.66 | IOPS=  8254.7 | avg=  479.7 | p50=  476.3 | p95=  555.3 | p99=  605.1
+seq_write_qd4          | Write | Seq  | blk=262144 | QD= 4 | MB/s= 1944.34 | IOPS=  7777.3 | avg=  510.3 | p50=  489.2 | p95=  628.9 | p99=  911.5
+rand_read_qd4          | Read  | Rand | blk=589824 | QD= 4 | MB/s= 1459.50 | IOPS=  2594.7 | avg= 1530.7 | p50= 1507.6 | p95= 1753.0 | p99= 2082.7
+rand_write_qd4         | Write | Rand | blk=589824 | QD= 4 | MB/s= 2226.06 | IOPS=  3957.4 | avg= 1002.6 | p50=  915.5 | p95= 1569.7 | p99= 2069.3
+seq_write_qd4          | Write | Seq  | blk=589824 | QD= 4 | MB/s= 2129.74 | IOPS=  3786.2 | avg= 1050.0 | p50= 1003.8 | p95= 1477.0 | p99= 2131.9

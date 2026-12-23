@@ -1,0 +1,85 @@
+{
+  "campaign": "022",
+  "baseline_commit": "e2e085528d422518530b167cf5e15ba4fdfa19e5",
+  "parent_campaign_020_commit": "ecbf99705621398fdd977f3a1166e54bdb9b46af",
+  "reference": "sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0",
+  "adapter": "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+  "prompt": "What is 2 + 2? Answer concisely.",
+  "max_tokens": 24,
+  "live_40layer_runs": {
+    "ordinary_6t_cmd": {
+      "output": "<think>We need answer concise. 4.</think>4",
+      "prompt_tokens": 22,
+      "generated_tokens": 11,
+      "load_ms": 1562.45,
+      "ttft_ms": 1817.77,
+      "decode_tok_s": 8.73702,
+      "median_itl_ms": 114.939,
+      "peak_ram_mb": 8423,
+      "peak_vram_mb": 2292
+    },
+    "dflash2_live_tap_6t": {
+      "output": "<think>We need answer concise. 2+2=4.</think>4",
+      "prompt_tokens": 22,
+      "generated_tokens": 15,
+      "load_ms": 1727.99,
+      "ttft_ms": 1907.06,
+      "decode_tok_s": 6.33622,
+      "median_itl_ms": 139.228,
+      "peak_ram_mb": 8832,
+      "peak_vram_mb": 2292,
+      "hc_capture_complete": true,
+      "dflash2_load_ms": 124.898,
+      "dflash2_draft_blocks": 15,
+      "dflash2_draft_ms": 163.142,
+      "dflash2_ms_per_block": 10.876
+    },
+    "dflash2_live_tap_12t_cmd": {
+      "output": "<think>We need answer concise. 4.</think>4",
+      "exact_match_vs_ordinary": true,
+      "prompt_tokens": 22,
+      "generated_tokens": 11,
+      "load_ms": 1667.08,
+      "ttft_ms": 2102.35,
+      "decode_tok_s": 7.29657,
+      "median_itl_ms": 136.298,
+      "peak_ram_mb": 8635,
+      "peak_vram_mb": 2292,
+      "hc_capture_complete": true,
+      "dflash2_load_ms": 127.233,
+      "dflash2_draft_blocks": 11,
+      "dflash2_draft_ms": 182.568,
+      "dflash2_ms_per_block": 16.597
+    },
+    "mtp_k2_6t_cmd": {
+      "output": "<think>We need answer concise. 4.</think>4",
+      "exact_match_vs_ordinary": true,
+      "prompt_tokens": 22,
+      "generated_tokens": 11,
+      "load_ms": 1640.26,
+      "ttft_ms": 1753.95,
+      "decode_tok_s": 5.86745,
+      "median_itl_ms": 154.144,
+      "peak_ram_mb": 9464,
+      "peak_vram_mb": 2088,
+      "mtp_draft_steps": 6,
+      "mtp_total_drafts": 11,
+      "mtp_accepted_drafts": 6,
+      "mtp_accept_rate": 0.545455,
+      "mtp_draft_ms": 121.361,
+      "mtp_verify_ms": 1722.2
+    },
+    "missing_dflash2_model_failure_safety": {
+      "exit_code": 1,
+      "error": "IoError: DFlash2 load failed: Failed to stat GGUF file"
+    }
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.88 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 21.25 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.81 }
+  },
+  "thread_default_recommendation": 6,
+  "decision": "EXPERIMENTAL",
+  "production_default": "MTP K=2"
+}

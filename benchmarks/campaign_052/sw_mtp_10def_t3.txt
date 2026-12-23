@@ -1,0 +1,17 @@
+﻿Loaded Qwen4 model in 485.024 ms
+Prompt: Write a Python function to implement binary search on a sorted list and explain its time complexity.
+Output: <think>The user wants a Python function implementing binary search plus an explanation of time complexity. Straightforward technical request. Let me write clean code, explain, and cover complexity analysis. I'll include an iterative version (primary), maybe a recursive one, and discuss O(log n), space complexity, edge cases, and the `
+
+--- Stats ---
+  prompt_tokens=26 generated_tokens=64
+  ttft_ms=1644.87 prefill_tok_s=15.8067 decode_tok_s=10.3238
+  median_itl_ms=79.9075 p90_itl_ms=154.288 p95_itl_ms=212.165 p99_itl_ms=272.989
+  ple_hits=96 ple_misses=1658
+  peak_ram_mb=11885 peak_vram_mb=0 cpu_ops=151545 gpu_ops=0
+--- MTP Speculative Decoding ---
+  draft_steps=28 total_drafts=55 accepted_drafts=35 accept_rate=63.6364%
+  draft_ms=889.47 verify_ms=5159.82 accepted_tok_s=5.64582
+
+2026-12-19 01:20:15 [INFO] [MTP] Loaded Qwen4 MTP Q4_0 sidecar (mtp-Qwen4-35B-A3B-Q4_0.gguf)
+2026-12-19 01:20:15 [INFO] [Runtime] Qwen4Engine loaded in 484.994700 ms, WorkingSet=884 MB
+

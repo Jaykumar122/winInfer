@@ -1,0 +1,416 @@
+﻿=== CFG1: CPU_ONLY_6T (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:00:42 [INFO] [Runtime] Qwen4Engine loaded in 319.058400 ms, WorkingSet=605 MB
+At line:1 char:461
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:0...rkingSet=605 MB:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Loaded Qwen4 model in 320.508 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief explanation. Possibly mention alternatives (x**2 vs x*x, math.pow, operator.pow). Keep it concise but helpful.
+
+Let
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1918.26 prefill_tok_s=10.4261 decode_tok_s=8.43876
+  median_itl_ms=115.441 p95_itl_ms=144.089
+  ple_hits=136 ple_misses=1194
+  peak_ram_mb=10764 peak_vram_mb=0 cpu_ops=112408 gpu_ops=0
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.0141222
+  ple_io_ms=0.293473 ple_compute_ms=0.7381
+  hc_mix_combine_ms=18.2294
+  deltanet_proj_ms=31.6058 deltanet_core_ms=3.47525
+  attn_proj_ms=9.08335 attn_core_ms=0.733971
+  moe_total_ms=40.7647 (router=2.33849 b1_gu=21.058 b2_down=12.1714 shared=5.14207)
+  output_hc_ms=0.255951 lm_head_ms=14.7706
+  sampler_ms=0.302486
+  total_forward_ms=120.035
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief explanation. Possibly mention alternatives (x**2 vs x*x, math.pow, operator.pow). Keep it concise but helpful.
+
+Let
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=883.62 prefill_tok_s=22.6342 decode_tok_s=8.94586
+  median_itl_ms=107.907 p95_itl_ms=143.429
+  ple_hits=1466 ple_misses=1194
+  peak_ram_mb=10764 peak_vram_mb=0 cpu_ops=112408 gpu_ops=0
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00396349
+  ple_io_ms=0.00515238 ple_compute_ms=0.736473
+  hc_mix_combine_ms=19.7001
+  deltanet_proj_ms=32.6764 deltanet_core_ms=3.62604
+  attn_proj_ms=9.13447 attn_core_ms=0.72384
+  moe_total_ms=31.341 (router=2.9969 b1_gu=14.2336 b2_down=8.90228 shared=5.15423)
+  output_hc_ms=0.238087 lm_head_ms=14.9655
+  sampler_ms=0.292061
+  total_forward_ms=113.224
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief explanation. Possibly mention alternatives (x**2 vs x*x, math.pow, operator.pow). Keep it concise but helpful.
+
+Let
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=868.789 prefill_tok_s=23.0205 decode_tok_s=9.4762
+  median_itl_ms=105.838 p95_itl_ms=119.545
+  ple_hits=2796 ple_misses=1194
+  peak_ram_mb=10764 peak_vram_mb=0 cpu_ops=112408 gpu_ops=0
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00387302
+  ple_io_ms=0.00480476 ple_compute_ms=0.689116
+  hc_mix_combine_ms=17.9247
+  deltanet_proj_ms=31.2012 deltanet_core_ms=3.34996
+  attn_proj_ms=8.75676 attn_core_ms=0.722724
+  moe_total_ms=29.3224 (router=2.30293 b1_gu=13.6994 b2_down=8.35155 shared=4.91546)
+  output_hc_ms=0.230811 lm_head_ms=14.5944
+  sampler_ms=0.291341
+  total_forward_ms=106.869
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief explanation. Possibly mention alternatives (x**2 vs x*x, math.pow, operator.pow). Keep it concise but helpful.
+
+Let
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=880.136 prefill_tok_s=22.7237 decode_tok_s=9.39858
+  median_itl_ms=106.203 p95_itl_ms=120.825
+  ple_hits=4126 ple_misses=1194
+  peak_ram_mb=10764 peak_vram_mb=0 cpu_ops=112408 gpu_ops=0
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00394603
+  ple_io_ms=0.00465714 ple_compute_ms=0.680129
+  hc_mix_combine_ms=18.1762
+  deltanet_proj_ms=31.4134 deltanet_core_ms=3.35531
+  attn_proj_ms=9.1237 attn_core_ms=0.716956
+  moe_total_ms=29.2023 (router=2.32592 b1_gu=13.5144 b2_down=8.29521 shared=5.01675)
+  output_hc_ms=0.230306 lm_head_ms=14.7705
+  sampler_ms=0.299495
+  total_forward_ms=107.747
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief explanation. Possibly mention alternatives (x**2 vs x*x, math.pow, operator.pow). Keep it concise but helpful.
+
+Let
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=939.098 prefill_tok_s=21.297 decode_tok_s=9.20921
+  median_itl_ms=107.413 p95_itl_ms=122.699
+  ple_hits=5456 ple_misses=1194
+  peak_ram_mb=10764 peak_vram_mb=0 cpu_ops=112408 gpu_ops=0
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00507619
+  ple_io_ms=0.00486032 ple_compute_ms=0.689837
+  hc_mix_combine_ms=17.9731
+  deltanet_proj_ms=31.7923 deltanet_core_ms=3.40674
+  attn_proj_ms=9.42903 attn_core_ms=0.729551
+  moe_total_ms=30.7585 (router=2.36474 b1_gu=14.1071 b2_down=9.19664 shared=5.03663)
+  output_hc_ms=0.2436 lm_head_ms=14.8628
+  sampler_ms=0.300916
+  total_forward_ms=109.969
+
+=== CFG2: HYBRID_BASIC_1790 (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:01:26 [INFO] [CUDA] Uploaded 81 resident tensors (1790 MiB / budget 2560 MiB, 
+policy=basic)
+At line:1 char:800
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:0..., policy=basic):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:01:26 [INFO] [Runtime] Qwen4Engine loaded in 1235.257300 ms, WorkingSet=2523 MB
+Loaded Qwen4 model in 1235.35 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide clean code, maybe with a brief explanation, and possibly mention alternatives (like `**2`, `pow`, `math` module). Keep it concise but useful.
+
+Let me write a good
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1799.74 prefill_tok_s=11.1127 decode_tok_s=9.80809
+  median_itl_ms=102.876 p95_itl_ms=115.205
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10700 peak_vram_mb=1790 cpu_ops=105704 gpu_ops=6704
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.0141381
+  ple_io_ms=0.299703 ple_compute_ms=0.723122
+  hc_mix_combine_ms=18.4238
+  deltanet_proj_ms=24.3995 deltanet_core_ms=3.52223
+  attn_proj_ms=7.17201 attn_core_ms=0.700903
+  moe_total_ms=40.6506 (router=3.03309 b1_gu=21.0172 b2_down=11.544 shared=4.98003)
+  output_hc_ms=0.241611 lm_head_ms=7.04414
+  sampler_ms=0.283648
+  total_forward_ms=103.256
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide clean code, maybe with a brief explanation, and possibly mention alternatives (like `**2`, `pow`, `math` module). Keep it concise but useful.
+
+Let me write a good
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=893.265 prefill_tok_s=22.3898 decode_tok_s=10.8174
+  median_itl_ms=93.1534 p95_itl_ms=99.5813
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10700 peak_vram_mb=1790 cpu_ops=105704 gpu_ops=6704
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00394127
+  ple_io_ms=0.00481587 ple_compute_ms=0.693233
+  hc_mix_combine_ms=18.6349
+  deltanet_proj_ms=24.4024 deltanet_core_ms=3.42796
+  attn_proj_ms=7.27451 attn_core_ms=0.707305
+  moe_total_ms=31.0843 (router=3.02406 b1_gu=14.3356 b2_down=8.3871 shared=5.25928)
+  output_hc_ms=0.28231 lm_head_ms=7.02047
+  sampler_ms=0.277094
+  total_forward_ms=93.599
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide clean code, maybe with a brief explanation, and possibly mention alternatives (like `**2`, `pow`, `math` module). Keep it concise but useful.
+
+Let me write a good
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=930.238 prefill_tok_s=21.4999 decode_tok_s=10.5414
+  median_itl_ms=93.8942 p95_itl_ms=108.153
+  ple_hits=2802 ple_misses=1185
+  peak_ram_mb=10700 peak_vram_mb=1790 cpu_ops=105704 gpu_ops=6704
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.0040254
+  ple_io_ms=0.00498889 ple_compute_ms=0.689022
+  hc_mix_combine_ms=19.1831
+  deltanet_proj_ms=24.9139 deltanet_core_ms=3.67881
+  attn_proj_ms=7.33612 attn_core_ms=0.732424
+  moe_total_ms=32.1556 (router=3.06728 b1_gu=14.9294 b2_down=8.77057 shared=5.31594)
+  output_hc_ms=0.249433 lm_head_ms=7.0451
+  sampler_ms=0.277567
+  total_forward_ms=96.057
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide clean code, maybe with a brief explanation, and possibly mention alternatives (like `**2`, `pow`, `math` module). Keep it concise but useful.
+
+Let me write a good
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=895.116 prefill_tok_s=22.3435 decode_tok_s=10.5938
+  median_itl_ms=92.2905 p95_itl_ms=115.553
+  ple_hits=4131 ple_misses=1185
+  peak_ram_mb=10700 peak_vram_mb=1790 cpu_ops=105704 gpu_ops=6704
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00379524
+  ple_io_ms=0.00465079 ple_compute_ms=0.708989
+  hc_mix_combine_ms=18.8319
+  deltanet_proj_ms=24.7842 deltanet_core_ms=3.52279
+  attn_proj_ms=7.27357 attn_core_ms=0.708676
+  moe_total_ms=32.4055 (router=3.12303 b1_gu=14.6059 b2_down=8.56236 shared=6.04128)
+  output_hc_ms=0.233521 lm_head_ms=7.04205
+  sampler_ms=0.275139
+  total_forward_ms=95.5834
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. This is a straightforward request. I should provide clean code, maybe with a brief explanation, and possibly mention alternatives (like `**2`, `pow`, `math` module). Keep it concise but useful.
+
+Let me write a good
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=958.438 prefill_tok_s=20.8673 decode_tok_s=10.8948
+  median_itl_ms=92.6383 p95_itl_ms=101.573
+  ple_hits=5460 ple_misses=1185
+  peak_ram_mb=10701 peak_vram_mb=1790 cpu_ops=105704 gpu_ops=6704
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00390794
+  ple_io_ms=0.00470476 ple_compute_ms=0.677208
+  hc_mix_combine_ms=18.5779
+  deltanet_proj_ms=24.4074 deltanet_core_ms=3.47268
+  attn_proj_ms=7.12214 attn_core_ms=0.69971
+  moe_total_ms=30.6584 (router=3.02887 b1_gu=14.2144 b2_down=8.36435 shared=4.97931)
+  output_hc_ms=0.239737 lm_head_ms=7.00579
+  sampler_ms=0.276309
+  total_forward_ms=92.9327
+
+=== CFG3: HYBRID_AUTO_HC_ALL_2292 (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:02:05 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1157
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:0...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:02:05 [INFO] [Runtime] Qwen4Engine loaded in 1492.644900 ms, WorkingSet=3025 MB
+Loaded Qwen4 model in 1492.72 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1713.84 prefill_tok_s=11.6697 decode_tok_s=9.85792
+  median_itl_ms=101.704 p95_itl_ms=121.529
+  ple_hits=144 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.0175143
+  ple_io_ms=0.313451 ple_compute_ms=0.70947
+  hc_mix_combine_ms=20.7266
+  deltanet_proj_ms=20.5415 deltanet_core_ms=3.58932
+  attn_proj_ms=5.77489 attn_core_ms=0.720062
+  moe_total_ms=43.052 (router=3.52854 b1_gu=22.6293 b2_down=11.9464 shared=4.88544)
+  output_hc_ms=0.321511 lm_head_ms=6.90607
+  sampler_ms=0.278861
+  total_forward_ms=102.737
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1080.99 prefill_tok_s=18.5016 decode_tok_s=10.8359
+  median_itl_ms=92.0017 p95_itl_ms=111.786
+  ple_hits=1473 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00376667
+  ple_io_ms=0.00466984 ple_compute_ms=0.705832
+  hc_mix_combine_ms=20.9484
+  deltanet_proj_ms=20.9213 deltanet_core_ms=3.87307
+  attn_proj_ms=5.94769 attn_core_ms=0.723332
+  moe_total_ms=32.9943 (router=3.10078 b1_gu=16.2418 b2_down=8.62399 shared=4.96554)
+  output_hc_ms=0.32213 lm_head_ms=6.9328
+  sampler_ms=0.273772
+  total_forward_ms=93.4421
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1030.95 prefill_tok_s=19.3996 decode_tok_s=11.0279
+  median_itl_ms=91.7125 p95_itl_ms=101.818
+  ple_hits=2802 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00390794
+  ple_io_ms=0.00473968 ple_compute_ms=0.696806
+  hc_mix_combine_ms=20.7031
+  deltanet_proj_ms=20.2757 deltanet_core_ms=3.42145
+  attn_proj_ms=5.77728 attn_core_ms=0.728002
+  moe_total_ms=32.921 (router=3.00196 b1_gu=16.1225 b2_down=8.61988 shared=5.11562)
+  output_hc_ms=0.314622 lm_head_ms=6.89428
+  sampler_ms=0.278103
+  total_forward_ms=91.8044
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1190.68 prefill_tok_s=16.7971 decode_tok_s=10.784
+  median_itl_ms=92.0462 p95_itl_ms=111.41
+  ple_hits=4131 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00403968
+  ple_io_ms=0.00483968 ple_compute_ms=0.705405
+  hc_mix_combine_ms=21.039
+  deltanet_proj_ms=20.3385 deltanet_core_ms=3.53637
+  attn_proj_ms=6.00607 attn_core_ms=0.731595
+  moe_total_ms=34.2736 (router=3.88219 b1_gu=16.1928 b2_down=8.86739 shared=5.26881)
+  output_hc_ms=0.319838 lm_head_ms=6.86167
+  sampler_ms=0.278802
+  total_forward_ms=93.8862
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1061.41 prefill_tok_s=18.8428 decode_tok_s=10.7786
+  median_itl_ms=91.4864 p95_itl_ms=113.079
+  ple_hits=5460 ple_misses=1185
+  peak_ram_mb=10775 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+--- Decode Profile (avg ms/token over 63 forward_token steps) ---
+  embd_ms=0.00398571
+  ple_io_ms=0.00490635 ple_compute_ms=0.731386
+  hc_mix_combine_ms=21.6211
+  deltanet_proj_ms=20.542 deltanet_core_ms=3.62569
+  attn_proj_ms=5.83997 attn_core_ms=0.742324
+  moe_total_ms=33.4802 (router=3.19586 b1_gu=16.468 b2_down=8.79206 shared=4.9588)
+  output_hc_ms=0.322173 lm_head_ms=6.95096
+  sampler_ms=0.282453
+  total_forward_ms=93.9301
+
+=== CFG4: HYBRID_HYPERCACHE_BYPASS_1MB (5 reps) ===
+wininfer_cli.exe : 2026-12-13 02:02:45 [INFO] [CUDA] Uploaded 243 resident tensors (2292 MiB / budget 2560 MiB, 
+policy=auto)
+At line:1 char:1518
++ ... oding UTF8; & D:\WinInfer\build\release\wininfer_cli.exe run --model  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-12-13 02:0...B, policy=auto):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-12-13 02:02:45 [INFO] [Runtime] Qwen4Engine loaded in 1484.941900 ms, WorkingSet=2770 MB
+Loaded Qwen4 model in 1485.03 ms
+=== Run 1/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1705.31 prefill_tok_s=11.7281 decode_tok_s=9.84799
+  median_itl_ms=101.424 p95_itl_ms=118.807
+  ple_hits=0 ple_misses=1329
+  peak_ram_mb=10520 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 2/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1177.14 prefill_tok_s=16.9903 decode_tok_s=11.0039
+  median_itl_ms=90.3381 p95_itl_ms=102.273
+  ple_hits=0 ple_misses=2658
+  peak_ram_mb=10520 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 3/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1011.14 prefill_tok_s=19.7796 decode_tok_s=10.601
+  median_itl_ms=92.5842 p95_itl_ms=113.537
+  ple_hits=0 ple_misses=3987
+  peak_ram_mb=10521 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 4/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1039.9 prefill_tok_s=19.2325 decode_tok_s=10.7293
+  median_itl_ms=90.5563 p95_itl_ms=120.605
+  ple_hits=0 ple_misses=5316
+  peak_ram_mb=10521 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+=== Run 5/5 ===
+Prompt: Write a Python function that returns the square of an integer.
+Output: <think>The user wants a simple Python function that returns the square of an integer. I should provide a clean, correct implementation. Maybe include a docstring, type hints, and a brief example. Keep it concise but useful. I could mention alternatives (x**2 vs x*x vs pow). Let me write it well
+
+--- Stats ---
+  prompt_tokens=20 generated_tokens=64
+  ttft_ms=1045.89 prefill_tok_s=19.1225 decode_tok_s=10.994
+  median_itl_ms=89.8998 p95_itl_ms=100.511
+  ple_hits=0 ple_misses=6645
+  peak_ram_mb=10521 peak_vram_mb=2292 cpu_ops=92296 gpu_ops=20112
+

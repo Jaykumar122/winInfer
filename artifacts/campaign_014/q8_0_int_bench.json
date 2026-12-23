@@ -1,0 +1,21 @@
+{
+  "campaign": "014",
+  "workstream": "A (Exact Non-Saturating Q8_0 x Q8_0 Integer AVX2)",
+  "hardware_constraint": "Ryzen 5 4600H (Zen 2) supports AVX2/FMA/F16C only; NO AVX-VNNI VPDPBUSD or native dp4a.",
+  "non_saturation_proof": "abs_w = _mm256_sign_epi8(w, w) in [0, 128]; signed_x = _mm256_sign_epi8(x, w) in [-127, 127]. Max pair magnitude in _mm256_maddubs_epi16 = 128*127 + 128*127 = 32,512 <= 32,767 (INT16_MAX). Cannot saturate.",
+  "microbench_m32_t6_us": [
+    {"shape": "260x8192", "Avx2": 642.42, "Tiled4x8_FP32": 539.27, "Q8_0Int": 920.21, "fp32_vs_int_speedup": 1.71},
+    {"shape": "8192x256", "Avx2": 627.51, "Tiled4x8_FP32": 593.02, "Q8_0Int": 1145.77, "fp32_vs_int_speedup": 1.93},
+    {"shape": "12288x2048", "Avx2": 6516.93, "Tiled4x8_FP32": 6897.72, "Q8_0Int": 10844.71, "fp32_vs_int_speedup": 1.57},
+    {"shape": "2048x4096", "Avx2": 3085.09, "Tiled4x8_FP32": 2929.81, "Q8_0Int": 3510.37, "fp32_vs_int_speedup": 1.20}
+  ],
+  "bf16_microbench_m32_t6_us": [
+    {"shape": "260x8192", "Avx2": 1318.04, "Tiled4x8": 379.45, "gflops": 359.24, "speedup": 3.47},
+    {"shape": "8192x256", "Avx2": 1429.93, "Tiled4x8": 383.21, "gflops": 350.25, "speedup": 3.73}
+  ],
+  "end_to_end_534_warm": {
+    "Tiled4x8_FP32": {"prefill_tok_s": 25.72, "ttft_ms": 20764.6, "dn_proj_ms": 5422.98, "hc_ms": 2217.21, "attn_ms": 1801.16},
+    "Q8_0Int": {"prefill_tok_s": 21.73, "ttft_ms": 24569.2, "dn_proj_ms": 8025.48, "hc_ms": 2654.29, "attn_ms": 2579.28}
+  },
+  "decision": "NEGATIVE RESULT: Retain --gemm-backend q8int as exact optional backend; keep Tiled4x8 FP32 FMA as Auto default."
+}

@@ -1,0 +1,37 @@
+{
+  "campaign": "015",
+  "target_model": "ggml-org/Qwen4-35B-A3B-GGUF",
+  "target_revision": "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+  "candidate_upstream": "RadixArk/Qwen4-35B-A3B-Dflash2",
+  "candidate_gguf_mirror": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+  "candidate_filename": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+  "license": "Apache-2.0",
+  "overall_verdict": "CONDITIONALLY_COMPATIBLE",
+  "final_campaign_decision": "BLOCKED — APPROVAL",
+  "compatibility_fields": {
+    "architecture": {"value": "DFlash2DraftModel (5 causal GQA layers)", "status": "MATCH"},
+    "hidden_size": {"draft": 2048, "target": 2048, "status": "MATCH"},
+    "attention": {"q_heads": 16, "kv_heads": 2, "sliding_window": 2048, "status": "COMPATIBLE"},
+    "max_position_embeddings": {"draft": 1048576, "target": 1048576, "status": "MATCH"},
+    "target_layer_ids": {"value": [19, 23, 27, 31, 35], "target_match": "Exact upper 5 full-attention layers (interval=4: 3,7,11,15,[19,23,27,31,35],39)", "status": "MATCH"},
+    "verification_width": {"value": 8, "layout": "1 anchor token + 7 parallel draft proposals", "status": "VERIFIED_METADATA"},
+    "dtype_and_size": {"bf16_params": "395M (~790 MB)", "q4_k_m_est": "~220-260 MB", "status": "ESTIMATED"},
+    "exact_revision_sha": {"status": "UNVERIFIED_PENDING_APPROVAL"},
+    "exact_tensor_inventory": {"status": "UNVERIFIED_PENDING_APPROVAL"},
+    "vocab_and_special_tokens": {"status": "UNVERIFIED_PENDING_APPROVAL"}
+  },
+  "hidden_state_tap_design": {
+    "layers": [19, 23, 27, 31, 35],
+    "per_token_bytes_fp32": 40960,
+    "per_8_token_block_bytes_fp32": 327680,
+    "bounded_memory": true
+  },
+  "operator_support_matrix": {
+    "rmsnorm": "Existing AVX2 (rmsnorm_avx2)",
+    "gqa_causal_sliding_window": "Existing attention primitives (CPU/CUDA)",
+    "rope": "Existing RoPE implementation",
+    "swiglu": "Existing AVX2 (swiglu_avx2)",
+    "q4_k_gemv_gemm": "Existing Tiled4x8 / Avx2",
+    "context_kv_injection": "To be implemented after tensor inventory inspection"
+  }
+}

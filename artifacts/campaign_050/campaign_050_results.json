@@ -1,0 +1,38 @@
+{
+  "campaign": "050",
+  "branch": "master",
+  "baseline_commit": "7a17c7592bcc1f7256381b9d270f63c8111d94b1",
+  "c048_commit": "f7ede042ce458b35619d69edf2ba71018b8a6480",
+  "kv_bytes_per_token": {
+    "fp32": 40960,
+    "fp16": 20480,
+    "int8": 10400
+  },
+  "kv_block_sweep_qd4": {
+    "16K": { "rand_read_mbs": 179.77, "rand_write_mbs": 332.45, "seq_write_mbs": 335.15 },
+    "64K": { "rand_read_mbs": 433.20, "rand_write_mbs": 1023.01, "seq_write_mbs": 1021.90 },
+    "256K": { "rand_read_mbs": 1077.20, "rand_write_mbs": 2063.66, "seq_write_mbs": 1944.34 },
+    "576K": { "rand_read_mbs": 1459.50, "rand_write_mbs": 2226.06, "seq_write_mbs": 2129.74 }
+  },
+  "ctx2300": {
+    "prompt_tokens": 2435,
+    "ram": { "decode_tok_s": 6.97516, "verify_ms": 3578.49, "accept_rate_pct": 69.2308, "peak_ram_mb": 17645 },
+    "hyb64_pf": { "decode_tok_s": 6.04086, "verify_ms": 4575.87, "accept_rate_pct": 69.2308, "ssd_read_mb": 2055.37, "prefetch_hits": 4214, "prefetch_issued": 4612 },
+    "hyb64_nopf": { "decode_tok_s": 5.76534, "verify_ms": 4821.55, "accept_rate_pct": 69.2308, "ssd_read_mb": 1743.83 },
+    "fp16": { "decode_tok_s": 7.35837, "verify_ms": 3138.43, "accept_rate_pct": 70.8333, "exact_vs_fp32": false },
+    "int8": { "decode_tok_s": 8.1533, "verify_ms": 3112.44, "accept_rate_pct": 56.6667, "exact_vs_fp32": false }
+  },
+  "ctx4600": {
+    "prompt_tokens": 4955,
+    "ram": { "prefill_tok_s": 24.0136, "decode_tok_s": 10.8105, "verify_ms": 2319.76, "accept_rate_pct": 83.3333, "peak_ram_mb": 18302 },
+    "hyb64_pf": { "prefill_tok_s": 4.77254, "decode_tok_s": 3.29644, "verify_ms": 9030.2, "accept_rate_pct": 83.3333, "ssd_read_mb": 18674, "ssd_read_ms": 90692.5, "prefetch_hits": 16636, "prefetch_issued": 17094 },
+    "hyb128_pf": { "prefill_tok_s": 21.8058, "decode_tok_s": 4.77487, "verify_ms": 6060.08, "accept_rate_pct": 83.3333, "ssd_read_mb": 6333.18, "ssd_read_ms": 34721.5, "prefetch_hits": 9055, "prefetch_issued": 9055 }
+  },
+  "verification": {
+    "short_context_ssd_io": 0,
+    "multi_prompt_parity": "4/4",
+    "ctest_total_passed": 80,
+    "ctest_total_run": 80,
+    "agent_g_verdict": "PASS"
+  }
+}

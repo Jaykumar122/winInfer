@@ -297,6 +297,18 @@ void test_erase_from_truncation(const std::filesystem::path& dir) {
     }
 
     WININFER_CHECK(store.shutdown().is_ok());
+
+    // Re-open and verify erased blocks are NOT resurrected from disk
+    KvBlockStore reopened;
+    WININFER_CHECK(reopened.init(dir.string(), 16ULL * 4096ULL, 2048, 1ULL, 1ULL).is_ok());
+    WININFER_CHECK(reopened.contains(KvBlockKey{0, 1, 0}));
+    WININFER_CHECK(reopened.contains(KvBlockKey{0, 1, 1}));
+    WININFER_CHECK(!reopened.contains(KvBlockKey{0, 1, 2}));
+    WININFER_CHECK(!reopened.contains(KvBlockKey{0, 1, 3}));
+    for (u32 b = 0; b < 4; ++b) {
+        WININFER_CHECK(reopened.contains(KvBlockKey{0, 2, b}));
+    }
+    WININFER_CHECK(reopened.shutdown().is_ok());
 }
 
 }  // namespace

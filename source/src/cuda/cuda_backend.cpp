@@ -4,9 +4,22 @@
 #include "wininfer/cuda/cuda_backend.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
+
+#ifdef WININFER_ENABLE_CUDA
+namespace {
+inline bool cuda_kick_c065_enabled() noexcept {
+    static const bool enabled = []() {
+        const char* v = std::getenv("WININFER_DN_KICK_C065");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+}  // namespace
+#endif
 
 #ifdef WININFER_ENABLE_CUDA
 #include <cuda_runtime.h>
@@ -99,6 +112,37 @@ cudaError_t launch_hc_gated_sum(const f32* xn,
                                 u32 hc,
                                 f32 inv_hc,
                                 cudaStream_t stream);
+cudaError_t launch_add_broadcast_row(const f32* row_vec,
+                                     f32* out_batch,
+                                     u32 batch_m,
+                                     u32 cols,
+                                     cudaStream_t stream);
+cudaError_t launch_hc_rmsnorm_batch(const f32* streams_batch,
+                                    const f32* norm_w,
+                                    f32* xn_batch,
+                                    u32 batch_m,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 eps,
+                                    cudaStream_t stream);
+cudaError_t launch_hc_silu_scale_inject_batch(const f32* down_batch,
+                                              f32* lo_batch,
+                                              f32* inject_batch,
+                                              u32 batch_m,
+                                              u32 down_rows,
+                                              u32 lr,
+                                              u32 hc,
+                                              f32 inv_hc,
+                                              bool has_inject,
+                                              cudaStream_t stream);
+cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
+                                      const f32* gate_batch,
+                                      f32* out_batch,
+                                      u32 batch_m,
+                                      u32 hs,
+                                      u32 hc,
+                                      f32 inv_hc,
+                                      cudaStream_t stream);
 cudaError_t launch_swiglu_mul(const f32* gate,
                               const f32* up,
                               f32* out,
@@ -246,6 +290,10 @@ Status CudaBackend::initialize(int device_id, u64 vram_budget_cap_bytes) {
     if (cudaEventCreateWithFlags(&sync_ev, cudaEventDisableTiming) == cudaSuccess) {
         sync_event_ = static_cast<void*>(sync_ev);
     }
+    cudaEvent_t sh_ev = nullptr;
+    if (cudaEventCreateWithFlags(&sh_ev, cudaEventDisableTiming) == cudaSuccess) {
+        shared_event_ = static_cast<void*>(sh_ev);
+    }
     d_x_scratch_ = VramAllocation{dx, kScratchXBytes};
     d_y_scratch_ = VramAllocation{dy, kScratchYBytes};
     h_pinned_x_ = PinnedAllocation{hx, kScratchXBytes};
@@ -265,9 +313,27 @@ Status CudaBackend::initialize(int device_id, u64 vram_budget_cap_bytes) {
 void CudaBackend::shutdown() {
 #ifdef WININFER_ENABLE_CUDA
     std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& e : shared_batch_graphs_) {
+        if (e.exec != nullptr) {
+            cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(e.exec));
+            e.exec = nullptr;
+        }
+    }
+    shared_batch_graphs_.clear();
+    for (auto& e : hc_batch_graphs_) {
+        if (e.exec != nullptr) {
+            cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(e.exec));
+            e.exec = nullptr;
+        }
+    }
+    hc_batch_graphs_.clear();
     if (sync_event_ != nullptr) {
         cudaEventDestroy(static_cast<cudaEvent_t>(sync_event_));
         sync_event_ = nullptr;
+    }
+    if (shared_event_ != nullptr) {
+        cudaEventDestroy(static_cast<cudaEvent_t>(shared_event_));
+        shared_event_ = nullptr;
     }
     if (stream_ != nullptr) {
         cudaStream_t stream = static_cast<cudaStream_t>(stream_);
@@ -282,6 +348,10 @@ void CudaBackend::shutdown() {
     if (d_y_scratch_.ptr != nullptr) {
         cudaFree(d_y_scratch_.ptr);
         d_y_scratch_ = VramAllocation{};
+    }
+    if (d_hc_xn_scratch_.ptr != nullptr) {
+        cudaFree(d_hc_xn_scratch_.ptr);
+        d_hc_xn_scratch_ = VramAllocation{};
     }
     if (d_idx_q_.ptr != nullptr) {
         cudaFree(d_idx_q_.ptr);
@@ -329,6 +399,22 @@ Status CudaBackend::refresh_vram_info() {
     return Status::ok();
 #else
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+u64 CudaBackend::query_free_vram_bytes() const noexcept {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return 0u;
+    }
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+        return 0u;
+    }
+    return static_cast<u64>(free_bytes);
+#else
+    return 0u;
 #endif
 }
 
@@ -388,6 +474,37 @@ Status CudaBackend::free_vram(VramAllocation& alloc) {
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    // Invalidate any cached graphs referencing this VRAM block before freeing.
+    if (stream_ != nullptr) {
+        bool need_sync = false;
+        for (const auto& e : hc_batch_graphs_) {
+            if (e.down == alloc.ptr || e.up == alloc.ptr) { need_sync = true; break; }
+        }
+        if (!need_sync) {
+            for (const auto& e : shared_batch_graphs_) {
+                if (e.gate == alloc.ptr || e.up == alloc.ptr || e.down == alloc.ptr) { need_sync = true; break; }
+            }
+        }
+        if (need_sync) {
+            cudaStreamSynchronize(static_cast<cudaStream_t>(stream_));
+            for (auto it = hc_batch_graphs_.begin(); it != hc_batch_graphs_.end(); ) {
+                if (it->down == alloc.ptr || it->up == alloc.ptr) {
+                    if (it->exec != nullptr) cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(it->exec));
+                    it = hc_batch_graphs_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = shared_batch_graphs_.begin(); it != shared_batch_graphs_.end(); ) {
+                if (it->gate == alloc.ptr || it->up == alloc.ptr || it->down == alloc.ptr) {
+                    if (it->exec != nullptr) cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(it->exec));
+                    it = shared_batch_graphs_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
     const cudaError_t err = cudaFree(alloc.ptr);
     const u64 current = vram_allocated_bytes_.load(std::memory_order_acquire);
     const u64 updated = (current >= alloc.bytes) ? (current - alloc.bytes) : 0;
@@ -775,7 +892,11 @@ Status CudaBackend::gemv_resident_async(const VramAllocation& weight_vram,
     if (!st.is_ok()) {
         return st;
     }
-    return copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(static_cast<cudaStream_t>(stream_));
+    }
+    return st_d2h;
 #else
     (void)weight_vram;
     (void)ggml_type_id;
@@ -860,7 +981,17 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
                            fast_q4_k;
 
     if (fast_type && total_x_floats <= kScratchMaxXFloats && total_y_floats <= kScratchMaxYFloats) {
-        const u32 chunk_cap = fast_q4_k ? batch_m : kMaxBatchGemmM;
+        // Keep legacy warp kernels (which declare f32 acc[8]) bounded to M<=8 when large-M paths don't apply.
+        u32 chunk_cap = kMaxBatchGemmM;
+        if (fast_q4_k) {
+            chunk_cap = batch_m;
+        } else if (ggml_type_id == kGgmlTypeQ4_0) {
+            chunk_cap = 8u;
+        } else if (ggml_type_id == kGgmlTypeQ8_0 && cols > 8192u) {
+            chunk_cap = 8u;
+        } else if (ggml_type_id == kGgmlTypeBF16 && (cols & 31u) != 0u) {
+            chunk_cap = 8u;
+        }
         cudaStream_t stream = static_cast<cudaStream_t>(stream_);
 
         // Campaign 012: Single H2D, back-to-back async launches across M-chunks, single D2H + sync.
@@ -931,6 +1062,9 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
         if (!st.is_ok()) {
             return st;
         }
+        if (cuda_kick_c065_enabled()) {
+            (void)cudaStreamQuery(stream);
+        }
         st = synchronize();
         if (!st.is_ok()) {
             return st;
@@ -960,6 +1094,210 @@ Status CudaBackend::gemm_resident_batch_sync(const VramAllocation& weight_vram,
     (void)batch_m;
     (void)rows;
     (void)cols;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::gemm_qkv_resident_batch_async(const VramAllocation& q_vram, u32 q_type, u32 q_rows,
+                                                  const VramAllocation& k_vram, u32 k_type, u32 k_rows,
+                                                  const VramAllocation& v_vram, u32 v_type, u32 v_rows,
+                                                  const f32* host_X_flat,
+                                                  u32 batch_m,
+                                                  u32 cols) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!q_vram.valid() || !k_vram.valid() || !v_vram.valid() ||
+        !host_X_flat || batch_m == 0u || batch_m > kMaxBatchGemmM ||
+        q_rows == 0u || k_rows == 0u || v_rows == 0u || cols == 0u) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for gemm_qkv_resident_batch_async");
+    }
+    auto align4 = [](u64 n) -> u64 { return (n + 3ULL) & ~3ULL; };
+    const u64 x_floats = static_cast<u64>(batch_m) * cols;
+    const u64 q_floats = static_cast<u64>(batch_m) * q_rows;
+    const u64 k_floats = static_cast<u64>(batch_m) * k_rows;
+    const u64 v_floats = static_cast<u64>(batch_m) * v_rows;
+    const u64 off_k = align4(q_floats);
+    const u64 off_v = off_k + align4(k_floats);
+    const u64 y_floats = off_v + v_floats;
+    if (x_floats > kScratchMaxXFloats || y_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "gemm_qkv_resident_batch_async exceeds scratch buffers");
+    }
+    const u64 x_bytes = x_floats * sizeof(f32);
+    const u64 y_bytes = y_floats * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_X_flat, static_cast<size_t>(x_bytes));
+
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+    const f32* d_x = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_y = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_q = d_y;
+    f32* d_k = d_y + off_k;
+    f32* d_v = d_y + off_v;
+
+    auto launch_one = [&](const VramAllocation& w, u32 tid, f32* out_ptr, u32 r) -> cudaError_t {
+        if (batch_m == 1u) {
+            switch (tid) {
+                case kGgmlTypeQ8_0: return kernels::launch_vec_dot_q8_0(static_cast<const BlockQ8_0*>(w.ptr), d_x, out_ptr, r, cols, stream);
+                case kGgmlTypeBF16: return kernels::launch_vec_dot_bf16(static_cast<const u16*>(w.ptr), d_x, out_ptr, r, cols, stream);
+                case kGgmlTypeQ4_0: return kernels::launch_vec_dot_q4_0(static_cast<const BlockQ4_0*>(w.ptr), d_x, out_ptr, r, cols, stream);
+                default: return cudaErrorInvalidValue;
+            }
+        }
+        switch (tid) {
+            case kGgmlTypeQ8_0: return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
+            case kGgmlTypeBF16: return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
+            case kGgmlTypeQ4_0: return kernels::launch_gemm_batch_q4_0(static_cast<const BlockQ4_0*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
+            default: return cudaErrorInvalidValue;
+        }
+    };
+
+    Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+    if (!st.is_ok()) return st;
+    if (!(st = cuda_status(launch_one(q_vram, q_type, d_q, q_rows), "qkv_q")).is_ok()) return st;
+    if (!(st = cuda_status(launch_one(k_vram, k_type, d_k, k_rows), "qkv_k")).is_ok()) return st;
+    if (!(st = cuda_status(launch_one(v_vram, v_type, d_v, v_rows), "qkv_v")).is_ok()) return st;
+    if (!(st = copy_d2h_async(h_pinned_y_.ptr, d_y_scratch_.ptr, y_bytes)).is_ok()) return st;
+    if (cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    return Status::ok();
+#else
+    (void)q_vram; (void)q_type; (void)q_rows; (void)k_vram; (void)k_type; (void)k_rows;
+    (void)v_vram; (void)v_type; (void)v_rows; (void)host_X_flat; (void)batch_m; (void)cols;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::gemm_qkv_resident_batch_finish(f32* host_q_out, u32 q_rows,
+                                                   f32* host_k_out, u32 k_rows,
+                                                   f32* host_v_out, u32 v_rows,
+                                                   u32 batch_m) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!host_q_out || !host_k_out || !host_v_out || batch_m == 0u) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for gemm_qkv_resident_batch_finish");
+    }
+    auto align4 = [](u64 n) -> u64 { return (n + 3ULL) & ~3ULL; };
+    const u64 q_floats = static_cast<u64>(batch_m) * q_rows;
+    const u64 k_floats = static_cast<u64>(batch_m) * k_rows;
+    const u64 v_floats = static_cast<u64>(batch_m) * v_rows;
+    const u64 off_k = align4(q_floats);
+    const u64 off_v = off_k + align4(k_floats);
+    if (off_v + v_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "gemm_qkv_resident_batch_finish exceeds scratch buffers");
+    }
+    Status st = synchronize();
+    if (!st.is_ok()) return st;
+    const f32* hy = static_cast<const f32*>(h_pinned_y_.ptr);
+    std::memcpy(host_q_out, hy, static_cast<size_t>(q_floats * sizeof(f32)));
+    std::memcpy(host_k_out, hy + off_k, static_cast<size_t>(k_floats * sizeof(f32)));
+    std::memcpy(host_v_out, hy + off_v, static_cast<size_t>(v_floats * sizeof(f32)));
+    return Status::ok();
+#else
+    (void)host_q_out; (void)q_rows; (void)host_k_out; (void)k_rows; (void)host_v_out; (void)v_rows; (void)batch_m;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::gemm_qkv_resident_batch_sync(const VramAllocation& q_vram, u32 q_type, u32 q_rows,
+                                                 const VramAllocation& k_vram, u32 k_type, u32 k_rows,
+                                                 const VramAllocation& v_vram, u32 v_type, u32 v_rows,
+                                                 const f32* host_X_flat,
+                                                 f32* host_q_out,
+                                                 f32* host_k_out,
+                                                 f32* host_v_out,
+                                                 u32 batch_m,
+                                                 u32 cols) {
+    Status st = gemm_qkv_resident_batch_async(q_vram, q_type, q_rows,
+                                              k_vram, k_type, k_rows,
+                                              v_vram, v_type, v_rows,
+                                              host_X_flat, batch_m, cols);
+    if (!st.is_ok()) return st;
+    return gemm_qkv_resident_batch_finish(host_q_out, q_rows,
+                                          host_k_out, k_rows,
+                                          host_v_out, v_rows,
+                                          batch_m);
+}
+
+Status CudaBackend::gemm_eh_pair_sync(const VramAllocation& we_vram,
+                                      const VramAllocation& wh_vram,
+                                      u32 q_type,
+                                      const f32* host_e_norm,
+                                      const f32* host_h_norm_batch,
+                                      f32* host_out_batch,
+                                      u32 batch_m,
+                                      u32 hc,
+                                      u32 hs) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!we_vram.valid() || !wh_vram.valid() || q_type != kGgmlTypeQ8_0 ||
+        !host_e_norm || !host_h_norm_batch || !host_out_batch ||
+        batch_m == 0u || hc == 0u || hs == 0u) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for gemm_eh_pair_sync");
+    }
+    const u32 h_rows = batch_m * hc;
+    if (h_rows > kMaxBatchGemmM) {
+        return Status::error(StatusCode::BoundsError, "gemm_eh_pair_sync exceeds kMaxBatchGemmM");
+    }
+    const u64 e_floats = static_cast<u64>(batch_m) * hs;
+    const u64 h_floats = static_cast<u64>(h_rows) * hs;
+    if (e_floats + h_floats > kScratchMaxXFloats || h_floats + e_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "gemm_eh_pair_sync exceeds scratch buffers");
+    }
+    f32* hx = static_cast<f32*>(h_pinned_x_.ptr);
+    std::memcpy(hx, host_e_norm, static_cast<size_t>(e_floats * sizeof(f32)));
+    std::memcpy(hx + e_floats, host_h_norm_batch, static_cast<size_t>(h_floats * sizeof(f32)));
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+    const f32* d_e = static_cast<const f32*>(d_x_scratch_.ptr);
+    const f32* d_h = d_e + e_floats;
+    f32* d_out = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_eo = d_out + h_floats;
+
+    Status st = copy_h2d_async(d_x_scratch_.ptr, hx, (e_floats + h_floats) * sizeof(f32));
+    if (!st.is_ok()) return st;
+    if (batch_m == 1u) {
+        st = cuda_status(kernels::launch_vec_dot_q8_0(
+            static_cast<const BlockQ8_0*>(we_vram.ptr), d_e, d_eo, hs, hs, stream), "eh_we");
+    } else {
+        st = cuda_status(kernels::launch_gemm_batch_q8_0(
+            static_cast<const BlockQ8_0*>(we_vram.ptr), d_e, d_eo, batch_m, hs, hs, stream), "eh_we");
+    }
+    if (!st.is_ok()) return st;
+    if (h_rows == 1u) {
+        st = cuda_status(kernels::launch_vec_dot_q8_0(
+            static_cast<const BlockQ8_0*>(wh_vram.ptr), d_h, d_out, hs, hs, stream), "eh_wh");
+    } else {
+        st = cuda_status(kernels::launch_gemm_batch_q8_0(
+            static_cast<const BlockQ8_0*>(wh_vram.ptr), d_h, d_out, h_rows, hs, hs, stream), "eh_wh");
+    }
+    if (!st.is_ok()) return st;
+    if (batch_m == 1u) {
+        st = cuda_status(kernels::launch_add_broadcast_row(d_eo, d_out, hc, hs, stream), "eh_add");
+        if (!st.is_ok()) return st;
+    } else {
+        for (u32 m = 0u; m < batch_m; ++m) {
+            st = cuda_status(kernels::launch_add_broadcast_row(
+                d_eo + static_cast<size_t>(m) * hs,
+                d_out + static_cast<size_t>(m) * hc * hs,
+                hc, hs, stream), "eh_add");
+            if (!st.is_ok()) return st;
+        }
+    }
+    if (!(st = copy_d2h_async(h_pinned_y_.ptr, d_out, h_floats * sizeof(f32))).is_ok()) return st;
+    if (cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    if (!(st = synchronize()).is_ok()) return st;
+    std::memcpy(host_out_batch, h_pinned_y_.ptr, static_cast<size_t>(h_floats * sizeof(f32)));
+    return Status::ok();
+#else
+    (void)we_vram; (void)wh_vram; (void)q_type; (void)host_e_norm; (void)host_h_norm_batch;
+    (void)host_out_batch; (void)batch_m; (void)hc; (void)hs;
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
 #endif
 }
@@ -1044,6 +1382,236 @@ Status CudaBackend::hc_mix_fused_sync(const VramAllocation& down_vram,
 #endif
 }
 
+Status CudaBackend::hc_mix_fused_batch_sync(const VramAllocation& down_vram,
+                                            u32 down_type_id,
+                                            const VramAllocation& up_vram,
+                                            u32 up_type_id,
+                                            bool has_inject,
+                                            const f32* host_xn_batch,
+                                            f32* host_layer_in_batch,
+                                            f32* host_inject_batch,
+                                            u32 batch_m,
+                                            u32 hc,
+                                            u32 hs,
+                                            u32 lr,
+                                            const VramAllocation* norm_vram,
+                                            f32 rms_norm_eps) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!down_vram.valid() || !up_vram.valid() || !host_xn_batch || !host_layer_in_batch ||
+        batch_m == 0 || batch_m > 256u || hc == 0 || hs == 0 || lr == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for hc_mix_fused_batch_sync");
+    }
+    const bool gpu_norm = (norm_vram != nullptr && norm_vram->valid());
+    if (batch_m == 1u && !gpu_norm) {
+        return hc_mix_fused_sync(down_vram, down_type_id, up_vram, up_type_id,
+                                 has_inject, host_xn_batch, host_layer_in_batch, host_inject_batch,
+                                 hc, hs, lr);
+    }
+    const u32 hc_dim = hc * hs;
+    const u32 down_rows = has_inject ? (lr + hc) : lr;
+    auto align4 = [](u64 n) -> u64 { return (n + 3ULL) & ~3ULL; };
+    const u64 total_x = static_cast<u64>(batch_m) * hc_dim;
+    const u64 total_out = static_cast<u64>(batch_m) * hs;
+    const u64 total_inj = has_inject ? static_cast<u64>(batch_m) * hc : 0ULL;
+    const u64 total_down = static_cast<u64>(batch_m) * down_rows;
+    const u64 total_lo = static_cast<u64>(batch_m) * lr;
+    const u64 total_gate = static_cast<u64>(batch_m) * hc_dim;
+    const u64 off_inj = align4(total_out);
+    const u64 off_down = off_inj + align4(total_inj);
+    const u64 off_lo = off_down + align4(total_down);
+    const u64 off_gate = off_lo + align4(total_lo);
+    const u64 off_xn = off_gate + align4(total_gate);
+    const bool use_ext_xn = gpu_norm && (off_xn + align4(total_x) > kScratchMaxYFloats);
+    const u64 need_y = (gpu_norm && !use_ext_xn) ? (off_xn + align4(total_x)) : off_xn;
+    if (total_x > kScratchMaxXFloats || need_y > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "hc_mix_fused_batch_sync exceeds scratch buffers");
+    }
+    if (use_ext_xn && (!d_hc_xn_scratch_.valid() || d_hc_xn_scratch_.bytes < total_x * sizeof(f32))) {
+        const u64 need_xn_bytes = static_cast<u64>(kScratchMaxXFloats) * sizeof(f32);
+        void* p = nullptr;
+        if (cudaMalloc(&p, static_cast<size_t>(need_xn_bytes)) != cudaSuccess) {
+            return Status::error(StatusCode::OutOfMemory, "Failed to allocate d_hc_xn_scratch_");
+        }
+        if (d_hc_xn_scratch_.ptr != nullptr) {
+            cudaFree(d_hc_xn_scratch_.ptr);
+        }
+        d_hc_xn_scratch_ = VramAllocation{p, need_xn_bytes};
+    }
+
+    const u64 x_bytes = total_x * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_xn_batch, static_cast<size_t>(x_bytes));
+
+    const f32* d_in_base = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_out_base = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_inj_base = d_out_base + off_inj;
+    f32* d_down_all = d_out_base + off_down;
+    f32* d_lo_all = d_out_base + off_lo;
+    f32* d_gate_all = d_out_base + off_gate;
+    f32* d_xn_buf = gpu_norm ? (use_ext_xn ? static_cast<f32*>(d_hc_xn_scratch_.ptr) : (d_out_base + off_xn)) : nullptr;
+    const f32* d_xn_base = gpu_norm ? d_xn_buf : d_in_base;
+    const void* norm_ptr = gpu_norm ? norm_vram->ptr : nullptr;
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+
+    auto launch_gemm = [&](const VramAllocation& w, u32 tid, const f32* x_ptr, f32* y_ptr, u32 r, u32 c) -> cudaError_t {
+        switch (tid) {
+            case kGgmlTypeQ8_0: return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            case kGgmlTypeBF16: return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            case kGgmlTypeQ4_0: return kernels::launch_gemm_batch_q4_0(static_cast<const BlockQ4_0*>(w.ptr), x_ptr, y_ptr, batch_m, r, c, stream);
+            default: {
+                for (u32 m = 0; m < batch_m; ++m) {
+                    const f32* xm = x_ptr + static_cast<size_t>(m) * c;
+                    f32* ym = y_ptr + static_cast<size_t>(m) * r;
+                    cudaError_t err = cudaErrorInvalidValue;
+                    switch (tid) {
+                        case kGgmlTypeF32:  err = kernels::launch_gemv_f32(static_cast<const f32*>(w.ptr), xm, ym, r, c, stream); break;
+                        case kGgmlTypeF16:  err = kernels::launch_vec_dot_f16(static_cast<const u16*>(w.ptr), xm, ym, r, c, stream); break;
+                        case kGgmlTypeQ4_K: err = kernels::launch_vec_dot_q4_k(static_cast<const BlockQ4_K*>(w.ptr), xm, ym, r, c, stream); break;
+                        default: break;
+                    }
+                    if (err != cudaSuccess) return err;
+                }
+                return cudaSuccess;
+            }
+        }
+    };
+
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    const u64 out_floats = off_inj + total_inj;
+    const u64 out_bytes = out_floats * sizeof(f32);
+
+    auto enqueue_body = [&]() -> bool {
+        if (cudaMemcpyAsync(d_x_scratch_.ptr, h_pinned_x_.ptr, static_cast<size_t>(x_bytes),
+                            cudaMemcpyHostToDevice, stream) != cudaSuccess) {
+            return false;
+        }
+        if (gpu_norm) {
+            if (kernels::launch_hc_rmsnorm_batch(
+                    d_in_base, static_cast<const f32*>(norm_ptr), d_xn_buf,
+                    batch_m, hs, hc, rms_norm_eps, stream) != cudaSuccess) {
+                return false;
+            }
+        }
+        if (launch_gemm(down_vram, down_type_id, d_xn_base, d_down_all, down_rows, hc_dim) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_hc_silu_scale_inject_batch(
+                d_down_all, d_lo_all, has_inject ? d_inj_base : d_lo_all,
+                batch_m, down_rows, lr, hc, inv_hc, has_inject, stream) != cudaSuccess) {
+            return false;
+        }
+        if (launch_gemm(up_vram, up_type_id, d_lo_all, d_gate_all, hc_dim, lr) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_hc_gated_sum_batch(
+                d_xn_base, d_gate_all, d_out_base, batch_m, hs, hc, inv_hc, stream) != cudaSuccess) {
+            return false;
+        }
+        if (cudaMemcpyAsync(h_pinned_y_.ptr, d_out_base, static_cast<size_t>(out_bytes),
+                            cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+            return false;
+        }
+        return true;
+    };
+
+    static const bool hc_graph_disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_HC_GRAPH_C071");
+        return v != nullptr && v[0] == '1';
+    }();
+    bool launched_graph = false;
+    if (!hc_graph_disabled && batch_m <= 4u) {
+        void* g_exec = nullptr;
+        for (const auto& e : hc_batch_graphs_) {
+            if (e.down == down_vram.ptr && e.up == up_vram.ptr && e.norm == norm_ptr &&
+                e.down_type == down_type_id && e.up_type == up_type_id &&
+                e.hs == hs && e.hc == hc && e.lr == lr &&
+                e.batch_m == batch_m && e.has_inject == has_inject) {
+                g_exec = e.exec;
+                break;
+            }
+        }
+        if (g_exec == nullptr) {
+            if (hc_batch_graphs_.size() >= 512u) {
+                for (auto& e : hc_batch_graphs_) {
+                    if (e.exec != nullptr) {
+                        cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(e.exec));
+                    }
+                }
+                hc_batch_graphs_.clear();
+            }
+            if (!enqueue_body()) {
+                return cuda_status(cudaGetLastError(), "hc_batch_warmup");
+            }
+            (void)cudaStreamSynchronize(stream);
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                const bool cap_ok = enqueue_body();
+                const cudaError_t cap_err = cudaStreamEndCapture(stream, &graph);
+                if (cap_err == cudaSuccess && cap_ok && graph != nullptr) {
+                    cudaGraphExec_t exec = nullptr;
+                    if (cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) == cudaSuccess && exec != nullptr) {
+                        g_exec = exec;
+                        HcGraphEntry entry{};
+                        entry.down = down_vram.ptr;
+                        entry.up = up_vram.ptr;
+                        entry.norm = norm_ptr;
+                        entry.down_type = down_type_id;
+                        entry.up_type = up_type_id;
+                        entry.hs = hs;
+                        entry.hc = hc;
+                        entry.lr = lr;
+                        entry.batch_m = batch_m;
+                        entry.has_inject = has_inject;
+                        entry.exec = exec;
+                        hc_batch_graphs_.push_back(entry);
+                    }
+                    cudaGraphDestroy(graph);
+                } else {
+                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    (void)cudaGetLastError();
+                }
+            }
+        }
+        if (g_exec != nullptr) {
+            if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_exec), stream) != cudaSuccess) {
+                return cuda_status(cudaGetLastError(), "hc_batch_graph_launch");
+            }
+            pcie_h2d_bytes_.fetch_add(x_bytes, std::memory_order_relaxed);
+            pcie_d2h_bytes_.fetch_add(out_bytes, std::memory_order_relaxed);
+            launched_graph = true;
+        }
+    }
+
+    if (!launched_graph) {
+        if (!enqueue_body()) {
+            return cuda_status(cudaGetLastError(), "hc_batch_enqueue");
+        }
+        pcie_h2d_bytes_.fetch_add(x_bytes, std::memory_order_relaxed);
+        pcie_d2h_bytes_.fetch_add(out_bytes, std::memory_order_relaxed);
+    }
+    if (cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    Status st = synchronize();
+    if (!st.is_ok()) return st;
+
+    const f32* hy = static_cast<const f32*>(h_pinned_y_.ptr);
+    std::memcpy(host_layer_in_batch, hy, static_cast<size_t>(total_out) * sizeof(f32));
+    if (has_inject && host_inject_batch != nullptr) {
+        std::memcpy(host_inject_batch, hy + off_inj, static_cast<size_t>(total_inj) * sizeof(f32));
+    }
+    return Status::ok();
+#else
+    (void)down_vram; (void)down_type_id; (void)up_vram; (void)up_type_id;
+    (void)has_inject; (void)host_xn_batch; (void)host_layer_in_batch; (void)host_inject_batch;
+    (void)batch_m; (void)hc; (void)hs; (void)lr;
+    (void)norm_vram; (void)rms_norm_eps;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
 Status CudaBackend::shared_expert_async(const VramAllocation& gate_vram, u32 gate_type,
                                         const VramAllocation& up_vram, u32 up_type,
                                         const VramAllocation& down_vram, u32 down_type,
@@ -1090,7 +1658,11 @@ Status CudaBackend::shared_expert_async(const VramAllocation& gate_vram, u32 gat
     if (!st.is_ok()) return st;
     st = cuda_status(launch_mv(down_vram, down_type, d_gate, d_out, hs, sh_inter), "shared_down");
     if (!st.is_ok()) return st;
-    return copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    return st_d2h;
 #else
     (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
     (void)down_vram; (void)down_type; (void)host_input; (void)hs; (void)sh_inter;
@@ -1112,6 +1684,199 @@ Status CudaBackend::shared_expert_finish(f32* host_out, u32 hs) {
     return Status::ok();
 #else
     (void)host_out; (void)hs;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+Status CudaBackend::shared_expert_batch_async(const VramAllocation& gate_vram, u32 gate_type,
+                                              const VramAllocation& up_vram, u32 up_type,
+                                              const VramAllocation& down_vram, u32 down_type,
+                                              const f32* host_input_batch, u32 batch_m, u32 hs, u32 sh_inter) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    if (!gate_vram.valid() || !up_vram.valid() || !down_vram.valid() || !host_input_batch ||
+        batch_m == 0 || batch_m > 256u || hs == 0 || sh_inter == 0) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_batch_async");
+    }
+    if (batch_m == 1u) {
+        return shared_expert_async(gate_vram, gate_type, up_vram, up_type, down_vram, down_type,
+                                   host_input_batch, hs, sh_inter);
+    }
+    const u64 x_floats = static_cast<u64>(batch_m) * hs;
+    const u64 g_floats = static_cast<u64>(batch_m) * sh_inter;
+    if (x_floats > kScratchMaxXFloats || x_floats + 2ULL * g_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::BoundsError, "shared_expert_batch_async exceeds scratch buffers");
+    }
+    if (gate_type != kGgmlTypeQ8_0 || up_type != kGgmlTypeQ8_0 || down_type != kGgmlTypeQ8_0) {
+        return Status::error(StatusCode::UnsupportedFormat, "shared_expert_batch_async supports Q8_0");
+    }
+
+    const u64 x_bytes = x_floats * sizeof(f32);
+    std::memcpy(h_pinned_x_.ptr, host_input_batch, static_cast<size_t>(x_bytes));
+
+    const f32* d_in = static_cast<const f32*>(d_x_scratch_.ptr);
+    f32* d_out = static_cast<f32*>(d_y_scratch_.ptr);
+    f32* d_gate = d_out + x_floats;
+    f32* d_up = d_gate + g_floats;
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_);
+
+    auto enqueue_body = [&]() -> bool {
+        if (cudaMemcpyAsync(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_swiglu_mul(d_gate, d_up, d_gate, static_cast<u32>(g_floats), stream) != cudaSuccess) {
+            return false;
+        }
+        if (kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(down_vram.ptr), d_gate, d_out, batch_m, hs, sh_inter, stream) != cudaSuccess) {
+            return false;
+        }
+        if (cudaMemcpyAsync(h_pinned_y_.ptr, d_out, x_bytes, cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+            return false;
+        }
+        return true;
+    };
+
+    // Campaign 070: capture the fixed shared-expert batch pipeline (H2D + 3 GEMMs + SwiGLU + D2H)
+    // into a per-M CUDA graph so each layer spends one graph-launch API call instead of six runtime calls.
+    static const bool shared_graph_disabled = []() {
+        const char* v = std::getenv("WININFER_DISABLE_SHARED_GRAPH_C070");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (!shared_graph_disabled && batch_m <= 4u) {
+        void* g_exec = nullptr;
+        for (const auto& e : shared_batch_graphs_) {
+            if (e.gate == gate_vram.ptr && e.up == up_vram.ptr && e.down == down_vram.ptr &&
+                e.hs == hs && e.sh_inter == sh_inter && e.batch_m == batch_m) {
+                g_exec = e.exec;
+                break;
+            }
+        }
+        if (g_exec == nullptr) {
+            if (shared_batch_graphs_.size() >= 256u) {
+                for (auto& e : shared_batch_graphs_) {
+                    if (e.exec != nullptr) {
+                        cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(e.exec));
+                    }
+                }
+                shared_batch_graphs_.clear();
+            }
+            // Warmup allocates preq scratch buffers before stream capture.
+            if (!enqueue_body()) {
+                return cuda_status(cudaGetLastError(), "shared_batch_warmup");
+            }
+            (void)cudaStreamSynchronize(stream);
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                const bool cap_ok = enqueue_body();
+                const cudaError_t cap_err = cudaStreamEndCapture(stream, &graph);
+                if (cap_err == cudaSuccess && cap_ok && graph != nullptr) {
+                    cudaGraphExec_t exec = nullptr;
+                    if (cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) == cudaSuccess && exec != nullptr) {
+                        g_exec = exec;
+                        SharedGraphEntry entry{};
+                        entry.gate = gate_vram.ptr;
+                        entry.up = up_vram.ptr;
+                        entry.down = down_vram.ptr;
+                        entry.hs = hs;
+                        entry.sh_inter = sh_inter;
+                        entry.batch_m = batch_m;
+                        entry.exec = exec;
+                        shared_batch_graphs_.push_back(entry);
+                    }
+                    cudaGraphDestroy(graph);
+                } else {
+                    if (graph != nullptr) {
+                        cudaGraphDestroy(graph);
+                    }
+                    (void)cudaGetLastError();
+                }
+            }
+        }
+        if (g_exec != nullptr) {
+            if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_exec), stream) != cudaSuccess) {
+                return cuda_status(cudaGetLastError(), "shared_batch_graph_launch");
+            }
+            if (cuda_kick_c065_enabled()) {
+                (void)cudaStreamQuery(stream);
+            }
+            pcie_h2d_bytes_.fetch_add(x_bytes, std::memory_order_relaxed);
+            pcie_d2h_bytes_.fetch_add(x_bytes, std::memory_order_relaxed);
+            return Status::ok();
+        }
+    }
+
+    Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream),
+        "shared_batch_gate");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream),
+        "shared_batch_up");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_swiglu_mul(
+        d_gate, d_up, d_gate, static_cast<u32>(g_floats), stream),
+        "shared_batch_swiglu");
+    if (!st.is_ok()) return st;
+    st = cuda_status(kernels::launch_gemm_batch_q8_0(
+        static_cast<const BlockQ8_0*>(down_vram.ptr), d_gate, d_out, batch_m, hs, sh_inter, stream),
+        "shared_batch_down");
+    if (!st.is_ok()) return st;
+    Status st_d2h = copy_d2h_async(h_pinned_y_.ptr, d_out, x_bytes);
+    if (st_d2h.is_ok() && cuda_kick_c065_enabled()) {
+        (void)cudaStreamQuery(stream);
+    }
+    return st_d2h;
+#else
+    (void)gate_vram; (void)gate_type; (void)up_vram; (void)up_type;
+    (void)down_vram; (void)down_type; (void)host_input_batch;
+    (void)batch_m; (void)hs; (void)sh_inter;
+    return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
+#endif
+}
+
+void* CudaBackend::record_shared_event() noexcept {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_ || stream_ == nullptr || shared_event_ == nullptr) {
+        return nullptr;
+    }
+    if (cudaEventRecord(static_cast<cudaEvent_t>(shared_event_),
+                        static_cast<cudaStream_t>(stream_)) != cudaSuccess) {
+        return nullptr;
+    }
+    return shared_event_;
+#else
+    return nullptr;
+#endif
+}
+
+Status CudaBackend::shared_expert_batch_finish(f32* host_out_batch, u32 batch_m, u32 hs) {
+#ifdef WININFER_ENABLE_CUDA
+    if (!available_) {
+        return Status::error(StatusCode::NotImplemented, "CUDA backend is not initialized");
+    }
+    const u64 x_floats = static_cast<u64>(batch_m) * hs;
+    if (!host_out_batch || batch_m == 0 || hs == 0 || x_floats > kScratchMaxYFloats) {
+        return Status::error(StatusCode::InvalidArgument, "Invalid arguments for shared_expert_batch_finish");
+    }
+    Status st = synchronize();
+    if (!st.is_ok()) return st;
+    std::memcpy(host_out_batch, h_pinned_y_.ptr, static_cast<size_t>(x_floats * sizeof(f32)));
+    return Status::ok();
+#else
+    (void)host_out_batch; (void)batch_m; (void)hs;
     return Status::error(StatusCode::NotImplemented, "CUDA backend is unavailable");
 #endif
 }

@@ -1,0 +1,18 @@
+WinInfer GPU Benchmark | Device: NVIDIA GeForce GTX 1650 (SM 7.5, Budget 2560 MiB)
+
+--- PCIe Bandwidth (16.00 MiB) ---
+  Pinned   H2D: 6.11 GiB/s (2.56 ms)
+  Pinned   D2H: 6.07 GiB/s (2.58 ms)
+  Pageable H2D: 5.68 GiB/s (2.75 ms)
+  Pageable D2H: 5.33 GiB/s (2.93 ms)
+
+--- Kernel Launch Overhead ---
+  Async queue + sync avg: 17.85 us/launch
+
+--- GEMV F32 (2048 x 2048) ---
+  CPU (scalar): 3.386 ms
+  GPU (resident): 0.103 ms  (speedup vs CPU scalar: 32.73x)
+
+--- GEMV F32 (2048 x 512) ---
+  CPU (scalar): 0.816 ms
+  GPU (resident): 0.026 ms  (speedup vs CPU scalar: 31.41x)

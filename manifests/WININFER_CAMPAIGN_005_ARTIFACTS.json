@@ -1,0 +1,26 @@
+{
+  "campaign": "005",
+  "modified_source_files": [
+    "source/include/wininfer/cuda/cuda_backend.hpp",
+    "source/include/wininfer/runtime/qwen4_engine.hpp",
+    "source/src/cli/main.cpp",
+    "source/src/cuda/cuda_backend.cpp",
+    "source/src/cuda/cuda_kernels.cu",
+    "source/src/moe/moe_router.cpp",
+    "source/src/runtime/qwen4_engine.cpp"
+  ],
+  "benchmark_logs": [
+    "benchmarks/campaign_005_matrix_part1.txt",
+    "benchmarks/campaign_005_matrix_part2.txt"
+  ],
+  "report": "reports/WININFER_CAMPAIGN_005_FINAL_REPORT.md",
+  "manifests": [
+    "manifests/WININFER_CAMPAIGN_005_CONFIGURATION.json",
+    "manifests/WININFER_CAMPAIGN_005_MEMORY_TRAFFIC.json",
+    "manifests/WININFER_CAMPAIGN_005_ROOFLINE.json",
+    "manifests/WININFER_CAMPAIGN_005_TEST_RESULTS.json",
+    "manifests/WININFER_CAMPAIGN_005_BENCHMARKS.json",
+    "manifests/WININFER_CAMPAIGN_005_ARTIFACTS.json",
+    "manifests/WININFER_CAMPAIGN_005_SHA256SUMS.txt"
+  ]
+}

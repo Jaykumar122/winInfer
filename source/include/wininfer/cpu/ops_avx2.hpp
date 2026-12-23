@@ -28,7 +28,9 @@ void quantize_row_q8_k_avx2(const f32* x, void* vx_q8k, u64 n);
 void quantize_row_q8_0_avx2(const f32* x, void* vx_q80, u64 n);
 f32 vec_dot_q8_0_q8_0_avx2(const void* vx_q80, const void* vy_q80, u64 n);
 
-// Fast integer dot product between Q4_K weight row and pre-quantized Q8_K activation row.
+// Fast integer dot products between Q2_K/Q3_K/Q4_K weight row and pre-quantized Q8_K activation row.
+f32 vec_dot_q2_k_q8_k_avx2(const void* vx_q2k, const void* vy_q8k, u64 n);
+f32 vec_dot_q3_k_q8_k_avx2(const void* vx_q3k, const void* vy_q8k, u64 n);
 f32 vec_dot_q4_k_q8_k_avx2(const void* vx_q4k, const void* vy_q8k, u64 n);
 
 // AVX2 + FMA RMSNorm
@@ -46,12 +48,18 @@ void gemv_f32_avx2(const f32* W, const f32* x, f32* y, u64 rows, u64 cols);
 // AVX2 + FMA + F16C quantized vector dot products
 f32 vec_dot_q4_0_f32_avx2(const void* vx, const f32* y, u64 n);
 f32 vec_dot_q8_0_f32_avx2(const void* vx, const f32* y, u64 n);
+f32 vec_dot_q2_k_f32_avx2(const void* vx, const f32* y, u64 n);
+f32 vec_dot_q3_k_f32_avx2(const void* vx, const f32* y, u64 n);
 f32 vec_dot_q4_k_f32_avx2(const void* vx, const f32* y, u64 n);
 f32 vec_dot_q6_k_f32_avx2(const void* vx, const f32* y, u64 n);
 f32 vec_dot_iq4_nl_f32_avx2(const void* vx, const f32* y, u64 n);
+f32 vec_dot_iq4_xs_f32_avx2(const void* vx, const f32* y, u64 n);
+// Generic decode-then-dot for formats without a dedicated SIMD kernel (Q5_0/Q5_1/Q5_K).
+f32 vec_dot_dequant_f32_avx2(u32 ggml_type_id, const void* vx, const f32* y, u64 n);
+bool is_generic_dequant_type(u32 ggml_type_id) noexcept;
 
 // Multi-threaded quantized/dense GEMV dispatched via ThreadPool.
-// ggml_type_id matches GGMLType: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 12=Q4_K, 14=Q6_K, 20=IQ4_NL, 30=BF16.
+// ggml_type_id matches GGMLType: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 10=Q2_K, 11=Q3_K, 12=Q4_K, 14=Q6_K, 20=IQ4_NL, 30=BF16.
 Status gemv_quant_avx2(
     ThreadPool& pool,
     u32 ggml_type_id,

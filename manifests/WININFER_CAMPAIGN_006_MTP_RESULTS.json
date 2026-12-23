@@ -1,0 +1,19 @@
+{
+  "campaign": "006",
+  "ema_mtp_adaptive_agent_g_repro": {
+    "warm_tok_s": 11.86,
+    "median_itl_ms": 77.76,
+    "accept_rate_pct": 83.87
+  },
+  "cascade_adaptive_mtp_5rep": {
+    "warm_median_tok_s": 10.243,
+    "p95_itl_ms": 140.61,
+    "accept_rate_pct": 66.67
+  },
+  "predictive_hybrid_5rep": {
+    "warm_median_tok_s": 10.37,
+    "p95_itl_ms": 120.22,
+    "accept_rate_pct": 72.73
+  },
+  "conclusion": "EMA adaptive MTP (--mtp-adaptive) outperforms the conservative Cascade utility prior on this laptop; Cascade + APEX/STEP prefetch improved p95_itl from 140.61 ms to 120.22 ms."
+}

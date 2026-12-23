@@ -1,0 +1,16 @@
+﻿{
+    "new_source_files":  [
+                             "D:\\WinInfer\\source\\include\\wininfer\\moe\\expert_cache.hpp",
+                             "D:\\WinInfer\\source\\src\\moe\\expert_cache.cpp",
+                             "D:\\WinInfer\\source\\tests\\test_expert_cache.cpp"
+                         ],
+    "benchmarks":  [
+                       "D:\\WinInfer\\benchmarks\\campaign_007_c06_repro.txt",
+                       "D:\\WinInfer\\benchmarks\\campaign_007_cache_and_exec.txt",
+                       "D:\\WinInfer\\benchmarks\\campaign_007_cache_policies.txt",
+                       "D:\\WinInfer\\benchmarks\\campaign_007_matrix.txt",
+                       "D:\\WinInfer\\benchmarks\\campaign_007_storage_bench.txt"
+                   ],
+    "campaign":  "007",
+    "final_report":  "D:\\WinInfer\\WININFER_CAMPAIGN_007_FINAL_REPORT.md"
+}

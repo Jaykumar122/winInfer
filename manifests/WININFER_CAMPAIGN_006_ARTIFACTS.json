@@ -1,0 +1,30 @@
+{
+  "campaign": "006",
+  "new_source_files": [
+    "source/include/wininfer/moe/expert_predictor.hpp",
+    "source/src/moe/expert_predictor.cpp",
+    "source/tests/test_predictor.cpp"
+  ],
+  "modified_source_files": [
+    "source/CMakeLists.txt",
+    "source/include/wininfer/moe/moe_router.hpp",
+    "source/include/wininfer/runtime/qwen4_engine.hpp",
+    "source/src/cli/main.cpp",
+    "source/src/moe/moe_router.cpp",
+    "source/src/runtime/qwen4_engine.cpp"
+  ],
+  "benchmark_logs": [
+    "benchmarks/campaign_006_baseline_repro.txt",
+    "benchmarks/campaign_006_matrix.txt"
+  ],
+  "report": "WININFER_CAMPAIGN_006_FINAL_REPORT.md",
+  "manifests": [
+    "manifests\\WININFER_CAMPAIGN_006_BENCHMARKS.json",
+    "manifests\\WININFER_CAMPAIGN_006_CONFIGURATION.json",
+    "manifests\\WININFER_CAMPAIGN_006_MEMORY_TRAFFIC.json",
+    "manifests\\WININFER_CAMPAIGN_006_MTP_RESULTS.json",
+    "manifests\\WININFER_CAMPAIGN_006_PREDICTION_RESULTS.json",
+    "manifests\\WININFER_CAMPAIGN_006_ROUTING_ANALYSIS.json",
+    "manifests\\WININFER_CAMPAIGN_006_TEST_RESULTS.json"
+  ]
+}

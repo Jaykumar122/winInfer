@@ -1,0 +1,110 @@
+﻿[
+    {
+        "label":  "C15_534_CPU_TILED4X8_COLD",
+        "cooldown_sec":  5,
+        "elapsed_sec":  39.495,
+        "eligible":  true,
+        "ineligible_reasons":  [
+
+                               ],
+        "telemetry_before":  {
+                                 "timestamp":  "2026-12-13T19:54:50.5988616+05:30",
+                                 "cpu_clock_mhz":  3000,
+                                 "cpu_max_clock_mhz":  3000,
+                                 "cpu_load_pct":  9,
+                                 "cpu_temp_c":  "unavailable_user_mode",
+                                 "gpu_temp_c":  "46.20",
+                                 "gpu_sm_mhz":  "1380",
+                                 "gpu_mem_mhz":  "6000",
+                                 "gpu_util_pct":  "1",
+                                 "gpu_mem_used_mb":  "851",
+                                 "gpu_power_w":  "19.14"
+                             },
+        "telemetry_after":  {
+                                "timestamp":  "2026-12-13T19:55:31.2687690+05:30",
+                                "cpu_clock_mhz":  3000,
+                                "cpu_max_clock_mhz":  3000,
+                                "cpu_load_pct":  16,
+                                "cpu_temp_c":  "unavailable_user_mode",
+                                "gpu_temp_c":  "49.00",
+                                "gpu_sm_mhz":  "1380",
+                                "gpu_mem_mhz":  "6000",
+                                "gpu_util_pct":  "0",
+                                "gpu_mem_used_mb":  "826",
+                                "gpu_power_w":  "19.16"
+                            },
+        "raw_output_excerpt":  "Output: \u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4\n  prompt_tokens=534 generated_tokens=16\n  ttft_ms=33303.7 prefill_tok_s=16.0343 decode_tok_s=5.964\n  peak_ram_mb=15164 peak_vram_mb=0 cpu_ops=742296 gpu_ops=0\n  prefill_hc_ms=3034.44\n  prefill_attn_ms=2443.68\n  prefill_deltanet_ms=8284.92\n  prefill_moe_ms=18858.9\n  dn_proj_ms=7388.76 dn_conv_norm_ms=265.78 dn_recurrence_ms=627.76 dn_chunk_size=1"
+    },
+    {
+        "label":  "C15_534_CPU_TILED4X8_WARM",
+        "cooldown_sec":  5,
+        "elapsed_sec":  28.503,
+        "eligible":  true,
+        "ineligible_reasons":  [
+
+                               ],
+        "telemetry_before":  {
+                                 "timestamp":  "2026-12-13T19:55:37.6822342+05:30",
+                                 "cpu_clock_mhz":  3000,
+                                 "cpu_max_clock_mhz":  3000,
+                                 "cpu_load_pct":  21,
+                                 "cpu_temp_c":  "unavailable_user_mode",
+                                 "gpu_temp_c":  "48.50",
+                                 "gpu_sm_mhz":  "1380",
+                                 "gpu_mem_mhz":  "6000",
+                                 "gpu_util_pct":  "0",
+                                 "gpu_mem_used_mb":  "826",
+                                 "gpu_power_w":  "19.17"
+                             },
+        "telemetry_after":  {
+                                "timestamp":  "2026-12-13T19:56:07.2992887+05:30",
+                                "cpu_clock_mhz":  3000,
+                                "cpu_max_clock_mhz":  3000,
+                                "cpu_load_pct":  19,
+                                "cpu_temp_c":  "unavailable_user_mode",
+                                "gpu_temp_c":  "50.20",
+                                "gpu_sm_mhz":  "1380",
+                                "gpu_mem_mhz":  "6000",
+                                "gpu_util_pct":  "1",
+                                "gpu_mem_used_mb":  "815",
+                                "gpu_power_w":  "19.27"
+                            },
+        "raw_output_excerpt":  "Output: \u003cthink\u003eThe user asks 2+2. Answer: 4.\u003c/think\u003e4\n  prompt_tokens=534 generated_tokens=16\n  ttft_ms=23323.3 prefill_tok_s=22.8956 decode_tok_s=9.03588\n  peak_ram_mb=15192 peak_vram_mb=0 cpu_ops=742296 gpu_ops=0\n  prefill_hc_ms=2603.16\n  prefill_attn_ms=2076.53\n  prefill_deltanet_ms=7222.52\n  prefill_moe_ms=11171\n  dn_proj_ms=6453.61 dn_conv_norm_ms=251.782 dn_recurrence_ms=514.876 dn_chunk_size=1"
+    },
+    {
+        "label":  "C15_SHORT_MTP_WARM",
+        "cooldown_sec":  5,
+        "elapsed_sec":  7.758,
+        "eligible":  true,
+        "ineligible_reasons":  [
+
+                               ],
+        "telemetry_before":  {
+                                 "timestamp":  "2026-12-13T19:56:13.5284679+05:30",
+                                 "cpu_clock_mhz":  3000,
+                                 "cpu_max_clock_mhz":  3000,
+                                 "cpu_load_pct":  12,
+                                 "cpu_temp_c":  "unavailable_user_mode",
+                                 "gpu_temp_c":  "49.50",
+                                 "gpu_sm_mhz":  "1380",
+                                 "gpu_mem_mhz":  "6000",
+                                 "gpu_util_pct":  "0",
+                                 "gpu_mem_used_mb":  "815",
+                                 "gpu_power_w":  "19.19"
+                             },
+        "telemetry_after":  {
+                                "timestamp":  "2026-12-13T19:56:22.4067935+05:30",
+                                "cpu_clock_mhz":  3000,
+                                "cpu_max_clock_mhz":  3000,
+                                "cpu_load_pct":  25,
+                                "cpu_temp_c":  "unavailable_user_mode",
+                                "gpu_temp_c":  "49.30",
+                                "gpu_sm_mhz":  "1380",
+                                "gpu_mem_mhz":  "6000",
+                                "gpu_util_pct":  "0",
+                                "gpu_mem_used_mb":  "815",
+                                "gpu_power_w":  "19.35"
+                            },
+        "raw_output_excerpt":  "Output: \u003cthink\u003e\u003c/think\u003e# Recursive Factorial Function in Python\n  prompt_tokens=17 generated_tokens=24\n  ttft_ms=1226.05 prefill_tok_s=13.8656 decode_tok_s=9.4201\n  peak_ram_mb=8984 peak_vram_mb=2419 cpu_ops=44480 gpu_ops=9672\n  prefill_hc_ms=214.709\n  prefill_attn_ms=62.0778\n  prefill_deltanet_ms=211.015\n  prefill_moe_ms=717.492\n  dn_proj_ms=160.326 dn_conv_norm_ms=7.8584 dn_recurrence_ms=18.5665 dn_chunk_size=1"
+    }
+]

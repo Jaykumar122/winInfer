@@ -1,0 +1,35 @@
+{
+  "campaign": "028",
+  "baseline_commit": "025c1c0cb77926fd8244a0d8c7b4b1f942550cf2",
+  "parent_campaign_026_commit": "6b0e30cfe543df5addb07812544e86c045f9cf60",
+  "optimization": {
+    "file": "source/src/moe/moe_router.cpp",
+    "changes": [
+      "Raise parallel quantize_row_q8k threshold from batch_m >= 4 to batch_m >= 16 (avoids waking all 6 workers for small speculative-verify batches, saving 1 barrier/MoE layer).",
+      "Skip LPT std::sort on batch_unique_experts when all unique experts have count == 1."
+    ],
+    "bit_exact": true
+  },
+  "thread_scaling_nocuda_baseline": {
+    "mtp_k2": { "4T": 8.86548, "6T": 11.7289, "8T": 9.50899, "12T": 8.21894 },
+    "dflash2_adaptive": { "4T": 6.64997, "6T": 7.87262, "8T": 7.93176, "12T": 7.75522 }
+  },
+  "moe_component_gains_t6_nocuda": {
+    "moe_grouping_ms": { "before": 101.09, "after": 68.3753, "pct_change": -32.36 },
+    "moe_routed_gemm_ms": { "before": 1755.29, "after": 1637.11, "pct_change": -6.73 },
+    "prefill_moe_ms": { "before": 798.132, "after": 733.889, "pct_change": -8.05 }
+  },
+  "end_to_end_optimized_t6_nocuda": {
+    "py_ordinary": { "decode_tok_s": 8.44089, "median_itl_ms": 119.683 },
+    "py_mtp_k2": { "decode_tok_s": 8.8737, "median_itl_ms": 79.3639, "accept_rate": 0.642857, "peak_vram_mb": 0 },
+    "py_dflash2_adaptive": { "decode_tok_s": 9.36787, "median_itl_ms": 79.3919, "accept_rate": 0.575758, "verify_ms": 2915.47, "peak_vram_mb": 0 },
+    "geo_dflash2_adaptive": { "decode_tok_s": 8.44475, "median_itl_ms": 101.066, "accept_rate": 0.470588, "verify_ms": 1598.6, "peak_vram_mb": 0 }
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.60 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 20.98 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.49 }
+  },
+  "functional_decision": "PASS",
+  "performance_decision": "PASS_CPU_MOE_OPT (retain MTP K=2 as production default; --no-cuda T=6 recommended on this laptop)"
+}

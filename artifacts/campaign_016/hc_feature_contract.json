@@ -1,0 +1,17 @@
+{
+  "campaign": "016",
+  "dflash_target_feature": "hc_mixed",
+  "dflash_target_layers_1_indexed": [20, 24, 28, 32, 36],
+  "wininfer_layer_indices_0_indexed": [19, 23, 27, 31, 35],
+  "fc_weight_shape_in_gguf": [10240, 2048],
+  "fc_weight_type": "Q4_K",
+  "enc_output_norm_shape": [2048],
+  "wininfer_tensor_match": "layer_in_ (batch_m==1) / layer_in_batch_ (batch_m>1), exact post-HC-mix pre-attention 2048-float vector",
+  "memory_accounting": {
+    "hc_feature_per_token_fp32_bytes": 40960,
+    "hc_feature_per_8tok_block_fp32_bytes": 327680,
+    "draft_weights_q4_k_m_bytes": 240356608,
+    "draft_kv_per_token_bf16_bytes": 5120,
+    "draft_kv_formula": "5 layers * 2 kv_heads * 128 head_dim * 2 (K+V) * 2 bytes (BF16) = 5,120 bytes/token"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "campaign": "005",
+  "baseline_commit": "299f8b275905925bed792d9eb536df5720bfcde1",
+  "date": "2026-12-13",
+  "ctest_configurations": {
+    "release_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 1.05
+    },
+    "debug_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 10.82
+    },
+    "profile_cpu_only": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 0.9
+    }
+  },
+  "agent_g_independent_ctest": {
+    "release_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 1.01
+    },
+    "debug_cuda_on": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 10.83
+    },
+    "profile_cpu_only": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "duration_s": 0.96
+    }
+  },
+  "numerical_parity_raw_hello_6tok": {
+    "oracle_ref": ", I'm trying to use",
+    "cpu_only": ", I'm trying to use",
+    "hybrid_auto": ", I'm trying to use",
+    "hybrid_mtp_k2": ", I'm trying to use",
+    "exact_6tok_match": true
+  },
+  "agent_g_verdict": "COMPLETE (30 tok/s Ambition Honestly Unreachable - Hardware Roofline Verified)"
+}

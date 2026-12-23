@@ -33,6 +33,9 @@ struct KvMemoryConfig {
     u32 prefetch_budget_blocks = 8;
     bool stats_enabled = false;
     bool unbuffered_direct = false;
+    bool adaptive_pressure_enabled = false;
+    u64 safety_reserve_bytes = 2ULL * 1024 * 1024 * 1024;
+    u64 hysteresis_bytes = 512ULL * 1024 * 1024;
     std::string cache_dir = "D:\\WinInfer\\cache\\kv";
 };
 

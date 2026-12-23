@@ -185,6 +185,9 @@ private:
     u64 resident_ram_bytes_ = 0;
     u64 resident_vram_bytes_ = 0;
     u64 allocated_bytes_ = 0;
+    bool pressure_active_ = false;
+    u64 pressure_check_counter_ = 0;
+    u64 cached_avail_phys_bytes_ = 0;
 
     // Telemetry counters
     u64 hits_ = 0;
@@ -195,6 +198,8 @@ private:
     u64 prefetch_wasted_ = 0;
     u64 encode_us_ = 0;
     u64 decode_us_ = 0;
+    std::atomic<u64> ssd_read_us_{0};
+    std::atomic<u64> ssd_write_us_{0};
     u64 vram_hits_ = 0;
     u64 h2d_bytes_ = 0;
     u64 d2h_bytes_ = 0;

@@ -27,6 +27,43 @@ void Sampler::reset(u32 seed) {
     rng_.seed(seed);
 }
 
+void Sampler::apply_penalties(
+    f32* logits,
+    u32 vocab_size,
+    const std::vector<u32>& recent_tokens) const {
+    if (logits == nullptr || vocab_size == 0 || recent_tokens.empty()) {
+        return;
+    }
+    if (config_.repeat_penalty == 1.0f && config_.presence_penalty == 0.0f) {
+        return;
+    }
+    const std::size_t window = (config_.repeat_last_n == 0 ||
+                                config_.repeat_last_n >= recent_tokens.size())
+                                   ? recent_tokens.size()
+                                   : static_cast<std::size_t>(config_.repeat_last_n);
+    const std::size_t start_idx = recent_tokens.size() - window;
+
+    std::unordered_set<u32> seen;
+    seen.reserve(window);
+    for (std::size_t i = start_idx; i < recent_tokens.size(); ++i) {
+        seen.insert(recent_tokens[i]);
+    }
+
+    for (u32 tok : seen) {
+        if (tok >= vocab_size) {
+            continue;
+        }
+        f32& val = logits[tok];
+        if (config_.repeat_penalty != 1.0f) {
+            val = (val > 0.0f) ? (val / config_.repeat_penalty)
+                               : (val * config_.repeat_penalty);
+        }
+        if (config_.presence_penalty != 0.0f) {
+            val -= config_.presence_penalty;
+        }
+    }
+}
+
 u32 Sampler::sample(
     const f32* logits,
     u32 vocab_size,
@@ -38,34 +75,7 @@ u32 Sampler::sample(
     work_logits_.assign(logits, logits + vocab_size);
 
     // 1. Repetition and presence penalties on recent tokens
-    if (!recent_tokens.empty() &&
-        (config_.repeat_penalty != 1.0f || config_.presence_penalty != 0.0f)) {
-        const std::size_t window = (config_.repeat_last_n == 0 ||
-                                    config_.repeat_last_n >= recent_tokens.size())
-                                       ? recent_tokens.size()
-                                       : static_cast<std::size_t>(config_.repeat_last_n);
-        const std::size_t start_idx = recent_tokens.size() - window;
-
-        std::unordered_set<u32> seen;
-        seen.reserve(window);
-        for (std::size_t i = start_idx; i < recent_tokens.size(); ++i) {
-            seen.insert(recent_tokens[i]);
-        }
-
-        for (u32 tok : seen) {
-            if (tok >= vocab_size) {
-                continue;
-            }
-            f32& val = work_logits_[tok];
-            if (config_.repeat_penalty != 1.0f) {
-                val = (val > 0.0f) ? (val / config_.repeat_penalty)
-                                   : (val * config_.repeat_penalty);
-            }
-            if (config_.presence_penalty != 0.0f) {
-                val -= config_.presence_penalty;
-            }
-        }
-    }
+    apply_penalties(work_logits_.data(), vocab_size, recent_tokens);
 
     // 2. Greedy argmax path
     if (config_.temperature <= 0.0f || config_.top_k == 1) {

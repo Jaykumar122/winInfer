@@ -1,0 +1,45 @@
+{
+  "campaign": "024",
+  "baseline_commit": "3c41019c29de9a5b4d24eca2c1f0edd3cd32737c",
+  "parent_campaign_022_commit": "aa48c899f2526dc8928bc353c89c327ad4242057",
+  "reference": "sgl-project/sglang@c19e9c7d19a873498c4fee1d789596c1a2b6e6f0",
+  "adapter": "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+  "root_causes_confirmed_from_reference": [
+    "dflash.py:1408-1460: draft query residual stream must come from target token_embd([anchor, MASK(248077)...]), while fc(hc_features) conditions layer KV cache.",
+    "dflash.py:1929-1951: compute_candidates(hidden) must project EACH draft position hidden state through the target shared lm_head (output.weight) rather than reusing anchor-position logits."
+  ],
+  "three_way_benchmark": {
+    "arithmetic": {
+      "prompt": "What is 2 + 2? Answer concisely.",
+      "ordinary": { "output": "<think>We need answer concise. 4.</think>4", "tokens": 11, "decode_tok_s": 8.11428, "median_itl_ms": 118.748, "peak_ram_mb": 8411, "peak_vram_mb": 2292 },
+      "mtp_k2": { "output": "<think>We need answer concise. 4.</think>4", "exact_match": true, "tokens": 11, "decode_tok_s": 8.85992, "median_itl_ms": 88.4957, "peak_ram_mb": 9334, "peak_vram_mb": 2088, "accepted": 7, "total_drafts": 9, "accept_rate": 0.777778, "draft_ms": 92.8025, "verify_ms": 1128.57 },
+      "dflash2_v2": { "output": "<think>We need answer concise. 4.</think>4", "exact_match": true, "tokens": 11, "decode_tok_s": 1.69281, "median_itl_ms": 686.11, "peak_ram_mb": 11738, "peak_vram_mb": 2292, "draft_blocks": 9, "accepted": 1, "total_drafts": 62, "accept_rate": 0.016129, "rollbacks": 9, "draft_ms": 274.935, "lm_head_ms": 423.287, "verify_ms": 5622.17 }
+    },
+    "geography": {
+      "prompt": "What is the capital of France? Answer in one word.",
+      "ordinary": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "tokens": 16, "decode_tok_s": 8.48484, "median_itl_ms": 133.287, "peak_ram_mb": 8853, "peak_vram_mb": 2292 },
+      "mtp_k2": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "exact_match": true, "tokens": 16, "decode_tok_s": 9.47261, "median_itl_ms": 87.0828, "peak_ram_mb": 9764, "peak_vram_mb": 2088, "accepted": 10, "total_drafts": 12, "accept_rate": 0.833333, "draft_ms": 128.545, "verify_ms": 1530.55 },
+      "dflash2_v2": { "output": "<think>The user asks a simple factual question and wants a one-word answer.</think>", "exact_match": true, "tokens": 16, "decode_tok_s": 2.16999, "median_itl_ms": 535.692, "peak_ram_mb": 11645, "peak_vram_mb": 2292, "draft_blocks": 13, "accepted": 1, "total_drafts": 70, "accept_rate": 0.014286, "rollbacks": 13, "draft_ms": 380.642, "lm_head_ms": 454.851, "verify_ms": 6328.96 }
+    },
+    "python": {
+      "prompt": "Write a Python function to add two numbers.",
+      "ordinary": { "output": "<think>The user wants a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation. Maybe", "tokens": 32, "decode_tok_s": 7.96675, "median_itl_ms": 121.7, "peak_ram_mb": 9249, "peak_vram_mb": 2292 },
+      "mtp_k2": { "output": "<think>The user wants a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation. Maybe", "exact_match": true, "tokens": 32, "decode_tok_s": 9.61342, "median_itl_ms": 84.3477, "peak_ram_mb": 10133, "peak_vram_mb": 2088, "accepted": 19, "total_drafts": 25, "accept_rate": 0.76, "draft_ms": 264.351, "verify_ms": 2999.9 },
+      "dflash2_v2": { "output": "<think>The user is asking for a simple Python function to add two numbers. This is a straightforward request. I should provide clean, working code with a brief explanation", "exact_match": false, "first_divergence": "token 4 ('is' vs 'wants')", "tokens": 32, "decode_tok_s": 2.67837, "median_itl_ms": 408.625, "peak_ram_mb": 11854, "peak_vram_mb": 2292, "draft_blocks": 22, "accepted": 8, "total_drafts": 138, "accept_rate": 0.057971, "rollbacks": 22, "draft_ms": 660.141, "lm_head_ms": 896.59, "verify_ms": 10108.7 }
+    }
+  },
+  "python_per_block_cost_ms": {
+    "draft_ms_per_block": 30.006,
+    "lm_head_ms_per_block": 40.754,
+    "verify_ms_per_block": 459.486,
+    "total_ms_per_block": 530.246,
+    "min_accepted_per_block_to_match_mtp_k2_9_61_tok_s": 5.10,
+    "min_accept_rate_pct_of_7_drafts": 72.8
+  },
+  "ctest": {
+    "release_cuda_on": { "passed": 16, "total": 16, "time_sec": 2.91 },
+    "debug_cuda_on": { "passed": 16, "total": 16, "time_sec": 21.42 },
+    "profile_cpu_only": { "passed": 16, "total": 16, "time_sec": 2.69 }
+  },
+  "decision": "REJECT_FOR_DEFAULT (keep MTP K=2 as production default; DFlash2 remains opt-in experimental)"
+}

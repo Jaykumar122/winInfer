@@ -1,0 +1,35 @@
+﻿=== DENSE TENSOR INVENTORY BY CLASS ===
+MoE_routed_exps   :  17280.00 MiB
+DeltaNet          :   1031.27 MiB
+MTP_sidecar       :   1026.38 MiB
+lm_head           :    515.31 MiB
+token_embd        :    515.31 MiB
+FullAttention     :    473.86 MiB
+HyperConn         :    331.78 MiB
+MoE_shared_exp    :    127.81 MiB
+MoE_router        :     80.00 MiB
+PLE_proj          :     21.41 MiB
+PLE_table_mmap    :      0.00 MiB
+--- TOTAL DENSE SET (no MTP/PLE/routed/embd): 2560.04 MiB ---
+--- WITH MTP_sidecar: 3586.42 MiB ---
+--- Free VRAM (GTX 1650 Optimus idle): 3296.75 MiB ---
+
+=== BREAKDOWN BY (CLASS, TYPE) >= 1 MiB ===
+DeltaNet           Q8_0  :   1020.00 MiB
+DeltaNet           BF16  :      7.50 MiB
+DeltaNet           F32   :      3.77 MiB
+FullAttention      Q8_0  :    447.58 MiB
+FullAttention      BF16  :     25.00 MiB
+FullAttention      F32   :      1.28 MiB
+HyperConn          BF16  :    330.50 MiB
+HyperConn          F32   :      1.28 MiB
+MTP_sidecar        Q4_0  :    986.64 MiB
+MTP_sidecar        Q8_0  :     35.10 MiB
+MTP_sidecar        BF16  :      2.50 MiB
+MTP_sidecar        F32   :      2.14 MiB
+MoE_routed_exps    Q4_K  :  17280.00 MiB
+MoE_router         F32   :     80.00 MiB
+MoE_shared_exp     Q8_0  :    127.50 MiB
+PLE_proj           Q8_0  :     21.25 MiB
+lm_head            Q8_0  :    515.31 MiB
+token_embd         Q8_0  :    515.31 MiB
