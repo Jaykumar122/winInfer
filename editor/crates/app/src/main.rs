@@ -549,10 +549,10 @@ impl AppState {
             },
             theme_mode: {
                 let args: Vec<String> = std::env::args().collect();
-                if args.iter().any(|a| a == "--light") {
-                    theme::ThemeMode::Light
-                } else {
+                if args.iter().any(|a| a == "--dark") {
                     theme::ThemeMode::Dark
+                } else {
+                    theme::ThemeMode::Light
                 }
             },
             custom_theme_enabled: false,
@@ -651,6 +651,7 @@ impl AppState {
     }
 
     fn open_project_folder(&mut self, dir: PathBuf) {
+        self.settings.set("workspace.default_dir", dir.to_string_lossy().to_string());
         if let Some(request_id) = self.active_req_id.as_deref() {
             let backend = HostBackend::new(
                 self.host_addr.clone(),
@@ -749,6 +750,7 @@ impl AppState {
 
     fn apply_saved_settings(&mut self) {
         self.auto_save = self.settings.get_bool("auto_save", false);
+        theme::set_ui_scale(self.settings.get_f32("ui.text_scale", 1.18).clamp(0.90, 1.45));
         self.code_font_size = self.settings.get_f32("editor.font_size", 12.0).clamp(10.0, 22.0);
         self.terminals.font_size = self
             .settings
@@ -851,6 +853,16 @@ impl AppState {
         self.ui.notify_errors = self.settings.get_bool("notify.on_errors", self.ui.notify_errors);
         self.ui.notify_sound = self.settings.get_bool("notify.sound", self.ui.notify_sound);
         self.skills = crate::skills::load_skills(&self.root, self.has_folder);
+        if !self.has_folder && !std::env::args().any(|a| a == "--empty") {
+            if let Some(def) = self.settings.get("workspace.default_dir").map(PathBuf::from) {
+                if def.is_dir() {
+                    self.root = def;
+                    self.has_folder = true;
+                    self.refresh_workspace();
+                    self.skills = crate::skills::load_skills(&self.root, true);
+                }
+            }
+        }
         self.enabled_skills = self
             .settings
             .get("chat.enabled_skills")
@@ -2695,6 +2707,8 @@ impl AppState {
             self.code_font_size = (self.code_font_size - 1.0).max(10.0);
         } else if ctx.input(|i| i.key_pressed(Key::Num0)) {
             self.code_font_size = 12.0;
+        } else if !shift && ctx.input(|i| i.key_pressed(Key::K)) {
+            antigravity_ui::start_new_chat_pub(self);
         } else if !shift && ctx.input(|i| i.key_pressed(Key::P)) {
             self.ui.show_quick_open = !self.ui.show_quick_open;
         } else if shift && ctx.input(|i| i.key_pressed(Key::S)) {
