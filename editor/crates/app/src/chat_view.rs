@@ -42,7 +42,7 @@ pub(crate) struct AgentTurn {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Turn {
-    User(String),
+    User { history_idx: usize, text: String },
     Agent(AgentTurn),
 }
 
@@ -148,7 +148,7 @@ fn attach_results(turn: &mut AgentTurn, results: Vec<String>) {
 /// model replies joined by IDE tool results).
 pub(crate) fn build_turns(history: &[ChatEntry]) -> Vec<Turn> {
     let mut turns: Vec<Turn> = Vec::new();
-    for e in history {
+    for (hi, e) in history.iter().enumerate() {
         if e.role == "user" {
             if is_internal_message(&e.content) {
                 let results = result_bodies(&e.content);
@@ -156,7 +156,10 @@ pub(crate) fn build_turns(history: &[ChatEntry]) -> Vec<Turn> {
                     attach_results(t, results);
                 }
             } else {
-                turns.push(Turn::User(e.content.clone()));
+                turns.push(Turn::User {
+                    history_idx: hi,
+                    text: e.content.clone(),
+                });
             }
             continue;
         }
@@ -220,6 +223,10 @@ pub(crate) fn working_label(app: &AppState) -> Option<String> {
 enum UiAction {
     OpenFile(String),
     Continue,
+    StartEdit { turn_idx: usize, text: String },
+    CancelEdit,
+    SaveEdit { history_idx: usize, text: String },
+    CopyText(String),
 }
 
 /// Draws the whole conversation (no scroll area; the caller owns scrolling).
@@ -229,12 +236,25 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
     let streaming = app.active_stream_rx.is_some();
     let waiting_approval = app.permission.is_some();
     let accent = app.theme_preset.purple_color();
+    let primary_accent = app.theme_preset.accent_color();
+    let editing_turn = app.ui.editing_turn;
+    let mut editing_text = if editing_turn.is_some() {
+        app.ui.editing_text.clone()
+    } else {
+        String::new()
+    };
     let mut action: Option<UiAction> = None;
     let n = turns.len();
     for (ti, turn) in turns.iter().enumerate() {
         let is_last = ti + 1 == n;
         match turn {
-            Turn::User(text) => user_message(ui, text),
+            Turn::User { history_idx, text } => {
+                if editing_turn == Some(ti) {
+                    user_message_editor(ui, *history_idx, &mut editing_text, primary_accent, &mut action);
+                } else {
+                    user_message(ui, ti, text, !busy, &mut action);
+                }
+            }
             Turn::Agent(t) => {
                 let ctx = TurnCtx {
                     id: egui::Id::new(("chat_turn", ti)),
@@ -249,6 +269,9 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
         }
         ui.add_space(10.0);
     }
+    if editing_turn.is_some() {
+        app.ui.editing_text = editing_text;
+    }
     match action {
         Some(UiAction::OpenFile(rel)) => {
             let path = app.root.join(&rel);
@@ -260,6 +283,29 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
         Some(UiAction::Continue) => {
             app.chat_input = "Continue from exactly where you stopped.".to_string();
             app.send_chat();
+        }
+        Some(UiAction::StartEdit { turn_idx, text }) => {
+            app.ui.editing_turn = Some(turn_idx);
+            app.ui.editing_text = text;
+        }
+        Some(UiAction::CancelEdit) => {
+            app.ui.editing_turn = None;
+            app.ui.editing_text.clear();
+        }
+        Some(UiAction::SaveEdit { history_idx, text }) => {
+            let trimmed = text.trim().to_string();
+            app.ui.editing_turn = None;
+            app.ui.editing_text.clear();
+            if !trimmed.is_empty() && history_idx < app.chat_history.len() {
+                app.chat_history.truncate(history_idx);
+                app.plan_steps.clear();
+                app.pending_hunks.clear();
+                app.chat_input = trimmed;
+                app.send_chat();
+            }
+        }
+        Some(UiAction::CopyText(s)) => {
+            ui.ctx().copy_text(s);
         }
         None => {}
     }
@@ -274,28 +320,125 @@ struct TurnCtx {
     accent: Color32,
 }
 
-fn user_message(ui: &mut Ui, text: &str) {
+fn user_message(ui: &mut Ui, turn_idx: usize, text: &str, can_edit: bool, action: &mut Option<UiAction>) {
     let max_w = (ui.available_width() * 0.78).max(200.0);
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        egui::Frame::new()
-            .fill(theme::GLASS_FILL_STRONG())
-            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.set_max_width(max_w);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(text)
-                                .font(theme::ui_font(13.0))
-                                .color(theme::TEXT_PRIMARY()),
-                        )
-                        .wrap(),
-                    );
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let fr = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            egui::Frame::new()
+                .fill(theme::GLASS_FILL_STRONG())
+                .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_max_width(max_w);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text)
+                                    .font(theme::ui_font(13.0))
+                                    .color(theme::TEXT_PRIMARY()),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
-            });
+        });
+        let _ = fr;
+        // Subtle right-aligned Edit & Copy action strip (Antigravity style!)
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if can_edit {
+                let ed = ui.add(
+                    egui::Button::new(RichText::new("Edit").font(theme::ui_font(9.8)).color(theme::TEXT_MUTED()))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(egui::vec2(0.0, 18.0)),
+                );
+                if ed.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if ed.on_hover_text("Edit this message and resend from here").clicked() {
+                    *action = Some(UiAction::StartEdit {
+                        turn_idx,
+                        text: text.to_string(),
+                    });
+                }
+            }
+            let cp = ui.add(
+                egui::Button::new(RichText::new("Copy").font(theme::ui_font(9.8)).color(theme::TEXT_MUTED()))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(0.0, 18.0)),
+            );
+            if cp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if cp.on_hover_text("Copy message text").clicked() {
+                *action = Some(UiAction::CopyText(text.to_string()));
+            }
+        });
     });
+}
+
+fn user_message_editor(
+    ui: &mut Ui,
+    history_idx: usize,
+    text: &mut String,
+    accent: Color32,
+    action: &mut Option<UiAction>,
+) {
+    egui::Frame::new()
+        .fill(theme::GLASS_FILL())
+        .stroke(Stroke::new(1.1_f32, accent.gamma_multiply(0.75)))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .frame(false)
+                    .desired_rows(3)
+                    .font(theme::ui_font(12.5))
+                    .desired_width(f32::INFINITY)
+                    .text_color(theme::TEXT_PRIMARY()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let save_btn = ui.add(
+                    egui::Button::new(RichText::new("Save & Send").font(theme::ui_font(11.0)).strong().color(theme::ACCENT_PILL_TEXT()))
+                        .fill(accent)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(96.0, 28.0)),
+                );
+                if save_btn.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if save_btn.clicked() {
+                    *action = Some(UiAction::SaveEdit {
+                        history_idx,
+                        text: text.clone(),
+                    });
+                }
+                let cancel_btn = ui.add(
+                    egui::Button::new(RichText::new("Cancel").font(theme::ui_font(11.0)).color(theme::TEXT_BODY()))
+                        .fill(theme::GLASS_FILL_STRONG())
+                        .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(68.0, 28.0)),
+                );
+                if cancel_btn.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if cancel_btn.clicked() {
+                    *action = Some(UiAction::CancelEdit);
+                }
+            });
+        });
 }
 
 fn agent_turn(ui: &mut Ui, ctx: &TurnCtx, t: &AgentTurn, action: &mut Option<UiAction>) {
