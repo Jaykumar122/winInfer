@@ -1160,7 +1160,7 @@ impl AppState {
         match action {
             TermToolbarAction::None => {}
             TermToolbarAction::New(p) => {
-                self.terminals.new_session(ctx, &self.root.clone(), p);
+                self.terminals.new_session(ctx, &self.terminal_cwd(), p);
             }
             TermToolbarAction::Select(i) => {
                 self.terminals.active = i;
@@ -2123,13 +2123,13 @@ self.hub.models_tab_focused = true;
     fn menu_terminal(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if item(ui, "New Terminal", "Ctrl+Shift+`") {
             self.show_terminal_panel();
-            self.terminals.new_session(ctx, &self.root.clone(), None);
+            self.terminals.new_session(ctx, &self.terminal_cwd(), None);
         }
         ui.menu_button("New Terminal With Profile", |ui| {
             for (i, p) in self.terminals.profiles.clone().iter().enumerate() {
                 if item(ui, &p.name, "") {
                     self.show_terminal_panel();
-                    self.terminals.new_session(ctx, &self.root.clone(), Some(i));
+                    self.terminals.new_session(ctx, &self.terminal_cwd(), Some(i));
                 }
             }
         });
@@ -2224,7 +2224,7 @@ self.hub.models_tab_focused = true;
         if self.terminals.focused {
             // Only IDE-level chords while typing in the terminal.
             if pressed(Key::Backtick, true, true, false) {
-                self.terminals.new_session(ctx, &self.root.clone(), None);
+                self.terminals.new_session(ctx, &self.terminal_cwd(), None);
             }
             if pressed(Key::F5, false, false, false) {
                 self.run_project(ctx);
@@ -2233,7 +2233,7 @@ self.hub.models_tab_focused = true;
         }
         if pressed(Key::Backtick, true, true, false) {
             self.show_terminal_panel();
-            self.terminals.new_session(ctx, &self.root.clone(), None);
+            self.terminals.new_session(ctx, &self.terminal_cwd(), None);
         } else if pressed(Key::Backtick, true, false, false) {
             // Ctrl+`: focus the terminal (toggle handled by existing Ctrl+J/` binding)
             self.bottom_tab = BottomTab::Terminal;
@@ -2373,7 +2373,7 @@ self.hub.models_tab_focused = true;
                     }
                     if ui.link("New Terminal").clicked() {
                         self.show_terminal_panel();
-                        self.terminals.new_session(ctx, &self.root.clone(), None);
+                        self.terminals.new_session(ctx, &self.terminal_cwd(), None);
                     }
                     ui.add_space(6.0);
                     ui.label(RichText::new("Local AI").font(theme::ui_font(14.0)).strong());
@@ -2589,7 +2589,7 @@ self.hub.models_tab_focused = true;
             }
             QuickPickKind::TerminalProfile => {
                 self.show_terminal_panel();
-                self.terminals.new_session(ctx, &self.root.clone(), Some(i));
+                self.terminals.new_session(ctx, &self.terminal_cwd(), Some(i));
             }
         }
     }

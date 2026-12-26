@@ -24,8 +24,20 @@ pub struct Skill {
     pub always: bool,
 }
 
+/// Built-in skill that is switched on automatically for "create/make/write/fix ..." tasks in Act mode.
+pub const CODE_WRITER_ID: &str = "code-writer";
+
 fn builtin_skills() -> Vec<Skill> {
     vec![
+        Skill {
+            id: CODE_WRITER_ID.to_string(),
+            name: "Code Writer".to_string(),
+            description: "Creates and edits workspace files directly with complete, runnable code (auto-on for create/make/fix tasks).".to_string(),
+            body: "1. Act in this reply: start by writing the files, do not describe what you would do. The workspace folder already exists; do not create it.\n2. Put every new or fully rewritten file in its own raw block: <write_file path=\"relative/path.ext\"> then the full file, then </write_file>. No markdown fences, no JSON, no escaping.\n3. For a project with several files, write all of them in this reply, one block each, in dependency order (e.g. index.html, style.css, app.js).\n4. Write the whole file: every import, function and closing tag. No placeholders such as \"...\" or \"rest of code here\".\n5. Match the file names, language and framework the user asked for. Default to plain HTML/CSS/JS for web pages and Python for scripts when unspecified.\n6. To change part of an existing file, read it first if it is not in context, then use an <edit> SEARCH/REPLACE block.\n7. After the IDE reports the result, reply with one short line listing the files written.".to_string(),
+            source: "built-in",
+            path: None,
+            always: false,
+        },
         Skill {
             id: "fast-code".to_string(),
             name: "Fast Code".to_string(),
@@ -261,6 +273,15 @@ mod tests {
         assert_eq!(s.description, "Strict clippy review");
         assert!(s.always);
         assert_eq!(s.body, "Check lifetimes.");
+    }
+
+    #[test]
+    fn code_writer_skill_is_builtin() {
+        let skills = builtin_skills();
+        let cw = skills.iter().find(|s| s.id == CODE_WRITER_ID).unwrap();
+        assert!(cw.body.contains("<write_file"));
+        let text = format_active_skills(&skills, &HashSet::new(), &[CODE_WRITER_ID.to_string()]);
+        assert!(text.contains("Code Writer"));
     }
 
     #[test]

@@ -47,6 +47,18 @@ pub enum Icon {
     PanelBottom,
     FolderPlus,
     Palette,
+    Image,
+    Video,
+    Cube,
+    MessageSquare,
+    Globe,
+    Stop,
+    ArrowLeft,
+    Download,
+    ExternalLink,
+    Sliders,
+    Sun,
+    Moon,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -373,6 +385,119 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_filled(p(0.10, -0.34), s * 0.11, color);
             painter.circle_filled(p(0.32, 0.02), s * 0.11, color);
             painter.circle_stroke(p(-0.18, 0.24), s * 0.13, thin);
+        }
+        Icon::Image => {
+            let r = Rect::from_min_max(p(-0.68, -0.52), p(0.68, 0.52));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            painter.circle_stroke(p(-0.30, -0.18), s * 0.13, thin);
+            let pts = vec![
+                p(-0.64, 0.44),
+                p(-0.18, 0.02),
+                p(0.10, 0.28),
+                p(0.36, -0.02),
+                p(0.64, 0.44),
+            ];
+            painter.add(egui::Shape::line(pts, thin));
+        }
+        Icon::Video => {
+            let body = Rect::from_min_max(p(-0.68, -0.44), p(0.28, 0.44));
+            painter.rect_stroke(body, 2.0, st, egui::StrokeKind::Middle);
+            let lens = vec![p(0.28, -0.16), p(0.68, -0.38), p(0.68, 0.38), p(0.28, 0.16)];
+            painter.add(egui::Shape::closed_line(lens, st));
+        }
+        Icon::Cube => {
+            // Isometric 3D wireframe cube
+            let top = p(0.0, -0.68);
+            let rt = p(0.60, -0.34);
+            let rb = p(0.60, 0.34);
+            let bot = p(0.0, 0.68);
+            let lb = p(-0.60, 0.34);
+            let lt = p(-0.60, -0.34);
+            painter.add(egui::Shape::closed_line(vec![top, rt, rb, bot, lb, lt], st));
+            painter.line_segment([lt, c], thin);
+            painter.line_segment([rt, c], thin);
+            painter.line_segment([c, bot], thin);
+        }
+        Icon::MessageSquare => {
+            let pts = vec![
+                p(-0.64, -0.50),
+                p(0.64, -0.50),
+                p(0.64, 0.30),
+                p(-0.10, 0.30),
+                p(-0.44, 0.62),
+                p(-0.44, 0.30),
+                p(-0.64, 0.30),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
+        }
+        Icon::Globe => {
+            painter.circle_stroke(c, s * 0.62, st);
+            painter.line_segment([p(-0.62, 0.0), p(0.62, 0.0)], thin);
+            painter.line_segment([p(0.0, -0.62), p(0.0, 0.62)], thin);
+            let rx = s * 0.32;
+            let ry = s * 0.60;
+            let mut left_arc = Vec::with_capacity(11);
+            let mut right_arc = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 10.0);
+                left_arc.push(pos2(c.x - t.cos() * rx, c.y + t.sin() * ry));
+                right_arc.push(pos2(c.x + t.cos() * rx, c.y + t.sin() * ry));
+            }
+            painter.add(egui::Shape::line(left_arc, thin));
+            painter.add(egui::Shape::line(right_arc, thin));
+        }
+        Icon::Stop => {
+            let r = Rect::from_center_size(c, vec2(s * 0.88, s * 0.88));
+            painter.rect_filled(r, 1.5, color);
+        }
+        Icon::ArrowLeft => {
+            painter.line_segment([p(0.54, 0.0), p(-0.50, 0.0)], st);
+            painter.line_segment([p(-0.12, -0.40), p(-0.52, 0.0)], st);
+            painter.line_segment([p(-0.12, 0.40), p(-0.52, 0.0)], st);
+        }
+        Icon::Download => {
+            painter.line_segment([p(0.0, -0.58), p(0.0, 0.24)], st);
+            painter.line_segment([p(-0.32, -0.06), p(0.0, 0.26)], st);
+            painter.line_segment([p(0.32, -0.06), p(0.0, 0.26)], st);
+            painter.line_segment([p(-0.56, 0.54), p(0.56, 0.54)], st);
+        }
+        Icon::ExternalLink => {
+            let pts = vec![p(0.10, -0.52), p(-0.56, -0.52), p(-0.56, 0.56), p(0.52, 0.56), p(0.52, -0.10)];
+            painter.add(egui::Shape::line(pts, thin));
+            painter.line_segment([p(0.06, -0.06), p(0.58, -0.58)], st);
+            painter.line_segment([p(0.20, -0.58), p(0.58, -0.58)], st);
+            painter.line_segment([p(0.58, -0.58), p(0.58, -0.20)], st);
+        }
+        Icon::Sliders => {
+            for (y, kx) in [(-0.40_f32, -0.18_f32), (0.0, 0.24), (0.40, -0.06)] {
+                painter.line_segment([p(-0.62, y), p(0.62, y)], thin);
+                painter.circle_filled(p(kx, y), s * 0.14, color);
+            }
+        }
+        Icon::Sun => {
+            painter.circle_stroke(c, s * 0.34, st);
+            for k in 0..8 {
+                let a = (k as f32 / 8.0) * TAU;
+                let (ca, sa) = (a.cos(), a.sin());
+                painter.line_segment([p(ca * 0.56, sa * 0.56), p(ca * 0.80, sa * 0.80)], thin);
+            }
+        }
+        Icon::Moon => {
+            let n = 18;
+            let pts: Vec<Pos2> = (0..=n)
+                .map(|i| {
+                    let a = 0.55 + (i as f32 / n as f32) * (TAU - 1.5);
+                    p(a.cos() * 0.66, a.sin() * 0.66)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, st));
+            let inner: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = 1.9 + (i as f32 / 10.0) * 3.1;
+                    p(0.26 + a.cos() * 0.52, -0.18 + a.sin() * 0.52)
+                })
+                .collect();
+            painter.add(egui::Shape::line(inner, st));
         }
     }
 }

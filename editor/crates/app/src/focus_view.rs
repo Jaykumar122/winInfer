@@ -183,70 +183,6 @@ fn paint_gradient_sparkline(
     p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
 }
 
-/// Renders Figma Make's 4-column `.stats` area-sparkline card (Image 2, Right Agent Panel).
-pub(crate) fn render_stats_box(app: &AppState, ui: &mut Ui) {
-    let snap = app.sys_stats.lock().unwrap();
-    let ssd_str = if snap.ssd_mb_s >= 1000.0 {
-        format!("{:.1}G", snap.ssd_mb_s / 1024.0)
-    } else {
-        format!("{:.0}M", snap.ssd_mb_s)
-    };
-    let cpu_s = format!("{:.0}%", snap.cpu_pct);
-    let ram_s = format!("{:.0}%", snap.ram_pct);
-    let gpu_s = format!("{:.0}%", snap.gpu_pct);
-    let cols: [(&str, &str, &VecDeque<f32>, Color32); 4] = [
-        ("CPU", &cpu_s, &snap.cpu_hist, theme::SPARK_CPU),
-        ("RAM", &ram_s, &snap.ram_hist, theme::SPARK_RAM),
-        ("GPU", &gpu_s, &snap.gpu_hist, theme::SPARK_GPU),
-        ("Disk", &ssd_str, &snap.ssd_hist, theme::SPARK_DISK),
-    ];
-
-    egui::Frame::new()
-        .fill(theme::DARK_CODE_BOX())
-        .stroke(Stroke::new(1.0_f32, theme::GLASS_BORDER()))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(4, 10))
-        .show(ui, |ui| {
-            let w = ui.available_width();
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 46.0), Sense::hover());
-            let col_w = w / 4.0;
-            let p = ui.painter();
-            for (ci, (lbl, val, samples, col)) in cols.iter().enumerate() {
-                let cr = Rect::from_min_size(
-                    egui::pos2(rect.left() + ci as f32 * col_w, rect.top()),
-                    egui::vec2(col_w, rect.height()),
-                );
-                if ci > 0 {
-                    p.line_segment(
-                        [egui::pos2(cr.left(), cr.top() + 2.0), egui::pos2(cr.left(), cr.bottom() - 2.0)],
-                        Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE()),
-                    );
-                }
-                let pad = if col_w < 72.0 { 5.0 } else { 7.0 };
-                let fs = if col_w < 72.0 { 9.5 } else { 10.5 };
-                p.text(
-                    egui::pos2(cr.left() + pad, cr.top() + 1.0),
-                    egui::Align2::LEFT_TOP,
-                    lbl,
-                    theme::ui_font(fs),
-                    theme::TEXT_MUTED(),
-                );
-                p.text(
-                    egui::pos2(cr.right() - pad, cr.top() + 1.0),
-                    egui::Align2::RIGHT_TOP,
-                    val,
-                    theme::code_font(fs),
-                    theme::TEXT_PRIMARY(),
-                );
-                let sr = Rect::from_min_max(
-                    egui::pos2(cr.left() + pad, cr.top() + 19.0),
-                    egui::pos2(cr.right() - pad, cr.bottom() - 1.0),
-                );
-                paint_gradient_sparkline(p, sr, samples, *col);
-            }
-        });
-}
-
 /// Renders Figma Make's compact inline `CPU 8% ~~~ | RAM 57% (18G) ~~~ | GPU 3% ~~~` metrics
 /// inside the Agent Focus header bar (Image 3). Ordered left-to-right even inside a right-aligned bar.
 pub(crate) fn render_focus_header_stats(app: &AppState, ui: &mut Ui) {
@@ -393,20 +329,11 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
         .inner_margin(Margin::symmetric(24, 18))
         .show(ui, |ui| {
             let full_w = ui.available_width();
-            let card_h = 108.0_f32;
+            let card_h = 96.0_f32;
             let (row_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, card_h), Sense::hover());
 
-            // Unobstructed twilight alpine mountain hero banner artwork clipped to rounded card
-            let card_bg = row_rect.expand2(egui::vec2(24.0, 18.0));
-            theme::paint_alpine_hero(
-                ui.ctx(),
-                &ui.painter().with_clip_rect(card_bg),
-                card_bg,
-                app.theme_preset,
-            );
-
-            // Text zone on left third only (leaving the moon, peaks, and pines completely clear).
-            let left_w = (full_w * 0.44).clamp(300.0, 560.0);
+            // Keep the status header flat so the task remains the visual focus.
+            let left_w = full_w;
 
             let left_rect = Rect::from_min_size(row_rect.min, egui::vec2(left_w, card_h));
             let mut left_ui = ui.new_child(
@@ -417,7 +344,7 @@ fn render_hero_banner(app: &AppState, ui: &mut Ui) {
             left_ui.spacing_mut().item_spacing.y = 9.0;
             left_ui.add_space(14.0);
 
-            // Line 1: Sparkles + "Agent Focus" + Status pill badge
+            // Line 1: Agent Focus and status
             left_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 draw_icon(ui, Icon::Sparkles, 22.0, app.theme_preset.purple_color());
@@ -528,7 +455,12 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
     let head_h = 46.0_f32;
     let chips_h = 28.0_f32;
     let composer_h = 92.0_f32;
-    let scroll_h = (total_h - head_h - chips_h - composer_h - 32.0).max(100.0);
+    let bar_h = if crate::chat_view::working_label(app).is_some() || !app.agent_changed_files.is_empty() {
+        38.0
+    } else {
+        0.0
+    };
+    let scroll_h = (total_h - head_h - chips_h - composer_h - 32.0 - bar_h).max(100.0);
 
     egui::Frame::new()
         .fill(app.theme_preset.panel_color())
@@ -676,6 +608,8 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                                 theme::TEXT_MUTED(),
                             );
                         }
+
+                        crate::chat_view::render_conversation(app, ui);
 
                         // Command approval card (`focus.css` .approval)
                         if let Some(perm) = app.permission.clone() {
@@ -836,76 +770,6 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                             );
                         }
 
-                        let chat_len = app.chat_history.len();
-                        let is_streaming_now = app.active_stream_rx.is_some();
-                        let live_tok_s = if let (Some(t0), cnt) = (app.stream_first_tok_at, app.stream_tok_count) {
-                            let dt = t0.elapsed().as_secs_f64();
-                            if dt > 0.05 && cnt > 0 {
-                                cnt as f64 / dt
-                            } else {
-                                0.0
-                            }
-                        } else {
-                            0.0
-                        };
-                        for (ci, entry) in app.chat_history.iter().enumerate() {
-                            ui.add_space(8.0);
-                            let is_user = entry.role == "user";
-                            let is_last_assistant = !is_user && ci + 1 == chat_len && is_streaming_now;
-                            let fill = if is_user {
-                                theme::GLASS_FILL_SELECTED()
-                            } else {
-                                theme::DARK_CODE_BOX()
-                            };
-                            theme::pill_frame(fill).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(if is_user { "You" } else { "WinInfer" })
-                                            .font(theme::ui_font(10.0))
-                                            .strong()
-                                            .color(if is_user { app.theme_preset.purple_color() } else { theme::SUCCESS() }),
-                                    );
-                                    if !is_user {
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if let Some(ref st) = entry.stats {
-                                                ui.label(
-                                                    RichText::new(format!("{:.1} tok/s", st.decode_tok_s))
-                                                        .font(theme::code_font(10.0))
-                                                        .strong()
-                                                        .color(theme::SUCCESS()),
-                                                );
-                                            } else if is_last_assistant && app.stream_tok_count > 0 {
-                                                ui.label(
-                                                    RichText::new(format!("{live_tok_s:.1} tok/s · {} tok", app.stream_tok_count))
-                                                        .font(theme::code_font(10.0))
-                                                        .color(theme::WARNING()),
-                                                );
-                                            } else if is_last_assistant {
-                                                let wait_s = app.stream_started_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-                                                ui.label(
-                                                    RichText::new(format!("prefill {wait_s:.1}s"))
-                                                        .font(theme::code_font(10.0))
-                                                        .color(theme::WARNING()),
-                                                );
-                                            }
-                                        });
-                                    }
-                                });
-                                ui.label(RichText::new(&entry.content).font(theme::ui_font(12.5)).color(theme::TEXT_PRIMARY()));
-                                if let Some(ref st) = entry.stats {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{:.1} tok/s · TTFT {:.0} ms · {} tok · reused {}",
-                                            st.decode_tok_s, st.ttft_ms, st.completion_tokens, st.reused_tokens
-                                        ))
-                                        .font(theme::code_font(9.5))
-                                        .color(theme::TEXT_MUTED()),
-                                    );
-                                }
-                            });
-                        }
                     });
 
                 let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
@@ -914,6 +778,7 @@ fn render_agent_activity_card(app: &mut AppState, ui: &mut Ui, _card_w: f32, tot
                 } else if max_scroll <= 4.0 || scroll_out.state.offset.y >= max_scroll - 8.0 {
                     app.focus_autoscroll = true;
                 }
+                crate::chat_view::render_working_bar(app, ui);
             });
 
             if let Some(action) = pending_perm_action {
@@ -1568,8 +1433,8 @@ fn render_terminal_tab(app: &mut AppState, ui: &mut Ui) {
                 ui.add_space(4.0);
             }
             let ctx = ui.ctx().clone();
-            let root = app.root.clone();
-            app.terminals.ensure_session(&ctx, &root);
+            let cwd = app.terminal_cwd();
+            app.terminals.ensure_session(&ctx, &cwd);
             app.terminals.show(ui);
         });
 }

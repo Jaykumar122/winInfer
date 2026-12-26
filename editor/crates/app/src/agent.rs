@@ -103,171 +103,456 @@ impl AgentToolCall {
     }
 }
 
-fn find_known_tool_json(
-    response: &str,
-    known_tools: &[&str],
-) -> Result<Option<serde_json::Value>, String> {
-    let mut found = None;
-    for (idx, _) in response.match_indices('{') {
-        let Some(Ok(value)) = serde_json::Deserializer::from_str(&response[idx..])
-            .into_iter::<serde_json::Value>()
-            .next()
-        else {
+/// Tool names the IDE understands (plus common aliases local models emit).
+const KNOWN_TOOLS: &[&str] = &[
+    "read_file",
+    "create_file",
+    "write_file",
+    "write_to_file",
+    "save_file",
+    "create_dir",
+    "mkdir",
+    "rename_file",
+    "move_file",
+    "rename",
+    "delete_file",
+    "remove_file",
+    "search_workspace",
+    "git_status",
+    "git_diff",
+    "run_command",
+    "git_stage",
+    "git_commit",
+];
+
+/// Upper bound on actions accepted from a single model reply.
+pub const MAX_CALLS_PER_REPLY: usize = 12;
+
+/// Maps a tool name to a known one, accepting a unique prefix (`run_` -> `run_command`)
+/// because local models sometimes stop a name early.
+fn resolve_tool_name(raw: &str) -> Option<&'static str> {
+    let raw = raw.trim();
+    if let Some(k) = KNOWN_TOOLS.iter().find(|k| **k == raw) {
+        return Some(k);
+    }
+    if raw.len() < 3 {
+        return None;
+    }
+    let hits: Vec<&'static str> = KNOWN_TOOLS.iter().copied().filter(|k| k.starts_with(raw)).collect();
+    (hits.len() == 1).then(|| hits[0])
+}
+
+/// Removes hidden `<think>...</think>` reasoning so tool markers quoted while thinking are ignored.
+/// Handles the template-opened form where the reply starts inside the think block.
+pub fn strip_reasoning(response: &str) -> String {
+    let mut out = response.to_string();
+    if let Some(close) = out.find("</think>") {
+        if !out[..close].contains("<think>") {
+            out = out[close + "</think>".len()..].to_string();
+        }
+    }
+    while let Some(a) = out.find("<think>") {
+        match out[a..].find("</think>") {
+            Some(b) => out.replace_range(a..a + b + "</think>".len(), ""),
+            None => {
+                out.truncate(a);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// First `{"name": <known tool>, "arguments": {...}}` object in `s`: (start, end, value).
+fn first_known_json(s: &str) -> Option<(usize, usize, serde_json::Value)> {
+    for (idx, _) in s.match_indices('{') {
+        let mut stream = serde_json::Deserializer::from_str(&s[idx..]).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = stream.next() else {
             continue;
         };
+        let end = idx + stream.byte_offset();
         let is_known = value
             .get("name")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|name| known_tools.contains(&name))
+            .is_some_and(|name| resolve_tool_name(name).is_some())
             && value
                 .get("arguments")
                 .and_then(serde_json::Value::as_object)
                 .is_some();
         if is_known {
-            if found.is_some() {
-                return Err("Only one tool call is allowed per response".to_string());
-            }
-            found = Some(value);
+            return Some((idx, end, value));
         }
     }
-    Ok(found)
+    None
 }
 
-/// Read one explicit JSON tool request wrapped in `<tool_call>...</tool_call>`,
-/// or a bare `{"name": "<known_tool>", "arguments": {...}}` JSON object emitted
-/// by local models that omit the XML wrapper.
-/// Only one tool call is accepted per model response.
-pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> {
-    const OPEN: &str = "<tool_call>";
-    const CLOSE: &str = "</tool_call>";
-    const KNOWN_TOOLS: &[&str] = &[
-        "read_file",
-        "create_file",
-        "write_file",
-        "create_dir",
-        "mkdir",
-        "rename_file",
-        "move_file",
-        "rename",
-        "delete_file",
-        "remove_file",
-        "search_workspace",
-        "git_status",
-        "git_diff",
-        "run_command",
-        "git_stage",
-        "git_commit",
-    ];
-    // Fast path: raw XML `<write_file path="rel/path">...raw content...</write_file>`
-    // Avoids JSON escaping failures on large HTML/JS/code files and uses far fewer tokens.
-    if let Some(wf_start) = response.find("<write_file ") {
-        let after_tag = &response[wf_start + "<write_file ".len()..];
-        if let Some(gt_rel) = after_tag.find('>') {
-            let attrs = &after_tag[..gt_rel];
-            let path = attrs
-                .split_once("path=\"")
-                .and_then(|(_, rest)| rest.split_once('"').map(|(p, _)| p))
-                .or_else(|| {
-                    attrs
-                        .split_once("path='")
-                        .and_then(|(_, rest)| rest.split_once('\'').map(|(p, _)| p))
-                })
-                .map(|p| p.trim().to_string());
-            if let Some(path) = path.filter(|p| !p.is_empty()) {
-                let body_start = wf_start + "<write_file ".len() + gt_rel + 1;
-                if let Some(end_rel) = response[body_start..].find("</write_file>") {
-                    let raw = &response[body_start..body_start + end_rel];
-                    let content = raw
-                        .strip_prefix("\r\n")
-                        .or_else(|| raw.strip_prefix('\n'))
-                        .unwrap_or(raw)
-                        .to_string();
-                    return Ok(Some(AgentToolCall::CreateFile { path, content }));
-                }
-                return Err("Incomplete <write_file> block; reply was cut off before </write_file>".to_string());
+#[derive(Clone, Copy)]
+enum Marker {
+    WriteFile,
+    ToolCall,
+    Function,
+}
+
+fn next_marker(s: &str) -> Option<(usize, Marker)> {
+    [
+        ("<write_file ", Marker::WriteFile),
+        ("<tool_call>", Marker::ToolCall),
+        ("<function=", Marker::Function),
+    ]
+    .iter()
+    .filter_map(|(tag, kind)| s.find(tag).map(|i| (i, *kind)))
+    .min_by_key(|(i, _)| *i)
+}
+
+fn strip_one_newline(v: &str) -> &str {
+    let v = v
+        .strip_prefix("\r\n")
+        .or_else(|| v.strip_prefix('\n'))
+        .unwrap_or(v);
+    v.strip_suffix("\r\n")
+        .or_else(|| v.strip_suffix('\n'))
+        .unwrap_or(v)
+}
+
+/// Repairs mangled `write_file` tags that small local models emit, e.g. `<write_ file`,
+/// `</write file>` or `<write-file`, so the parser sees `<write_file` / `</write_file`.
+fn normalize_write_tags(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains("<write") && !s.contains("</write") {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("<") {
+        out.push_str(&rest[..i]);
+        let tag = &rest[i + 1..];
+        let (slash, name) = match tag.strip_prefix('/') {
+            Some(n) => ("/", n),
+            None => ("", tag),
+        };
+        let fixed = name.strip_prefix("write").and_then(|after| {
+            let sep = after.len() - after.trim_start_matches([' ', '_', '-']).len();
+            let tail = after[sep..].strip_prefix("file")?;
+            let boundary = tail.chars().next().is_none_or(|c| c.is_whitespace() || c == '>');
+            (sep > 0 && boundary).then(|| 1 + slash.len() + "write".len() + sep + "file".len())
+        });
+        match fixed {
+            Some(used) => {
+                out.push('<');
+                out.push_str(slash);
+                out.push_str("write_file");
+                rest = &rest[i + used..];
+            }
+            None => {
+                out.push('<');
+                rest = &rest[i + 1..];
             }
         }
     }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
 
-    let value: serde_json::Value = if let Some(start) = response.find(OPEN) {
-        let body_start = start + OPEN.len();
-        let after_open = &response[body_start..];
-        let close_pos = [CLOSE, "</invoke>", "</code></invoke>", "</code>", "</function_call>"]
-            .iter()
-            .filter_map(|tag| after_open.find(tag))
-            .min();
-        if let Some(end_rel) = close_pos {
-            let after_close = &after_open[end_rel..];
-            let skip = [CLOSE, "</invoke>", "</code></invoke>", "</code>", "</function_call>"]
-                .iter()
-                .find(|tag| after_close.starts_with(*tag))
-                .map_or(0, |tag| tag.len());
-            if after_close[skip..].contains(OPEN) {
-                return Err("Only one tool call is allowed per response".to_string());
+/// End of a `<write_file>` body: (content length, bytes consumed including closing tags).
+/// Accepts `</write_file>`, the `</parameter>` / `</function>` / `</tool_call>` closers models
+/// mix in, and a final closer missing its `>` at the very end of the reply.
+fn find_write_file_close(body: &str) -> Option<(usize, usize)> {
+    const NAMES: [&str; 4] = ["write_file", "parameter", "function", "tool_call"];
+    // Length of a closing tag at the start of `s`; without `>` only when nothing follows.
+    let closer_len = |s: &str| {
+        NAMES.iter().find_map(|n| {
+            let tag = s.strip_prefix("</")?.strip_prefix(n)?;
+            if tag.starts_with('>') {
+                Some(2 + n.len() + 1)
+            } else if tag.trim().is_empty() {
+                Some(s.len())
+            } else {
+                None
             }
-            let slice = after_open[..end_rel].trim();
-            serde_json::from_str(slice).or_else(|e| {
-                find_known_tool_json(slice, KNOWN_TOOLS)?
-                    .ok_or_else(|| format!("Invalid tool-call JSON: {e}"))
-            })?
-        } else {
-            // Tolerate wrapper text or a missing closing tag around one complete tool object.
-            find_known_tool_json(after_open, KNOWN_TOOLS)?
-                .ok_or_else(|| "Incomplete tool call; expected </tool_call>".to_string())?
-        }
-    } else {
-        match find_known_tool_json(response, KNOWN_TOOLS)? {
-            Some(v) => v,
-            None => return Ok(None),
-        }
+        })
     };
-    let name = value
+    let end = body.match_indices("</").map(|(i, _)| i).find(|&i| closer_len(&body[i..]).is_some())?;
+    // Swallow the whole run of closing tags (`</parameter></function></tool_call>` ...).
+    let mut used = end;
+    loop {
+        let rest = &body[used..];
+        let ws = rest.len() - rest.trim_start().len();
+        match closer_len(&rest[ws..]) {
+            Some(n) => used += ws + n,
+            None => break,
+        }
+    }
+    Some((end, used))
+}
+
+/// `<write_file path="...">raw</write_file>` at the start of `s`.
+fn parse_write_file_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
+    let open_len = "<write_file ".len();
+    let after_tag = &s[open_len..];
+    let Some(gt_rel) = after_tag.find('>') else {
+        return Err("Incomplete <write_file> block; reply was cut off before </write_file>".to_string());
+    };
+    let attrs = &after_tag[..gt_rel];
+    let path = attrs
+        .split_once("path=\"")
+        .and_then(|(_, rest)| rest.split_once('"').map(|(p, _)| p))
+        .or_else(|| {
+            attrs
+                .split_once("path='")
+                .and_then(|(_, rest)| rest.split_once('\'').map(|(p, _)| p))
+        })
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let body_start = open_len + gt_rel + 1;
+    let Some(path) = path else {
+        return Ok((None, body_start));
+    };
+    let Some((end_rel, used_rel)) = find_write_file_close(&s[body_start..]) else {
+        return Err("Incomplete <write_file> block; reply was cut off before </write_file>".to_string());
+    };
+    let raw = &s[body_start..body_start + end_rel];
+    let content = raw
+        .strip_prefix("\r\n")
+        .or_else(|| raw.strip_prefix('\n'))
+        .unwrap_or(raw)
+        .to_string();
+    Ok((
+        Some(AgentToolCall::CreateFile { path, content }),
+        body_start + used_rel,
+    ))
+}
+
+/// Qwen-native XML tool call at the start of `s`:
+/// `<function=NAME><parameter=KEY>VALUE</parameter>...</function>`.
+fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
+    let after = &s["<function=".len()..];
+    let Some(gt) = after.find('>') else {
+        return Err("Incomplete tool call; reply was cut off inside <function=...>".to_string());
+    };
+    let header = after[..gt].trim();
+    let (name_raw, attrs) = header
+        .split_once(char::is_whitespace)
+        .unwrap_or((header, ""));
+    let name = name_raw.trim().trim_matches('"').trim_matches('\'').to_string();
+    let body_start = "<function=".len() + gt + 1;
+    let body_all = &s[body_start..];
+    // Hybrid form Qwen4 emits: `<function=write_file path="a.py">raw code</write_file>`.
+    let attr_path = attrs
+        .split_once("path=\"")
+        .and_then(|(_, r)| r.split_once('"').map(|(p, _)| p))
+        .or_else(|| attrs.split_once("path='").and_then(|(_, r)| r.split_once('\'').map(|(p, _)| p)))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    if let Some(path) = attr_path {
+        if !body_all.trim_start().starts_with("<parameter=") {
+            let end = ["</write_file>", "</function>", "</tool_call>"]
+                .iter()
+                .filter_map(|t| body_all.find(t))
+                .min()
+                .ok_or_else(|| {
+                    "Incomplete <write_file> block; reply was cut off before </write_file>".to_string()
+                })?;
+            let content = body_all[..end]
+                .strip_prefix("\r\n")
+                .or_else(|| body_all[..end].strip_prefix('\n'))
+                .unwrap_or(&body_all[..end])
+                .to_string();
+            // Swallow any run of closing tags (`</write_file></function></tool_call>` ...).
+            let mut used = body_start + end;
+            loop {
+                let rest = &s[used..];
+                let ws = rest.len() - rest.trim_start().len();
+                match ["</write_file>", "</function>", "</tool_call>"]
+                    .iter()
+                    .find(|t| rest[ws..].starts_with(*t))
+                {
+                    Some(t) => used += ws + t.len(),
+                    None => break,
+                }
+            }
+            let value = serde_json::json!({"name": name, "arguments": {"path": path, "content": content}});
+            return Ok((Some(call_from_value(&value)?), used));
+        }
+    }
+    let (body, consumed, closed) = match body_all.find("</function>") {
+        Some(end) => (&body_all[..end], body_start + end + "</function>".len(), true),
+        None => (body_all, s.len(), false),
+    };
+    let mut args = serde_json::Map::new();
+    let mut rest = body;
+    while let Some(p) = rest.find("<parameter=") {
+        let after_p = &rest[p + "<parameter=".len()..];
+        let Some(pgt) = after_p.find('>') else {
+            return Err("Incomplete tool call; reply was cut off inside <parameter=...>".to_string());
+        };
+        let key = after_p[..pgt].trim().trim_matches('"').trim_matches('\'').to_string();
+        let value_all = &after_p[pgt + 1..];
+        let Some(vend) = value_all.find("</parameter>") else {
+            return Err(format!(
+                "Incomplete tool call; reply was cut off inside parameter `{key}` of `{name}`"
+            ));
+        };
+        let value = strip_one_newline(&value_all[..vend]);
+        let json_value = match (key.as_str(), value.trim()) {
+            ("regex", "true") => serde_json::Value::Bool(true),
+            ("regex", "false") => serde_json::Value::Bool(false),
+            _ => serde_json::Value::String(value.to_string()),
+        };
+        args.insert(key, json_value);
+        rest = &value_all[vend + "</parameter>".len()..];
+    }
+    if !closed && args.is_empty() {
+        return Err(format!("Incomplete tool call; reply was cut off inside `{name}`"));
+    }
+    let value = serde_json::json!({"name": name, "arguments": args});
+    Ok((Some(call_from_value(&value)?), consumed))
+}
+
+/// `<tool_call>` block (JSON body or Qwen XML body) at the start of `s`.
+fn parse_tool_call_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSERS: [&str; 5] = ["</tool_call>", "</invoke>", "</code></invoke>", "</code>", "</function_call>"];
+    let after_open = &s[OPEN.len()..];
+    let lead = after_open.len() - after_open.trim_start().len();
+    // `<tool_call>` wrapped around another block (`<tool_call><write_file ...>`) or left
+    // empty: skip the wrapper and parse what follows.
+    if after_open[lead..].starts_with('<') && !after_open[lead..].starts_with("<function=") {
+        return Ok((None, OPEN.len() + lead));
+    }
+    if after_open[lead..].starts_with("<function=") {
+        let (call, used) = parse_function_at(&after_open[lead..])?;
+        let mut end = OPEN.len() + lead + used;
+        let tail = &s[end..];
+        let ws = tail.len() - tail.trim_start().len();
+        if tail[ws..].starts_with("</tool_call>") {
+            end += ws + "</tool_call>".len();
+        }
+        return Ok((call, end));
+    }
+    let close_pos = CLOSERS.iter().filter_map(|tag| after_open.find(tag)).min();
+    // Stop at the next tool call so one malformed block cannot swallow the following ones.
+    let next_open = after_open.find(OPEN);
+    if let Some(end_rel) = close_pos.filter(|c| next_open.is_none_or(|n| *c < n)) {
+        let after_close = &after_open[end_rel..];
+        let skip = CLOSERS
+            .iter()
+            .find(|tag| after_close.starts_with(*tag))
+            .map_or(0, |tag| tag.len());
+        let slice = after_open[..end_rel].trim();
+        let value = match serde_json::from_str::<serde_json::Value>(slice) {
+            Ok(v) => v,
+            Err(e) => first_known_json(slice)
+                .map(|(_, _, v)| v)
+                .ok_or_else(|| format!("Invalid tool-call JSON: {e}"))?,
+        };
+        return Ok((Some(call_from_value(&value)?), OPEN.len() + end_rel + skip));
+    }
+    // Missing closing tag: accept one complete known JSON object.
+    let scope = next_open.map_or(after_open, |n| &after_open[..n]);
+    match first_known_json(scope) {
+        Some((_, end, value)) => Ok((Some(call_from_value(&value)?), OPEN.len() + end)),
+        None => Err("Incomplete tool call; expected </tool_call>".to_string()),
+    }
+}
+
+/// Every workspace action in a model reply, in order. Accepts raw `<write_file>` blocks,
+/// `<tool_call>` JSON, Qwen-native `<function=...>` XML, and bare known-tool JSON objects.
+pub fn parse_tool_calls(response: &str) -> Result<Vec<AgentToolCall>, String> {
+    let text = normalize_write_tags(&strip_reasoning(response)).into_owned();
+    let mut calls: Vec<AgentToolCall> = Vec::new();
+    let mut pos = 0usize;
+    let mut saw_marker = false;
+    while pos < text.len() {
+        let Some((rel, kind)) = next_marker(&text[pos..]) else {
+            break;
+        };
+        saw_marker = true;
+        let at = pos + rel;
+        let parsed = match kind {
+            Marker::WriteFile => parse_write_file_at(&text[at..]),
+            Marker::ToolCall => parse_tool_call_at(&text[at..]),
+            Marker::Function => parse_function_at(&text[at..]),
+        };
+        let (call, used) = match parsed {
+            Ok(v) => v,
+            // A malformed later block must not discard the actions before it; the model
+            // gets their results and can redo the rest. Cut-off blocks still report so the
+            // IDE can ask for the remainder.
+            Err(e) if !e.starts_with("Incomplete") && !calls.is_empty() => break,
+            Err(e) => return Err(e),
+        };
+        if let Some(call) = call {
+            // A model that redrafts a file in the same reply ("discard that draft...") means
+            // the later copy; keep only that one.
+            if let AgentToolCall::CreateFile { path, .. } = &call {
+                calls.retain(|c| !matches!(c, AgentToolCall::CreateFile { path: p, .. } if p == path));
+            }
+            if calls.last() != Some(&call) {
+                calls.push(call);
+            }
+        }
+        if calls.len() > MAX_CALLS_PER_REPLY {
+            return Err(format!("Too many actions in one reply (max {MAX_CALLS_PER_REPLY})"));
+        }
+        pos = at + used.max(1);
+    }
+    if !saw_marker {
+        let mut rest = text.as_str();
+        while let Some((_, end, value)) = first_known_json(rest) {
+            let call = call_from_value(&value)?;
+            if calls.last() != Some(&call) {
+                calls.push(call);
+            }
+            if calls.len() > MAX_CALLS_PER_REPLY {
+                return Err(format!("Too many actions in one reply (max {MAX_CALLS_PER_REPLY})"));
+            }
+            rest = &rest[end..];
+        }
+    }
+    Ok(calls)
+}
+
+/// First workspace action in a model reply (see [`parse_tool_calls`]).
+pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> {
+    Ok(parse_tool_calls(response)?.into_iter().next())
+}
+
+fn call_from_value(value: &serde_json::Value) -> Result<AgentToolCall, String> {
+    let raw_name = value
         .get("name")
         .and_then(serde_json::Value::as_str)
         .ok_or("Tool call is missing a string `name`")?;
+    let name = resolve_tool_name(raw_name).unwrap_or(raw_name);
     let args = value
         .get("arguments")
         .and_then(serde_json::Value::as_object)
         .ok_or("Tool call is missing an `arguments` object")?;
-    let string_arg = |key: &str| {
-        args.get(key)
-            .and_then(serde_json::Value::as_str)
+    let any_arg = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| args.get(*k).and_then(serde_json::Value::as_str))
             .map(str::to_string)
-            .ok_or_else(|| format!("Tool `{name}` requires a string `{key}`"))
+            .ok_or_else(|| format!("Tool `{name}` requires a string `{}`", keys[0]))
     };
+    const PATH_KEYS: &[&str] = &["path", "file_path", "filepath", "filename", "file"];
     let call = match name {
         "read_file" => AgentToolCall::ReadFile {
-            path: string_arg("path")?,
+            path: any_arg(PATH_KEYS)?,
         },
-        "create_file" | "write_file" => AgentToolCall::CreateFile {
-            path: string_arg("path")?,
-            content: string_arg("content")?,
+        "create_file" | "write_file" | "write_to_file" | "save_file" => AgentToolCall::CreateFile {
+            path: any_arg(PATH_KEYS)?,
+            content: any_arg(&["content", "contents", "text", "code", "file_text"])?,
         },
         "create_dir" | "mkdir" => AgentToolCall::CreateDir {
-            path: string_arg("path")?,
+            path: any_arg(&["path", "dir", "directory", "folder"])?,
         },
-        "rename_file" | "move_file" | "rename" => {
-            let from = args
-                .get("from")
-                .or_else(|| args.get("old_path"))
-                .or_else(|| args.get("source"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| format!("Tool `{name}` requires a string `from`"))?;
-            let to = args
-                .get("to")
-                .or_else(|| args.get("new_path"))
-                .or_else(|| args.get("destination"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| format!("Tool `{name}` requires a string `to`"))?;
-            AgentToolCall::RenameFile { from, to }
-        }
+        "rename_file" | "move_file" | "rename" => AgentToolCall::RenameFile {
+            from: any_arg(&["from", "old_path", "source", "src"])?,
+            to: any_arg(&["to", "new_path", "destination", "dest"])?,
+        },
         "delete_file" | "remove_file" => AgentToolCall::DeleteFile {
-            path: string_arg("path")?,
+            path: any_arg(PATH_KEYS)?,
         },
         "search_workspace" => {
-            let query = string_arg("query")?;
+            let query = any_arg(&["query", "pattern"])?;
             if query.is_empty() || query.len() > 512 {
                 return Err("Search query must contain 1-512 bytes".to_string());
             }
@@ -287,25 +572,407 @@ pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> 
                 .map(str::to_string),
         },
         "run_command" => {
-            let command = string_arg("command")?;
+            let command = any_arg(&["command", "cmd"])?;
             if command.trim().is_empty() || command.len() > MAX_TOOL_COMMAND_BYTES {
                 return Err("Command must contain 1-4096 bytes".to_string());
             }
             AgentToolCall::RunCommand { command }
         }
         "git_stage" => AgentToolCall::GitStage {
-            path: string_arg("path")?,
+            path: any_arg(PATH_KEYS)?,
         },
         "git_commit" => {
-            let message = string_arg("message")?;
+            let message = any_arg(&["message"])?;
             if message.trim().is_empty() || message.len() > 200 {
-                return Err("Commit message must contain 1–200 bytes".to_string());
+                return Err("Commit message must contain 1â€“200 bytes".to_string());
             }
             AgentToolCall::GitCommit { message }
         }
         _ => return Err(format!("Unsupported tool `{name}`")),
     };
-    Ok(Some(call))
+    Ok(call)
+}
+
+/// Looks like a workspace file name (`hello.py`, `src/app.js`): has a short alphabetic extension.
+fn looks_like_file_name(tok: &str) -> bool {
+    let tok = tok.trim_matches(|c: char| "`*\"'()[]{}<>,;:!?".contains(c));
+    if tok.len() < 3 || tok.len() > 160 || tok.contains("://") || tok.starts_with('.') || tok.ends_with('.') {
+        return false;
+    }
+    if !tok
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-/\\".contains(c))
+    {
+        return false;
+    }
+    let Some((stem, ext)) = tok.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && (1..=6).contains(&ext.len())
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && ext.chars().any(|c| c.is_ascii_alphabetic())
+        && !matches!(ext.to_ascii_lowercase().as_str(), "e" | "g" | "i" | "x" | "eg" | "ie" | "etc")
+}
+
+fn clean_file_token(tok: &str) -> String {
+    tok.trim_matches(|c: char| "`*\"'()[]{}<>,;:!?".contains(c))
+        .replace('\\', "/")
+}
+
+/// File names mentioned in free text, in order, without duplicates.
+pub fn file_names_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in text.split(|c: char| c.is_whitespace()) {
+        if looks_like_file_name(tok) {
+            let t = clean_file_token(tok);
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+fn default_file_for_lang(lang: &str) -> Option<&'static str> {
+    Some(match lang.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "index.html",
+        "css" => "style.css",
+        "js" | "javascript" => "script.js",
+        "ts" | "typescript" => "main.ts",
+        "py" | "python" | "python3" => "main.py",
+        "rs" | "rust" => "main.rs",
+        "go" | "golang" => "main.go",
+        "c" => "main.c",
+        "cpp" | "c++" | "cxx" => "main.cpp",
+        "java" => "Main.java",
+        "cs" | "csharp" | "c#" => "Program.cs",
+        "json" => "data.json",
+        "md" | "markdown" => "README.md",
+        _ => return None,
+    })
+}
+
+/// Fallback for replies that put code in markdown fences instead of a tool call.
+/// Each fenced block becomes a file when a target path can be found: the fence info string,
+/// a file name on the line just before the fence, a first-line file-name comment, the single
+/// file named in the task, or (one block, no names anywhere) a default name for its language.
+pub fn fenced_files_from_reply(task: &str, reply: &str) -> Vec<AgentToolCall> {
+    let text = strip_reasoning(reply).replace("\r\n", "\n");
+    let lines: Vec<&str> = text.lines().collect();
+    struct Block {
+        lang: String,
+        path: Option<String>,
+        body: String,
+    }
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i].trim_start();
+        let Some(info) = line.strip_prefix("```") else {
+            i += 1;
+            continue;
+        };
+        let info = info.trim();
+        let mut lang = String::new();
+        let mut path = None;
+        for part in info.split(|c: char| c.is_whitespace() || c == ':' || c == '=') {
+            let part = part.trim_matches('"');
+            if part.is_empty() || part.eq_ignore_ascii_case("title") || part.eq_ignore_ascii_case("file") {
+                continue;
+            }
+            if looks_like_file_name(part) {
+                path = Some(clean_file_token(part));
+            } else if lang.is_empty() {
+                lang = part.to_ascii_lowercase();
+            }
+        }
+        if path.is_none() {
+            // Nearest non-empty line above the fence, e.g. "**hello.py**" or "Create `app.js`:".
+            if let Some(prev) = lines[..i].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()) {
+                if !prev.starts_with("```") && prev.len() <= 200 {
+                    path = file_names_in(prev).pop();
+                }
+            }
+        }
+        let mut j = i + 1;
+        let mut body_lines: Vec<&str> = Vec::new();
+        let mut closed = false;
+        while j < lines.len() {
+            if lines[j].trim_start().starts_with("```") {
+                closed = true;
+                break;
+            }
+            body_lines.push(lines[j]);
+            j += 1;
+        }
+        if !closed {
+            break; // cut-off block: never write half a file
+        }
+        if path.is_none() {
+            if let Some(first) = body_lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()) {
+                let is_comment = ["#", "//", "<!--", "/*", "--", ";"].iter().any(|p| first.starts_with(p));
+                if is_comment && first.len() <= 120 {
+                    path = file_names_in(first).pop();
+                }
+            }
+        }
+        let mut body = body_lines.join("\n");
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        blocks.push(Block { lang, path, body });
+        i = j + 1;
+    }
+    let shell_like = |l: &str| {
+        matches!(
+            l,
+            "bash" | "sh" | "shell" | "console" | "powershell" | "ps1" | "pwsh" | "cmd" | "bat" | "text" | "txt" | "output"
+        )
+    };
+    let task_files = file_names_in(task);
+    let code_blocks: Vec<&Block> = blocks
+        .iter()
+        .filter(|b| !b.body.trim().is_empty() && (b.path.is_some() || !shell_like(&b.lang)))
+        .collect();
+    let mut out: Vec<AgentToolCall> = Vec::new();
+    let mut push = |path: String, content: String| {
+        if let Some(AgentToolCall::CreateFile { content: c, .. }) = out
+            .iter_mut()
+            .find(|c| matches!(c, AgentToolCall::CreateFile { path: p, .. } if *p == path))
+        {
+            *c = content;
+        } else {
+            out.push(AgentToolCall::CreateFile { path, content });
+        }
+    };
+    for b in &code_blocks {
+        let path = b.path.clone().or_else(|| {
+            if code_blocks.len() == 1 && task_files.len() == 1 {
+                Some(task_files[0].clone())
+            } else if code_blocks.len() == 1 && task_files.is_empty() {
+                default_file_for_lang(&b.lang).map(str::to_string)
+            } else {
+                // Several blocks: match by extension against the files the task asked for.
+                let ext = default_file_for_lang(&b.lang)
+                    .and_then(|d| d.rsplit_once('.').map(|(_, e)| e.to_string()));
+                ext.and_then(|e| {
+                    let hits: Vec<&String> = task_files
+                        .iter()
+                        .filter(|f| f.to_ascii_lowercase().ends_with(&format!(".{e}")))
+                        .collect();
+                    (hits.len() == 1).then(|| hits[0].clone())
+                })
+            }
+        });
+        if let Some(path) = path {
+            push(path, b.body.clone());
+        }
+    }
+    out
+}
+
+/// One display segment of a model reply (see [`split_reply`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReplyPart {
+    Text(String),
+    Thought { text: String, done: bool },
+    Action(AgentToolCall),
+    Edit { path: String, added: usize, removed: usize },
+    /// A block that is still streaming or was cut off.
+    Partial { tool: String, path: Option<String>, bytes: usize },
+}
+
+fn grab_attr(s: &str, key: &str, end: char) -> Option<String> {
+    s.split_once(key)
+        .and_then(|(_, r)| r.split_once(end).map(|(p, _)| p.trim().to_string()))
+        .filter(|p| !p.is_empty() && p.len() < 200 && !p.contains('\n'))
+}
+
+fn partial_part(block: &str) -> ReplyPart {
+    let tool = if block.starts_with("<write_file") {
+        "write_file".to_string()
+    } else {
+        grab_attr(block, "<function=", '>')
+            .map(|n| n.split_whitespace().next().unwrap_or("").to_string())
+            .or_else(|| grab_attr(block, "\"name\":\"", '"'))
+            .or_else(|| grab_attr(block, "\"name\": \"", '"'))
+            .unwrap_or_else(|| "tool".to_string())
+    };
+    let path = grab_attr(block, "path=\"", '"')
+        .or_else(|| grab_attr(block, "<parameter=path>", '<'))
+        .or_else(|| grab_attr(block, "\"path\":\"", '"'))
+        .or_else(|| grab_attr(block, "\"path\": \"", '"'));
+    ReplyPart::Partial {
+        tool,
+        path,
+        bytes: block.len(),
+    }
+}
+
+fn push_text(parts: &mut Vec<ReplyPart>, s: &str) {
+    let t = s.trim();
+    // Stray closing tags left between blocks are noise, not prose.
+    let t = t
+        .trim_start_matches("</tool_call>")
+        .trim_start_matches("</function>")
+        .trim();
+    if !t.is_empty() {
+        parts.push(ReplyPart::Text(t.to_string()));
+    }
+}
+
+/// `<edit path="...">` SEARCH/REPLACE block at the start of `s`: (part, bytes used).
+fn edit_part_at(s: &str) -> (ReplyPart, usize) {
+    let Some(end) = s.find("</edit>") else {
+        return (partial_part(s).with_tool("edit"), s.len());
+    };
+    let body = &s[..end];
+    let path = grab_attr(body, "path=\"", '"').unwrap_or_default();
+    let (mut added, mut removed) = (0usize, 0usize);
+    let mut side = 0u8; // 1 = search (removed), 2 = replace (added)
+    for line in body.lines() {
+        let l = line.trim_end();
+        if l.starts_with("<<<<<<<") {
+            side = 1;
+        } else if l.starts_with("=======") {
+            side = 2;
+        } else if l.starts_with(">>>>>>>") {
+            side = 0;
+        } else if side == 1 {
+            removed += 1;
+        } else if side == 2 {
+            added += 1;
+        }
+    }
+    (ReplyPart::Edit { path, added, removed }, end + "</edit>".len())
+}
+
+impl ReplyPart {
+    fn with_tool(self, name: &str) -> Self {
+        match self {
+            ReplyPart::Partial { path, bytes, .. } => ReplyPart::Partial {
+                tool: name.to_string(),
+                path,
+                bytes,
+            },
+            other => other,
+        }
+    }
+}
+
+/// Splits a reply into prose, reasoning, completed actions and any still-open block,
+/// in the order they appear. Never fails: unknown or broken blocks become text or `Partial`.
+pub fn split_reply(response: &str) -> Vec<ReplyPart> {
+    let normalized = normalize_write_tags(response);
+    let mut parts = Vec::new();
+    let mut rest: &str = &normalized;
+    // Template-opened reasoning: reply starts inside the think block.
+    if let Some(close) = rest.find("</think>") {
+        if !rest[..close].contains("<think>") {
+            let t = rest[..close].trim();
+            if !t.is_empty() {
+                parts.push(ReplyPart::Thought {
+                    text: t.to_string(),
+                    done: true,
+                });
+            }
+            rest = &rest[close + "</think>".len()..];
+        }
+    }
+    let mut text = String::new();
+    while let Some(a) = rest.find("<think>") {
+        text.push_str(&rest[..a]);
+        let after = &rest[a + "<think>".len()..];
+        if !text.trim().is_empty() {
+            split_actions(&std::mem::take(&mut text), &mut parts);
+        }
+        text.clear();
+        match after.find("</think>") {
+            Some(b) => {
+                let t = after[..b].trim();
+                if !t.is_empty() {
+                    parts.push(ReplyPart::Thought {
+                        text: t.to_string(),
+                        done: true,
+                    });
+                }
+                rest = &after[b + "</think>".len()..];
+            }
+            None => {
+                parts.push(ReplyPart::Thought {
+                    text: after.trim().to_string(),
+                    done: false,
+                });
+                return parts;
+            }
+        }
+    }
+    text.push_str(rest);
+    split_actions(&text, &mut parts);
+    parts
+}
+
+fn split_actions(text: &str, parts: &mut Vec<ReplyPart>) {
+    let mut pos = 0usize;
+    let mut saw_marker = false;
+    loop {
+        let tail = &text[pos..];
+        let edit_at = tail.find("<edit ");
+        let marker = next_marker(tail);
+        let next = match (marker, edit_at) {
+            (Some((m, _)), Some(e)) if e < m => Some((e, None)),
+            (Some((m, k)), _) => Some((m, Some(k))),
+            (None, Some(e)) => Some((e, None)),
+            (None, None) => None,
+        };
+        let Some((rel, kind)) = next else {
+            break;
+        };
+        saw_marker = true;
+        push_text(parts, &tail[..rel]);
+        let block = &tail[rel..];
+        let Some(kind) = kind else {
+            let (part, used) = edit_part_at(block);
+            parts.push(part);
+            pos += rel + used.max(1);
+            continue;
+        };
+        let parsed = match kind {
+            Marker::WriteFile => parse_write_file_at(block),
+            Marker::ToolCall => parse_tool_call_at(block),
+            Marker::Function => parse_function_at(block),
+        };
+        match parsed {
+            Ok((Some(call), used)) => {
+                if parts.last() != Some(&ReplyPart::Action(call.clone())) {
+                    parts.push(ReplyPart::Action(call));
+                }
+                pos += rel + used.max(1);
+            }
+            Ok((None, used)) => pos += rel + used.max(1),
+            Err(_) => {
+                parts.push(partial_part(block));
+                return;
+            }
+        }
+    }
+    let tail = &text[pos..];
+    if saw_marker {
+        push_text(parts, tail);
+        return;
+    }
+    // Bare JSON tool objects without any wrapper.
+    let mut rest = tail;
+    while let Some((start, end, value)) = first_known_json(rest) {
+        push_text(parts, &rest[..start]);
+        match call_from_value(&value) {
+            Ok(call) => parts.push(ReplyPart::Action(call)),
+            Err(_) => push_text(parts, &rest[start..end]),
+        }
+        rest = &rest[end..];
+    }
+    push_text(parts, rest);
 }
 
 #[derive(Debug, Clone)]
@@ -502,10 +1169,14 @@ mod tests {
                 .unwrap()
                 .is_bounded_test_command()
         );
-        assert!(parse_tool_call(
-            r#"<tool_call>{"name":"git_status","arguments":{}}</tool_call><tool_call>{"name":"git_status","arguments":{}}</tool_call>"#
-        )
-        .is_err());
+        // Several actions in one reply are returned in order (identical neighbours collapse).
+        assert_eq!(
+            parse_tool_calls(
+                r#"<tool_call>{"name":"git_status","arguments":{}}</tool_call><tool_call>{"name":"git_diff","arguments":{}}</tool_call>"#
+            )
+            .unwrap(),
+            vec![AgentToolCall::GitStatus, AgentToolCall::GitDiff { path: None }]
+        );
         assert!(parse_tool_call("<tool_call>{").is_err());
         assert_eq!(
             parse_tool_call(
@@ -516,10 +1187,13 @@ mod tests {
                 path: "assets".to_string(),
             })
         );
-        assert!(parse_tool_call(
-            "prefix {\"name\":\"git_status\",\"arguments\":{}} then {\"name\":\"git_status\",\"arguments\":{}}"
-        )
-        .is_err());
+        assert_eq!(
+            parse_tool_calls(
+                "prefix {\"name\":\"git_status\",\"arguments\":{}} then {\"name\":\"git_status\",\"arguments\":{}}"
+            )
+            .unwrap(),
+            vec![AgentToolCall::GitStatus]
+        );
     }
 
     #[test]
@@ -601,7 +1275,7 @@ mod tests {
 
     #[test]
     fn parses_tool_call_with_mismatched_closing_tag() {
-        let resp = "<write_文件>\n</write_文件>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"pagoda-garden.html\",\"content\":\"<h1>Hi</h1>\"}}</code></invoke>";
+        let resp = "<write_æ–‡ä»¶>\n</write_æ–‡ä»¶>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"pagoda-garden.html\",\"content\":\"<h1>Hi</h1>\"}}</code></invoke>";
         assert_eq!(
             parse_tool_call(resp).unwrap(),
             Some(AgentToolCall::CreateFile {
@@ -609,6 +1283,33 @@ mod tests {
                 content: "<h1>Hi</h1>".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn parses_mangled_write_file_tags_from_live_ide() {
+        let file = |calls: Vec<AgentToolCall>| match calls.as_slice() {
+            [AgentToolCall::CreateFile { path, content }] => (path.clone(), content.clone()),
+            other => panic!("expected one file, got {other:?}"),
+        };
+        // Space inside the tag name, closer missing its `>` at the end of the reply.
+        let resp = "<write_ file path=\"index.html\">\n<html></html>\n</write_ file";
+        assert_eq!(file(parse_tool_calls(resp).unwrap()), ("index.html".into(), "<html></html>\n".into()));
+        // Opened as write_file, closed as a function call (last closer missing its `>`).
+        let resp = "<write_file path=\"index.html\">\n<html></html>\n</parameter>\n</function>\n</tool_call";
+        assert_eq!(file(parse_tool_calls(resp).unwrap()), ("index.html".into(), "<html></html>\n".into()));
+        let resp = "<write_file path=\"index.html\">\n<html></html>\n</function>\n</tool_call>";
+        assert_eq!(file(parse_tool_calls(resp).unwrap()), ("index.html".into(), "<html></html>\n".into()));
+        // A redraft of the same file in one reply: the later copy wins.
+        let resp = "<write_file path=\"index.html\">\n<p>bad</p>\n</function>\n</tool_call>I'll discard that draft.\n\n<write_ file path=\"index.html\">\n<p>good</p>\n</function>\n</tool_call></write_file>";
+        assert_eq!(file(parse_tool_calls(resp).unwrap()), ("index.html".into(), "<p>good</p>\n".into()));
+        // Truly cut off: still reported as incomplete so the IDE asks for the rest.
+        assert!(parse_tool_calls("<write_ file path=\"a.html\">\n<div>").unwrap_err().starts_with("Incomplete"));
+        // Ordinary text that merely mentions writing a file is untouched.
+        assert!(parse_tool_calls("I will <write a file> soon").unwrap().is_empty());
+        assert!(matches!(
+            split_reply("<write_ file path=\"a.txt\">\nx\n</write_ file>").as_slice(),
+            [ReplyPart::Action(AgentToolCall::CreateFile { .. })]
+        ));
     }
 
     #[test]
@@ -624,6 +1325,125 @@ mod tests {
         assert!(parse_tool_call("<write_file path=\"a.html\"><div>cut off").is_err());
     }
 
+    #[test]
+    fn parses_qwen_xml_function_call_from_live_ide() {
+        // Exact shape Qwen4 emitted in Agent Focus (screenshot): XML parameters, no JSON.
+        let resp = "<tool_call>\n<function=create_file>\n<parameter=path>hello.py\n</parameter>\n<parameter=content>\na, b = 0, 1\nfor _ in range(20):\n    print(a, end=\" \")\n    a, b = b, a + b\nprint()\n\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(
+            parse_tool_call(resp).unwrap(),
+            Some(AgentToolCall::CreateFile {
+                path: "hello.py".to_string(),
+                content: "a, b = 0, 1\nfor _ in range(20):\n    print(a, end=\" \")\n    a, b = b, a + b\nprint()\n".to_string(),
+            })
+        );
+        assert!(parse_tool_call("<tool_call>\n<function=create_file>\n<parameter=path>a.py\n</parameter>\n<parameter=content>\nprint(1)").is_err());
+    }
+
+    #[test]
+    fn parses_hybrid_function_write_file_from_live_ide() {
+        // Exact reply captured from Qwen4-35B-A3B in Agent Focus.
+        let resp = "<tool_call>\n<function=write_file path=\"hello.py\">\ndef fib(n):\n    return n\n</write_file></write_file>hello.py written.";
+        assert_eq!(
+            parse_tool_calls(resp).unwrap(),
+            vec![AgentToolCall::CreateFile {
+                path: "hello.py".to_string(),
+                content: "def fib(n):\n    return n\n".to_string(),
+            }]
+        );
+        assert!(parse_tool_calls("<tool_call>\n<function=write_file path=\"a.py\">\nprint(").is_err());
+    }
+
+    #[test]
+    fn split_reply_orders_prose_thought_actions_and_partial_block() {
+        let parts = split_reply(
+            "<think>plan</think>I'll write it.\n<write_file path=\"a.py\">\nprint(1)\n</write_file>\nDone.\n<edit path=\"b.py\">\n<<<<<<< SEARCH\nx\n=======\ny\nz\n>>>>>>> REPLACE\n</edit>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"c.js\",\"content\":\"let",
+        );
+        assert_eq!(parts[0], ReplyPart::Thought { text: "plan".to_string(), done: true });
+        assert_eq!(parts[1], ReplyPart::Text("I'll write it.".to_string()));
+        assert!(matches!(&parts[2], ReplyPart::Action(AgentToolCall::CreateFile { path, .. }) if path == "a.py"));
+        assert_eq!(parts[3], ReplyPart::Text("Done.".to_string()));
+        assert_eq!(parts[4], ReplyPart::Edit { path: "b.py".to_string(), added: 2, removed: 1 });
+        assert!(matches!(&parts[5], ReplyPart::Partial { tool, path: Some(p), .. } if tool == "create_file" && p == "c.js"));
+        // Unknown tools and placeholders stay prose; bare known JSON becomes an action.
+        assert!(split_reply("{\"name\":\"tool\",\"arguments\":{}}").iter().all(|p| matches!(p, ReplyPart::Text(_))));
+        let bare = split_reply("I'll rename it.\n{\"name\":\"rename_file\",\"arguments\":{\"from\":\"a\",\"to\":\"b\"}}");
+        assert!(matches!(bare.last(), Some(ReplyPart::Action(AgentToolCall::RenameFile { .. }))));
+        assert!(matches!(split_reply("<think>still going").last(), Some(ReplyPart::Thought { done: false, .. })));
+    }
+
+    #[test]
+    fn tolerates_wrapper_around_file_block_and_truncated_tool_name() {
+        // Exact reply captured in the IDE: stray <tool_call> wrapper, then `run_` for run_command.
+        let resp = "<tool_call><write_file path=\"hello.py\">\nprint(1)\n</write_file> <tool_call>{\"name\":\"run_\",\"arguments\":{\"command\":\"python hello.py\"}}";
+        assert_eq!(
+            parse_tool_calls(resp).unwrap(),
+            vec![
+                AgentToolCall::CreateFile {
+                    path: "hello.py".to_string(),
+                    content: "print(1)\n".to_string()
+                },
+                AgentToolCall::RunCommand {
+                    command: "python hello.py".to_string()
+                },
+            ]
+        );
+        // A bad block after a good one keeps the good one.
+        let calls = parse_tool_calls(
+            "<write_file path=\"a.txt\">\nx\n</write_file>\n<tool_call>{\"name\":\"zz_unknown\",\"arguments\":{}}</tool_call>",
+        )
+        .unwrap();
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn parses_every_file_block_in_one_reply() {
+        let resp = "Here is the app.\n<write_file path=\"index.html\">\n<html></html>\n</write_file>\n<write_file path=\"style.css\">\nbody{}\n</write_file>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"app.js\",\"content\":\"let x=1;\"}}</tool_call>";
+        let calls = parse_tool_calls(resp).unwrap();
+        let paths: Vec<&str> = calls
+            .iter()
+            .map(|c| match c {
+                AgentToolCall::CreateFile { path, .. } => path.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(paths, vec!["index.html", "style.css", "app.js"]);
+        // A cut-off last block is reported so the IDE can ask the model to continue.
+        assert!(parse_tool_calls("<write_file path=\"a.txt\">\nx\n</write_file>\n<write_file path=\"b.txt\">\ny").is_err());
+    }
+
+    #[test]
+    fn ignores_tool_markers_inside_reasoning() {
+        let resp = "<think>I could use <tool_call>{\"name\":\"git_status\",\"arguments\":{}}</tool_call> but no.</think>\n<write_file path=\"a.md\">\nhi\n</write_file>";
+        assert_eq!(
+            parse_tool_calls(resp).unwrap(),
+            vec![AgentToolCall::CreateFile {
+                path: "a.md".to_string(),
+                content: "hi\n".to_string()
+            }]
+        );
+        assert_eq!(strip_reasoning("plan...</think>\nanswer"), "\nanswer");
+    }
+
+    #[test]
+    fn markdown_code_blocks_become_files_when_target_is_clear() {
+        let reply = "Sure! Save this as **hello.py**:\n\n```python\nprint('hi')\n```\n\nRun it with:\n```bash\npython hello.py\n```";
+        assert_eq!(
+            fenced_files_from_reply("make a python script", reply),
+            vec![AgentToolCall::CreateFile {
+                path: "hello.py".to_string(),
+                content: "print('hi')\n".to_string()
+            }]
+        );
+        let multi = "```html\n<html></html>\n```\n```css\nbody{}\n```\n```javascript\nlet a;\n```";
+        let files = fenced_files_from_reply("make a todo app with index.html, style.css and app.js", multi);
+        assert_eq!(files.len(), 3);
+        assert!(matches!(&files[2], AgentToolCall::CreateFile { path, .. } if path == "app.js"));
+        // One unnamed block and no file in the task: default name by language.
+        let one = fenced_files_from_reply("create a calculator web page", "```html\n<p>1</p>\n```");
+        assert!(matches!(&one[0], AgentToolCall::CreateFile { path, .. } if path == "index.html"));
+        // Never write a cut-off block.
+        assert!(fenced_files_from_reply("make hello.py", "```python\nprint(").is_empty());
+    }
     #[test]
     fn checkpoint_save_and_restore() {
         let backend = MockAgentBackend::default();

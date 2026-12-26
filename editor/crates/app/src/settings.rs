@@ -69,6 +69,15 @@ impl Settings {
         }
     }
 
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn reset_all(&mut self) {
+        self.values.clear();
+        self.save();
+    }
+
     fn save(&self) {
         let body: String = self
             .values
