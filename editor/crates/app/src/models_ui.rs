@@ -177,6 +177,7 @@ pub struct HubState {
     pub cfg_max_seq: u32,
     pub cfg_cuda: bool,
     pub cfg_speed: u8, // 0=Exact(top-8), 1=Bal(top-6), 2=Turbo(top-5), 3=Ultra(top-4)
+    pub models_dir: String,
     pub busy: bool,
     tx: Sender<HubMsg>,
     rx: Receiver<HubMsg>,
@@ -231,6 +232,10 @@ impl HubState {
             cfg_max_seq: 32768,
             cfg_cuda: true,
             cfg_speed: 2, // Default Turbo (uniform top-5): ~18.3 tok/s code, ~14.2 tok/s prose @ 16k ctx
+            models_dir: crate::settings::Settings::load()
+                .get("hub.models_dir")
+                .map(str::to_string)
+                .unwrap_or_else(|| r"D:\WinInfer\models".to_string()),
             busy: false,
             tx,
             rx,
@@ -257,6 +262,29 @@ impl HubState {
                 .active_download
                 .as_ref()
                 .is_some_and(|d| !d.done && d.error.is_none())
+    }
+
+    /// Changes the model download directory and restarts the app-managed host so new downloads save there.
+    pub fn set_models_dir(&mut self, dir: String) -> String {
+        let trimmed = dir.trim().to_string();
+        if trimmed.is_empty() {
+            return "Model folder cannot be empty".to_string();
+        }
+        let _ = std::fs::create_dir_all(&trimmed);
+        self.models_dir = trimmed.clone();
+        if let Some(mut child) = self.spawned_host.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            if std::env::var("WININFER_NO_HOST_AUTOSTART").as_deref() != Ok("1") {
+                self.ensure_host_running();
+            }
+            self.refresh_status();
+            self.refresh_local_models();
+            format!("Downloads now save to {trimmed}")
+        } else {
+            self.refresh_local_models();
+            format!("Saved {trimmed} (restart external wininfer-host to apply)")
+        }
     }
 
     /// Ensures a local `wininfer-host` control daemon is running on `127.0.0.1:8787`.
@@ -302,7 +330,7 @@ impl HubState {
             .arg("--token-file")
             .arg(&self.host_token_file)
             .arg("--models-dir")
-            .arg(r"D:\WinInfer\models")
+            .arg(&self.models_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1257,6 +1285,271 @@ pub enum HfModality {
     Model3d,
 }
 
+fn model_brand_badge(id: &str) -> (Color32, &'static str) {
+    let l = id.to_ascii_lowercase();
+    if l.contains("qwen") {
+        (Color32::from_rgb(0x04, 0x78, 0x57), "Q")
+    } else if l.contains("deepseek") {
+        (Color32::from_rgb(0x0F, 0x76, 0x6E), "D")
+    } else if l.contains("llama") || l.contains("meta") {
+        (Color32::from_rgb(0x3F, 0x3F, 0x46), "L")
+    } else if l.contains("smol") || l.contains("hugging") {
+        (Color32::from_rgb(0xD9, 0x77, 0x06), "S")
+    } else if l.contains("flux") || l.contains("diffusion") || l.contains("sdxl") || l.contains("sd") {
+        (Color32::from_rgb(0x9F, 0x12, 0x39), "SD")
+    } else if l.contains("hunyuan") || l.contains("trellis") || l.contains("tripo") || l.contains("3d") {
+        (Color32::from_rgb(0x05, 0x96, 0x69), "3D")
+    } else if l.contains("wan") || l.contains("ltx") || l.contains("video") {
+        (Color32::from_rgb(0xBE, 0x12, 0x3C), "V")
+    } else {
+        (Color32::from_rgb(0x04, 0x78, 0x57), "M")
+    }
+}
+
+fn paint_org_avatar(painter: &egui::Painter, rect: Rect, id: &str) {
+    let (col, badge) = model_brand_badge(id);
+    painter.rect_filled(rect, CornerRadius::same(8), col.gamma_multiply(0.14));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(0.6_f32, col.gamma_multiply(0.28)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        badge,
+        theme::ui_font(if badge.len() > 1 { 9.5 } else { 11.5 }),
+        col,
+    );
+}
+
+/// Renders the Model Library browse list (one clean full-width row per model — never clips).
+pub fn render_center_browse_grid(
+    hub: &mut HubState,
+    ui: &mut Ui,
+    preset: ThemePreset,
+    modality: &mut HfModality,
+    on_pick_repo: &mut Option<String>,
+) {
+    if !hub.hf_auto_searched && !hub.hf_searching && hub.hf_results.is_empty() && hub.status.reachable {
+        hub.search_hf();
+    }
+    let mut trigger_search = false;
+    ui.spacing_mut().item_spacing.y = 12.0;
+
+    // Responsive search row + modality pills (wraps cleanly so nothing clips off-screen)
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        let avail = ui.available_width();
+        let search_w = if avail >= 700.0 {
+            (avail - 390.0).max(210.0)
+        } else {
+            (avail - 4.0).max(160.0)
+        };
+        egui::Frame::new()
+            .fill(theme::GLASS_FILL())
+            .stroke(Stroke::new(0.9_f32, theme::GLASS_BORDER_BRIGHT()))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_width((search_w - 24.0).max(130.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    draw_icon(ui, Icon::Search, 14.0, theme::TEXT_DIM());
+                    let te = ui.add(
+                        TextEdit::singleline(&mut hub.hf_query)
+                            .frame(false)
+                            .font(theme::ui_font(12.0))
+                            .hint_text("Search models on Hugging Face…")
+                            .desired_width((ui.available_width() - 24.0).max(80.0)),
+                    );
+                    if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        trigger_search = true;
+                    }
+                    if hub.hf_searching {
+                        ui.add(egui::Spinner::new().size(13.0).color(preset.accent_color()));
+                    } else {
+                        draw_icon(ui, Icon::Sliders, 13.0, theme::TEXT_DIM());
+                    }
+                });
+            });
+
+        for (m, lbl, q) in [
+            (HfModality::All, "All", "Qwen4"),
+            (HfModality::Llm, "LLM", "Qwen4-35B-A3B-GGUF"),
+            (HfModality::Image, "Image", "flux gguf"),
+            (HfModality::Video, "Video", "wan gguf"),
+            (HfModality::Model3d, "3D", "hunyuan3d"),
+        ] {
+            let active = *modality == m;
+            let btn = ui.add(
+                egui::Button::new(
+                    RichText::new(lbl)
+                        .font(theme::ui_font(11.0))
+                        .strong()
+                        .color(if active { theme::ACCENT_PILL_TEXT() } else { theme::TEXT_BODY() }),
+                )
+                .fill(if active { preset.accent_color() } else { theme::GLASS_FILL_STRONG() })
+                .stroke(Stroke::new(0.7_f32, if active { preset.accent_color() } else { theme::GLASS_BORDER() }))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(egui::vec2(50.0, 32.0)),
+            );
+            if btn.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if btn.clicked() {
+                *modality = m;
+                hub.hf_query = q.to_string();
+                trigger_search = true;
+            }
+        }
+    });
+
+    if trigger_search {
+        hub.search_hf();
+    }
+
+    if hub.hf_searching {
+        ui.ctx().request_repaint_after(Duration::from_millis(60));
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(16.0).color(preset.accent_color()));
+            ui.label(RichText::new("Searching Hugging Face…").font(theme::ui_font(12.5)).color(theme::TEXT_MUTED()));
+        });
+        return;
+    }
+
+    if hub.hf_results.is_empty() {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            draw_icon(ui, Icon::Globe, 32.0, theme::TEXT_DIM());
+            ui.add_space(8.0);
+            ui.label(RichText::new("Search Hugging Face to browse models").font(theme::ui_font(13.5)).color(theme::TEXT_BODY()));
+            ui.label(RichText::new("Try Qwen4, Llama, DeepSeek, flux gguf, or paste owner/repo.").font(theme::ui_font(11.5)).color(theme::TEXT_MUTED()));
+        });
+        return;
+    }
+
+    // One clean full-width row per model — zero side-by-side overflow or clipping!
+    for item in &hub.hf_results {
+        let (owner, name) = split_repo_id(&item.id);
+        let (compat_lbl, cc) = compat_color(&item.compat, preset);
+        let row_w = ui.available_width();
+        let inner_w = (row_w - 30.0).max(200.0);
+        let card = egui::Frame::new()
+            .fill(theme::GLASS_FILL())
+            .stroke(Stroke::new(0.85_f32, theme::GLASS_BORDER()))
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    // Org avatar
+                    let (av_r, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                    paint_org_avatar(ui.painter(), av_r, &item.id);
+
+                    // Middle metadata (clamped cleanly so buttons on the right are always visible)
+                    let actions_reserve = if inner_w >= 460.0 { 196.0 } else { 150.0 };
+                    let text_w = (inner_w - 38.0 - 12.0 - actions_reserve).max(90.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(theme::ui_font(13.0))
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&item.id);
+                            if inner_w >= 540.0 {
+                                chip(ui, compat_lbl, cc);
+                            }
+                            if item.gated {
+                                chip(ui, "Gated", preset.warn_color());
+                            }
+                        });
+                        let owner_lbl = if owner.is_empty() { "Hugging Face" } else { owner };
+                        let meta = if item.likes > 0 {
+                            format!("{owner_lbl}  ·  {} downloads  ·  {} likes", format_count(item.downloads), format_count(item.likes))
+                        } else {
+                            format!("{owner_lbl}  ·  {} downloads", format_count(item.downloads))
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(meta)
+                                    .font(theme::code_font(9.8))
+                                    .color(theme::TEXT_MUTED()),
+                            )
+                            .truncate(),
+                        );
+                    });
+
+                    // Right-aligned actions (always crisp, never pushed off-screen)
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let dl_btn = ui.add(
+                            egui::Button::new(
+                                RichText::new(if inner_w >= 460.0 { "View & Download" } else { "Download" })
+                                    .font(theme::ui_font(11.0))
+                                    .strong()
+                                    .color(theme::ACCENT_PILL_TEXT()),
+                            )
+                            .fill(preset.accent_color())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(9))
+                            .min_size(egui::vec2(if inner_w >= 460.0 { 142.0 } else { 96.0 }, 32.0)),
+                        );
+                        if dl_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if dl_btn.clicked() {
+                            *on_pick_repo = Some(item.id.clone());
+                        }
+                        if icon_button(
+                            ui,
+                            Icon::ExternalLink,
+                            28.0,
+                            13.0,
+                            theme::GLASS_FILL_STRONG(),
+                            theme::GLASS_FILL_HOVER(),
+                            Stroke::new(0.6_f32, theme::GLASS_BORDER()),
+                            theme::TEXT_MUTED(),
+                            8.0,
+                        )
+                        .on_hover_text(format!("Open https://huggingface.co/{}", item.id))
+                        .clicked()
+                        {
+                            open_url_in_browser(&format!("https://huggingface.co/{}", item.id));
+                        }
+                    });
+                });
+            });
+        let hov = card.response.hovered();
+        ui.painter().rect_stroke(
+            card.response.rect.translate(egui::vec2(0.0, 1.5)),
+            CornerRadius::same(13),
+            Stroke::new(1.2_f32, theme::shadow_soft().gamma_multiply(if hov { 0.80 } else { 0.40 })),
+            egui::StrokeKind::Outside,
+        );
+        if hov {
+            ui.painter().rect_stroke(
+                card.response.rect,
+                CornerRadius::same(13),
+                Stroke::new(1.0_f32, preset.accent_color().gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 /// Compact Hugging Face model finder rendered in the Antigravity left sidebar.
 /// Clicking any model loads its full quant/file inspector in the Center canvas.
 pub fn render_hf_left_sidebar(
@@ -1273,22 +1566,22 @@ pub fn render_hf_left_sidebar(
     let mut trigger_search = false;
     ui.spacing_mut().item_spacing.y = 6.0;
 
-    // Compact search input
+    // Minimal search bar (recessed fill, whisper hairline, crisp action pill)
     egui::Frame::new()
-        .fill(theme::DARK_CODE_BOX())
-        .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(8, 5))
+        .fill(theme::GLASS_FILL())
+        .stroke(Stroke::new(0.7_f32, theme::hairline_bright()))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(9, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                draw_icon(ui, Icon::Search, 12.5, theme::TEXT_MUTED());
+                ui.spacing_mut().item_spacing.x = 6.0;
+                draw_icon(ui, Icon::Search, 12.5, theme::TEXT_DIM());
                 let te = ui.add(
                     TextEdit::singleline(&mut hub.hf_query)
                         .frame(false)
                         .font(theme::ui_font(11.5))
-                        .hint_text("Search HF or owner/repo…")
-                        .desired_width((ui.available_width() - 48.0).max(80.0)),
+                        .hint_text("Search Hugging Face…")
+                        .desired_width((ui.available_width() - 44.0).max(80.0)),
                 );
                 let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let go = ui
@@ -1302,8 +1595,8 @@ pub fn render_hf_left_sidebar(
                         )
                         .fill(preset.accent_color())
                         .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(egui::vec2(30.0, 20.0)),
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(egui::vec2(28.0, 20.0)),
                     )
                     .clicked();
                 if go || enter {
@@ -1312,9 +1605,9 @@ pub fn render_hf_left_sidebar(
             });
         });
 
-    // Modality filter chips (All | LLM | Image | Video | 3D)
+    // Clean borderless modality filter pills (All | LLM | Image | Video | 3D)
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 4.0);
         for (m, lbl, default_q) in [
             (HfModality::All, "All", "Qwen4"),
             (HfModality::Llm, "LLM", "Qwen4-35B-A3B-GGUF"),
@@ -1330,9 +1623,9 @@ pub fn render_hf_left_sidebar(
                         .color(if active { theme::ACCENT_PILL_TEXT() } else { theme::TEXT_MUTED() }),
                 )
                 .fill(if active { preset.accent_color() } else { theme::GLASS_FILL() })
-                .stroke(Stroke::new(0.6_f32, if active { preset.accent_color() } else { theme::GLASS_BORDER() }))
-                .corner_radius(CornerRadius::same(99))
-                .min_size(egui::vec2(0.0, 20.0)),
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(7))
+                .min_size(egui::vec2(0.0, 21.0)),
             );
             if resp.clicked() {
                 *modality = m;
@@ -1426,66 +1719,71 @@ pub fn render_hf_left_sidebar(
             }
             for item in &hub.hf_results {
                 let is_sel = selected_id.is_some_and(|s| s.eq_ignore_ascii_case(&item.id));
-                let (owner, name) = split_repo_id(&item.id);
+                let (_owner, name) = split_repo_id(&item.id);
                 let (_cl, cc) = compat_color(&item.compat, preset);
                 let card = egui::Frame::new()
-                    .fill(if is_sel { theme::GLASS_FILL_ACTIVE() } else { theme::DARK_CODE_BOX() })
-                    .stroke(Stroke::new(
-                        if is_sel { 1.0_f32 } else { 0.6_f32 },
-                        if is_sel { preset.purple_color() } else { theme::GLASS_BORDER() },
-                    ))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(9, 7))
+                    .fill(if is_sel { theme::GLASS_FILL_SELECTED() } else { Color32::TRANSPARENT })
+                    .stroke(if is_sel {
+                        Stroke::new(0.8_f32, preset.accent_color().gamma_multiply(0.32))
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(8, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.horizontal(|ui| {
-                                if !owner.is_empty() {
-                                    ui.label(RichText::new(owner).font(theme::ui_font(9.5)).color(theme::TEXT_DIM()));
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let (dr, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
-                                    ui.painter().circle_filled(dr.center(), 3.0, cc);
-                                });
-                            });
-                            ui.label(
-                                RichText::new(name)
-                                    .font(theme::ui_font(11.0))
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY()),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                ui.label(
-                                    RichText::new(format!("↓ {}", format_count(item.downloads)))
-                                        .font(theme::code_font(9.0))
-                                        .color(theme::TEXT_MUTED()),
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 9.0;
+                            let (av_r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
+                            paint_org_avatar(ui.painter(), av_r, &item.id);
+                            let mid_w = (ui.available_width() - 26.0).max(80.0);
+                            ui.vertical(|ui| {
+                                ui.set_max_width(mid_w);
+                                ui.spacing_mut().item_spacing.y = 1.5;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .font(theme::ui_font(11.5))
+                                            .strong()
+                                            .color(if is_sel { theme::TEXT_PRIMARY() } else { theme::TEXT_BODY() }),
+                                    )
+                                    .truncate(),
                                 );
-                                if item.likes > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     ui.label(
-                                        RichText::new(format!("♥ {}", format_count(item.likes)))
-                                            .font(theme::code_font(9.0))
+                                        RichText::new(format!("{} dl", format_count(item.downloads)))
+                                            .font(theme::code_font(9.2))
                                             .color(theme::TEXT_MUTED()),
                                     );
-                                }
-                                if item.gated {
-                                    ui.label(RichText::new("gated").font(theme::code_font(9.0)).color(preset.warn_color()));
-                                }
+                                    if item.likes > 0 {
+                                        ui.label(
+                                            RichText::new(format!("{} likes", format_count(item.likes)))
+                                                .font(theme::code_font(9.2))
+                                                .color(theme::TEXT_DIM()),
+                                        );
+                                    }
+                                    if item.gated {
+                                        let _ = cc;
+                                        ui.label(RichText::new("gated").font(theme::code_font(9.0)).color(preset.warn_color()));
+                                    }
+                                });
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                draw_icon(ui, Icon::Download, 13.0, if is_sel { preset.accent_color() } else { theme::TEXT_DIM() });
                             });
                         });
                     });
                 let resp = card.response.interact(Sense::click());
+                if !is_sel && resp.hovered() {
+                    ui.painter().rect_filled(
+                        card.response.rect,
+                        CornerRadius::same(10),
+                        theme::GLASS_FILL_HOVER().gamma_multiply(0.70),
+                    );
+                }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    if !is_sel {
-                        ui.painter().rect_stroke(
-                            card.response.rect,
-                            CornerRadius::same(8),
-                            Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
                 }
                 if resp.clicked() {
                     *on_pick_repo = Some(item.id.clone());
@@ -2318,7 +2616,7 @@ fn render_repo_detail_pane(
                             .color(theme::TEXT_BODY()),
                     );
                     ui.label(
-                        RichText::new("Pick any repository on the left to browse quantizations, check RAM fit, and download directly into D:\\WinInfer\\models\\hf.")
+                        RichText::new(format!("Pick any repository on the left to browse quantizations, check RAM fit, and download directly into {}.", hub.models_dir))
                             .font(theme::ui_font(11.0))
                             .color(theme::TEXT_DIM()),
                     );
@@ -2722,7 +3020,7 @@ fn render_quant_row(
                             ui.add_enabled_ui(!dl_active, |ui| hub_accent_btn(ui, label, preset)).inner
                         };
                         if btn
-                            .on_hover_text("Downloads all shards into D:\\WinInfer\\models\\hf (resumable .part files)")
+                            .on_hover_text(format!("Downloads all shards into {} (resumable .part files)", hub.models_dir))
                             .clicked()
                         {
                             *dl_req = Some((repo_id.to_string(), g.key.clone()));
@@ -2764,7 +3062,7 @@ fn render_my_models_view(
                 ui.add(
                     TextEdit::singleline(&mut hub.local_filter)
                         .frame(false)
-                        .hint_text("Filter local models in D:\\WinInfer\\models…")
+                        .hint_text(format!("Filter local models in {}…", hub.models_dir))
                         .desired_width((ui.available_width() - 180.0).max(120.0)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3182,7 +3480,7 @@ fn hub_local_models(
             .inner_margin(Margin::symmetric(16, 18))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("No matching GGUF models in D:\\WinInfer\\models").font(theme::ui_font(13.0)).strong().color(theme::TEXT_PRIMARY()));
+                ui.label(RichText::new(format!("No matching GGUF models in {}", hub.models_dir)).font(theme::ui_font(13.0)).strong().color(theme::TEXT_PRIMARY()));
                 ui.label(RichText::new("Open Discover to browse and download models from Hugging Face — 4-bit (Q4_K_M) balances quality and speed; 3-bit (Q3_K_XL) uses less RAM.").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
             });
     }
