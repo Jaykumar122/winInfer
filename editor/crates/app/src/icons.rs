@@ -59,6 +59,9 @@ pub enum Icon {
     Sliders,
     Sun,
     Moon,
+    Mic,
+    Keyboard,
+    Activity,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -498,6 +501,41 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 })
                 .collect();
             painter.add(egui::Shape::line(inner, st));
+        }
+        Icon::Mic => {
+            let capsule = Rect::from_center_size(p(0.0, -0.16), vec2(s * 0.52, s * 0.90));
+            painter.rect_stroke(capsule, egui::CornerRadius::same(99), st, egui::StrokeKind::Middle);
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 12.0);
+                    p(a.cos() * 0.50, -0.05 + a.sin() * 0.44)
+                })
+                .collect();
+            painter.add(egui::Shape::line(arc, thin));
+            painter.line_segment([p(0.0, 0.39), p(0.0, 0.72)], st);
+            painter.line_segment([p(-0.28, 0.72), p(0.28, 0.72)], st);
+        }
+        Icon::Keyboard => {
+            let body = Rect::from_center_size(c, vec2(s * 1.56, s * 1.04));
+            painter.rect_stroke(body, egui::CornerRadius::same(2), st, egui::StrokeKind::Middle);
+            for (y, xs) in [(-0.18_f32, [-0.46_f32, -0.16, 0.16, 0.46]), (0.04, [-0.46, -0.16, 0.16, 0.46])] {
+                for x in xs {
+                    painter.circle_filled(p(x, y), s * 0.06, color);
+                }
+            }
+            painter.line_segment([p(-0.34, 0.28), p(0.34, 0.28)], thin);
+        }
+        Icon::Activity => {
+            let pts = vec![
+                p(-0.78, 0.06),
+                p(-0.42, 0.06),
+                p(-0.20, -0.58),
+                p(0.14, 0.60),
+                p(0.40, -0.18),
+                p(0.56, 0.06),
+                p(0.78, 0.06),
+            ];
+            painter.add(egui::Shape::line(pts, st));
         }
     }
 }

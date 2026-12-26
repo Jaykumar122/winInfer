@@ -835,6 +835,21 @@ impl AppState {
         if let Some(v) = self.settings.get("studio.d3_format").and_then(|s| s.parse().ok()) {
             self.ui.d3_format = v;
         }
+        self.ui.voice_enabled = self.settings.get_bool("voice.enabled", self.ui.voice_enabled);
+        self.ui.voice_auto_send = self.settings.get_bool("voice.auto_send", self.ui.voice_auto_send);
+        if let Some(v) = self.settings.get("voice.language").and_then(|s| s.parse().ok()) {
+            self.ui.voice_language = v;
+        }
+        self.ui.voice_tts = self.settings.get_bool("voice.tts", self.ui.voice_tts);
+        self.ui.voice_rate = self.settings.get_f32("voice.rate", self.ui.voice_rate).clamp(0.5, 2.0);
+        if let Some(ep) = self.settings.get("voice.endpoint") {
+            self.ui.voice_endpoint = ep.to_string();
+        }
+        self.ui.notify_enabled = self.settings.get_bool("notify.enabled", self.ui.notify_enabled);
+        self.ui.notify_reply = self.settings.get_bool("notify.on_reply", self.ui.notify_reply);
+        self.ui.notify_approval = self.settings.get_bool("notify.on_approval", self.ui.notify_approval);
+        self.ui.notify_errors = self.settings.get_bool("notify.on_errors", self.ui.notify_errors);
+        self.ui.notify_sound = self.settings.get_bool("notify.sound", self.ui.notify_sound);
         self.skills = crate::skills::load_skills(&self.root, self.has_folder);
         self.enabled_skills = self
             .settings
@@ -2695,6 +2710,14 @@ impl AppState {
             if let Some(dir) = win32_snap::pick_folder("Open Workspace Folder") {
                 self.open_project_folder(dir);
             }
+        } else if !shift && ctx.input(|i| i.key_pressed(Key::Comma)) {
+            if self.ui.mode == antigravity_ui::AppMode::Settings {
+                self.ui.mode = self.ui.prev_mode;
+            } else {
+                self.ui.prev_mode = self.ui.mode;
+                self.ui.mode = antigravity_ui::AppMode::Settings;
+            }
+            self.ui.viewing_hf_repo = false;
         } else if !shift && ctx.input(|i| i.key_pressed(Key::Num1)) {
             self.ui.mode = antigravity_ui::AppMode::Chat;
             self.ui.viewing_hf_repo = false;
@@ -2732,7 +2755,7 @@ impl eframe::App for AppState {
 
         let show_gauges = self.ui.sidebar_open
             || (self.ui.mode == antigravity_ui::AppMode::Settings
-                && self.ui.settings_tab == antigravity_ui::SettingsTab::System);
+                && self.ui.settings_tab == antigravity_ui::SettingsTab::ModelUsage);
         self.sys_stats_active.store(show_gauges, Ordering::Relaxed);
         // Tight 120 FPS (8ms) pacing during active streaming/console/animations, calm idle otherwise.
         if self.prefill_progress.is_some() {

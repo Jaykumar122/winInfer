@@ -50,11 +50,13 @@ pub enum DrawerTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
-    Agent,
     Appearance,
+    Voice,
+    Agent,
     Studios,
     Shortcuts,
-    System,
+    Notifications,
+    ModelUsage,
 }
 
 #[derive(Debug, Clone)]
@@ -123,10 +125,27 @@ pub struct UiState {
     pub cmd_input: String,
 
     // Settings view state
+    pub prev_mode: AppMode,
     pub settings_tab: SettingsTab,
     pub settings_search: String,
     pub settings_reset_confirm: bool,
     pub settings_toast: Option<(String, f64)>,
+
+    // Voice preferences
+    pub voice_enabled: bool,
+    pub voice_auto_send: bool,
+    pub voice_language: usize,
+    pub voice_tts: bool,
+    pub voice_rate: f32,
+    pub voice_endpoint: String,
+    pub voice_notice: String,
+
+    // Notification preferences
+    pub notify_enabled: bool,
+    pub notify_reply: bool,
+    pub notify_approval: bool,
+    pub notify_errors: bool,
+    pub notify_sound: bool,
 }
 
 impl Default for UiState {
@@ -185,10 +204,25 @@ impl Default for UiState {
             copied_until: None,
             cmd_input: String::new(),
 
+            prev_mode: AppMode::Chat,
             settings_tab: SettingsTab::General,
             settings_search: String::new(),
             settings_reset_confirm: false,
             settings_toast: None,
+
+            voice_enabled: false,
+            voice_auto_send: false,
+            voice_language: 0,
+            voice_tts: false,
+            voice_rate: 1.0,
+            voice_endpoint: "http://127.0.0.1:8000".to_string(),
+            voice_notice: String::new(),
+
+            notify_enabled: true,
+            notify_reply: true,
+            notify_approval: true,
+            notify_errors: true,
+            notify_sound: false,
         }
     }
 }
@@ -500,6 +534,30 @@ fn render_top_bar(app: &mut AppState, ctx: &egui::Context, full_rect: Rect) {
             let mut right_start_x = drawer_resp.rect.left();
 
             right_ui.add_space(2.0);
+
+            let settings_active = !app.ui.viewing_hf_repo && app.ui.mode == AppMode::Settings;
+            let set_resp = icon_button(
+                &mut right_ui,
+                Icon::Settings,
+                28.0,
+                14.0,
+                if settings_active { theme::win_ctrl_active() } else { Color32::TRANSPARENT },
+                theme::win_ctrl_hover(),
+                Stroke::NONE,
+                if settings_active { theme::PURPLE() } else { theme::TEXT_MUTED() },
+                7.0,
+            )
+            .on_hover_text("Settings (Ctrl+,) — General, Appearance, Voice, Shortcuts, Notifications, Model Usage");
+            if set_resp.clicked() {
+                if settings_active {
+                    app.ui.mode = app.ui.prev_mode;
+                } else {
+                    app.ui.prev_mode = app.ui.mode;
+                    app.ui.mode = AppMode::Settings;
+                }
+                app.ui.viewing_hf_repo = false;
+            }
+            right_start_x = right_start_x.min(set_resp.rect.left());
 
             let is_light = app.theme_mode.is_light();
             let tm_resp = icon_button(
@@ -2596,13 +2654,15 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                         ui.painter().line_segment([dr.left_center(), dr.right_center()], Stroke::new(1.0_f32, theme::DIVIDER_SUBTLE()));
 
                         let two_col = col_w >= 700.0;
-                        let nav_items: [(SettingsTab, Icon, &str, &str); 6] = [
-                            (SettingsTab::General, Icon::Cpu, "General & Model", "Engine, GPU, context"),
+                        let nav_items: [(SettingsTab, Icon, &str, &str); 8] = [
+                            (SettingsTab::General, Icon::Settings, "General", "Engine, GPU, context"),
+                            (SettingsTab::Appearance, Icon::Palette, "Appearance", "Dark/Light, custom theme"),
+                            (SettingsTab::Voice, Icon::Mic, "Voice", "Mic, language, speech"),
                             (SettingsTab::Agent, Icon::ShieldLock, "Agent & Safety", "Access, tests, reasoning"),
-                            (SettingsTab::Appearance, Icon::Palette, "Appearance", "Themes, fonts, layout"),
                             (SettingsTab::Studios, Icon::Sliders, "Studios", "Image, Video, 3D defaults"),
-                            (SettingsTab::Shortcuts, Icon::Sparkles, "Shortcuts", "Keyboard bindings"),
-                            (SettingsTab::System, Icon::Folder, "System & Data", "Telemetry, config, reset"),
+                            (SettingsTab::Shortcuts, Icon::Keyboard, "Keyboard Shortcuts", "Keybindings"),
+                            (SettingsTab::Notifications, Icon::Bell, "Notifications", "Alerts & sounds"),
+                            (SettingsTab::ModelUsage, Icon::Activity, "Model Usage", "Tokens, RAM, GPU, data"),
                         ];
 
                         if !two_col {
@@ -3042,6 +3102,62 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                                     });
                                 }
 
+                                // ── 3b. Voice ───────────────────────────────────────────
+                                if show_tab(SettingsTab::Voice) && matches_q("voice microphone mic speech audio whisper piper tts language auto send endpoint rate") {
+                                    any_shown = true;
+                                    settings_card_icon(ui, Icon::Mic, "Voice Input & Speech", "Configure local speech-to-text (Whisper) and text-to-speech (Piper/Kokoro) preferences.", preset.purple_color(), |ui| {
+                                        setting_row(ui, "Enable voice controls", "Prepare voice input preferences for a connected local speech server.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.voice_enabled, preset.accent_color()) {
+                                                app.settings.set("voice.enabled", if app.ui.voice_enabled { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Auto-send after speaking", "Send the transcribed message automatically when silence is detected.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.voice_auto_send, preset.accent_color()) {
+                                                app.settings.set("voice.auto_send", if app.ui.voice_auto_send { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        let langs = ["Auto", "English", "Hindi", "Spanish", "Japanese"];
+                                        setting_row(ui, "Recognition language", "Preferred language hint passed to the speech server.", |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (i, lbl) in langs.iter().enumerate() {
+                                                    pill_select(ui, lbl, app.ui.voice_language == i, preset, || {
+                                                        app.ui.voice_language = i;
+                                                        app.settings.set("voice.language", i.to_string());
+                                                    });
+                                                }
+                                            });
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Read replies aloud (TTS)", "Synthesize assistant replies using your configured voice server.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.voice_tts, preset.accent_color()) {
+                                                app.settings.set("voice.tts", if app.ui.voice_tts { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Speech speed", "Playback rate multiplier for voice replies.", |ui| {
+                                            if ui.add(egui::Slider::new(&mut app.ui.voice_rate, 0.5..=2.0).fixed_decimals(2).suffix("×")).changed() {
+                                                app.settings.set("voice.rate", format!("{:.2}", app.ui.voice_rate));
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Local voice endpoint", "Whisper / Piper HTTP server base URL.", |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui.add(TextEdit::singleline(&mut app.ui.voice_endpoint).desired_width(190.0)).changed() {
+                                                    app.settings.set("voice.endpoint", app.ui.voice_endpoint.clone());
+                                                }
+                                                if ui.small_button("Check").clicked() {
+                                                    app.ui.voice_notice = format!("Voice preferences saved. Connect a local Whisper/Piper server at {} to activate live audio.", app.ui.voice_endpoint);
+                                                }
+                                            });
+                                        });
+                                        if !app.ui.voice_notice.is_empty() {
+                                            ui.label(RichText::new(&app.ui.voice_notice).font(theme::ui_font(10.5)).color(theme::WARNING()));
+                                        }
+                                    });
+                                }
+
                                 // ── 4. Studios & Endpoints ──────────────────────────────
                                 if show_tab(SettingsTab::Studios) && matches_q("studios endpoints image video 3d comfyui trellis hunyuan wan aspect steps cfg batch duration fps camera polycount format glb obj") {
                                     any_shown = true;
@@ -3187,10 +3303,11 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                                 }
 
                                 // ── 5. Keyboard Shortcuts ───────────────────────────────
-                                if show_tab(SettingsTab::Shortcuts) && matches_q("shortcuts keyboard keys ctrl switch chat image video 3d models sidebar folder save console zoom escape") {
+                                if show_tab(SettingsTab::Shortcuts) && matches_q("shortcuts keyboard keys ctrl switch chat image video 3d models sidebar folder save console zoom escape settings") {
                                     any_shown = true;
-                                    settings_card_icon(ui, Icon::Sparkles, "Keyboard Shortcuts", "Fast navigation across studios, files, and the right drawer.", preset.purple_color(), |ui| {
+                                    settings_card_icon(ui, Icon::Keyboard, "Keyboard Shortcuts", "Fast navigation across studios, files, settings, and the right drawer.", preset.purple_color(), |ui| {
                                         let bindings = [
+                                            ("Open / toggle Settings", "Ctrl + ,"),
                                             ("Switch to Chat & Code", "Ctrl + 1"),
                                             ("Switch to Image Studio", "Ctrl + 2"),
                                             ("Switch to Video Studio", "Ctrl + 3"),
@@ -3219,9 +3336,78 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                                     });
                                 }
 
-                                // ── 6. System & Data ────────────────────────────────────
-                                if show_tab(SettingsTab::System) && matches_q("system data telemetry cpu ram gpu disk config path reveal models folder copy diagnostics reset defaults") {
+                                // ── 5b. Notifications ───────────────────────────────────
+                                if show_tab(SettingsTab::Notifications) && matches_q("notifications alerts sound chime reply approval error toast test") {
                                     any_shown = true;
+                                    settings_card_icon(ui, Icon::Bell, "Notifications & Alerts", "Control when WinInfer notifies you about replies, approvals, and errors.", theme::WARNING(), |ui| {
+                                        setting_row(ui, "Enable notifications", "Master switch for in-app status notices and alerts.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.notify_enabled, preset.accent_color()) {
+                                                app.settings.set("notify.enabled", if app.ui.notify_enabled { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Reply finished", "Notify when a long generation or task completes.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.notify_reply, preset.accent_color()) {
+                                                app.settings.set("notify.on_reply", if app.ui.notify_reply { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Approval required", "Highlight when an agent action waits for your permission.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.notify_approval, preset.accent_color()) {
+                                                app.settings.set("notify.on_approval", if app.ui.notify_approval { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Errors & warnings", "Alert if a model load, download, or command fails.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.notify_errors, preset.accent_color()) {
+                                                app.settings.set("notify.on_errors", if app.ui.notify_errors { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Play alert sound", "Allow chime audio when supported by the system notification bridge.", |ui| {
+                                            if toggle_switch(ui, &mut app.ui.notify_sound, preset.accent_color()) {
+                                                app.settings.set("notify.sound", if app.ui.notify_sound { "1" } else { "0" });
+                                            }
+                                        });
+                                        setting_divider(ui);
+                                        setting_row(ui, "Preview alert", "Trigger a sample in-app confirmation badge right now.", |ui| {
+                                            if ui.small_button("Send test notification").clicked() {
+                                                app.ui.settings_toast = Some(("Notification preview works".to_string(), now + 2.5));
+                                            }
+                                        });
+                                    });
+                                }
+
+                                // ── 6. Model Usage & System ─────────────────────────────
+                                if show_tab(SettingsTab::ModelUsage) && matches_q("model usage tokens speed tok/s context system data telemetry cpu ram gpu disk config path reveal models folder copy diagnostics reset defaults") {
+                                    any_shown = true;
+                                    let last_tps = app.hub.status.tok_s_last.max(app.last_tok_s);
+                                    let assistant_turns = app.chat_history.iter().filter(|m| m.role == "assistant").count();
+                                    let user_turns = app.chat_history.iter().filter(|m| m.role == "user").count();
+                                    settings_card_icon(ui, Icon::Activity, "Session Model Usage", "Live statistics for your current local inference session.", preset.purple_color(), |ui| {
+                                        let cw = ((ui.available_width() - 16.0) / 3.0).max(110.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            for (lbl, val, col) in [
+                                                ("Last speed", if last_tps > 0.0 { format!("{last_tps:.1} tok/s") } else { "—".to_string() }, theme::SUCCESS()),
+                                                ("Context window", format!("{}k tok", app.hub.cfg_max_seq / 1024), theme::PURPLE()),
+                                                ("Session turns", format!("{user_turns} in · {assistant_turns} out"), theme::BLUE()),
+                                            ] {
+                                                egui::Frame::new()
+                                                    .fill(theme::DARK_CODE_BOX())
+                                                    .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER()))
+                                                    .corner_radius(CornerRadius::same(10))
+                                                    .inner_margin(Margin::symmetric(12, 10))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width((cw - 24.0).max(76.0));
+                                                        ui.label(RichText::new(lbl).font(theme::ui_font(10.0)).color(theme::TEXT_MUTED()));
+                                                        ui.label(RichText::new(val).font(theme::code_font(13.0)).strong().color(col));
+                                                    });
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(format!("Active model: {}   ·   Budget: {}k   ·   Max reply: {}", app.selected_model, app.context_budget / 1000, if app.max_reply_tokens == 0 { "Unlimited".to_string() } else { app.max_reply_tokens.to_string() })).font(theme::code_font(10.5)).color(theme::TEXT_DIM()));
+                                    });
                                     let snap = app.sys_stats.lock().unwrap().clone();
                                     settings_card_icon(ui, Icon::Cpu, "Live Hardware Telemetry", "Lightweight Win32 & PDH system metrics updated in the background.", theme::SUCCESS(), |ui| {
                                         let cw = ((ui.available_width() - 10.0) * 0.5).max(140.0);
