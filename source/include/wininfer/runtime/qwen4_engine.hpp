@@ -348,44 +348,35 @@ private:
         u32 conv_pos = 0;
         u64 step_count = 0;
     };
-    struct KvCacheSnapshot {
-        u32 seq_len = 0;
-        u32 num_kv_heads = 0;
-        u32 head_dim = 0;
-        u32 indexer_kv_heads = 0;
-        u32 indexer_head_dim = 0;
-        std::vector<f32> k_cache;
-        std::vector<f32> v_cache;
-        std::vector<f32> indexer_k_cache;
-    };
-    struct SessionPrefixSnapshot {
-        bool valid = false;
-        std::string session_key;
-        std::vector<u32> prompt_ids;
+    // State at one prompt position that cannot be rebuilt by truncating the append-only KV rows.
+    struct PrefixCheckpoint {
         u32 boundary = 0;
-        bool mtp_valid = false;
         std::vector<DeltaNetSnapshot> deltanet;
-        std::vector<KvCacheSnapshot> kv;
-        KvCacheSnapshot mtp_kv;
         std::vector<u32> token_history;
         std::vector<f32> ple_conv_buf;
         u32 ple_conv_pos = 0;
         std::vector<f32> streams;
     };
+    // The last prompt's KV rows stay where they are; a checkpoint rewinds to one of its positions.
+    struct SessionPrefixCache {
+        std::string session_key;
+        std::vector<u32> prompt_ids;
+        bool mtp_valid = false;
+        std::vector<PrefixCheckpoint> checkpoints;  // ascending boundary
+    };
+    static constexpr size_t kMaxPrefixCheckpoints = 5;  // ~63 MiB each on Qwen4-35B
     void clear_prefix_snapshot();
-    bool prefix_snapshot_usable(const std::string& session_key,
-                                const std::vector<u32>& prompt_ids,
-                                bool track_mtp_prefill) const;
-    u32 prefix_snapshot_reuse_len(const std::vector<u32>& prompt_ids) const;
-    void restore_prefix_snapshot();
-    void capture_prefix_snapshot_trunk(SessionPrefixSnapshot& snap,
-                                       const std::string& session_key,
-                                       const std::vector<u32>& prompt_ids,
-                                       u32 boundary,
-                                       bool mtp_valid);
-    void capture_prefix_snapshot_mtp(SessionPrefixSnapshot& snap, u32 boundary);
+    // Furthest checkpoint inside the prefix shared with prompt_ids, or null.
+    const PrefixCheckpoint* find_prefix_checkpoint(const std::string& session_key,
+                                                   const std::vector<u32>& prompt_ids,
+                                                   bool track_mtp_prefill) const;
+    void restore_prefix_checkpoint(const PrefixCheckpoint& checkpoint);
+    bool capture_prefix_checkpoint(PrefixCheckpoint& checkpoint, u32 boundary);
+    // Prompt positions worth checkpointing after `reused`, ascending.
+    std::vector<u32> plan_prefix_checkpoints(const std::vector<u32>& prompt_ids, u32 reused) const;
+    void commit_prefix_checkpoints(std::vector<PrefixCheckpoint>&& pending);
 
-    SessionPrefixSnapshot prefix_snapshot_;
+    SessionPrefixCache prefix_cache_;
     u32 im_start_token_id_ = 0;
     bool im_start_resolved_ = false;
     bool im_start_found_ = false;

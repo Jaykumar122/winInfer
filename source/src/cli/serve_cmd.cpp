@@ -935,10 +935,12 @@ int cmd_serve(int argc, char** argv) {
             cfg.prefill_threads = static_cast<u32>(std::max(0, std::atoi(argv[++i])));
         } else if (arg == "--max-seq" && i + 1 < argc) {
             cfg.max_seq_len = static_cast<u32>(std::max(256, std::atoi(argv[++i])));
+        } else if (arg == "--no-pin") {
+            cfg.pin_physical_cores = false;
         } else if (arg == "--no-cuda") {
             cfg.enable_cuda = false;
         } else if (arg == "--help" || arg == "-h") {
-            std::cerr << "Usage: wininfer_cli serve [--mock] [--model <shard> ...] [--mtp <sidecar>] [--threads N] [--max-seq N] [--no-cuda]\n";
+            std::cerr << "Usage: wininfer_cli serve [--mock] [--model <shard> ...] [--mtp <sidecar>] [--threads N] [--prefill-threads N] [--no-pin] [--max-seq N] [--no-cuda]\n";
             return 0;
         }
     }
