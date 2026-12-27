@@ -2699,19 +2699,31 @@ Status run_moe_layer_batch(
         }
     };
 
-    const u32 grp_threads = (std::min)(6u, num_threads);
-    if (batch_m >= 8u && grp_threads > 1u) {
+    const u32 grp_threads = (std::min)(batch_m, (std::min)(6u, num_threads));
+    if (batch_m >= 2u && grp_threads > 1u) {
         pool.parallel_for(0, grp_threads, [&](u64 tid_u64) {
             const u32 tid = static_cast<u32>(tid_u64);
             const u32 m_beg = (batch_m * tid) / grp_threads;
             const u32 m_end = (batch_m * (tid + 1u)) / grp_threads;
             for (u32 m = m_beg; m < m_end; ++m) {
                 process_token_routing(m);
+                if (use_q4k_in) {
+                    quantize_row_q8k(
+                        input_batch + static_cast<u64>(m) * hidden,
+                        ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks,
+                        hidden);
+                }
             }
         });
     } else {
         for (u32 m = 0; m < batch_m; ++m) {
             process_token_routing(m);
+            if (use_q4k_in) {
+                quantize_row_q8k(
+                    input_batch + static_cast<u64>(m) * hidden,
+                    ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks,
+                    hidden);
+            }
         }
     }
 
@@ -2751,28 +2763,7 @@ Status run_moe_layer_batch(
     record_expert_hist_c052(ws.layer_idx, weights.num_experts, ws.batch_selected_indices.data(), total_assign);
 
     if (use_q4k_in) {
-        // Campaign 028: Avoid waking all 6 workers for small speculative-verify batches (batch_m < 16);
-        // saves 1 full thread-pool barrier per MoE layer (40 barriers/block) while staying bit-identical.
-        if (batch_m >= 16u && grp_threads > 1u) {
-            pool.parallel_for(0, grp_threads, [&](u64 tid_u64) {
-                const u32 tid = static_cast<u32>(tid_u64);
-                const u32 m_beg = (batch_m * tid) / grp_threads;
-                const u32 m_end = (batch_m * (tid + 1u)) / grp_threads;
-                for (u32 m = m_beg; m < m_end; ++m) {
-                    quantize_row_q8k(
-                        input_batch + static_cast<u64>(m) * hidden,
-                        ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks,
-                        hidden);
-                }
-            });
-        } else {
-            for (u32 m = 0; m < batch_m; ++m) {
-                quantize_row_q8k(
-                    input_batch + static_cast<u64>(m) * hidden,
-                    ws.batch_q8k_inputs.data() + static_cast<u64>(m) * in_blocks,
-                    hidden);
-            }
-        }
+        // quantize_row_q8k was fused into the routing pass above (saves 1 barrier/layer).
         ws.q4k_fast_dispatches += batch_m;
     }
 
@@ -3045,7 +3036,7 @@ Status run_moe_layer_batch(
 
         // Barrier 2: Split Down into (expert, 4-tile) tasks overwriting ws.batch_assign_out
         const auto t_b2p0 = prof_moe_c069 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        constexpr u32 kDownTiles = 4u;
+        constexpr u32 kDownTiles = 2u;
         const u64 tile_rows = hidden / kDownTiles;
         const u32 b2_tasks = U_u32 * kDownTiles;
         std::atomic<u32> b2_next{0u};
@@ -3832,18 +3823,34 @@ Status run_moe_layer_batch(
         // Final reduction combining GPU shared output + routed outputs
         const u64 total_out = static_cast<u64>(batch_m) * hidden;
         if (use_moe_split) {
-            pool.parallel_for_range(0, total_out, [&](u64 beg, u64 end) {
-                for (u64 idx = beg; idx < end; ++idx) {
-                    const u32 m = static_cast<u32>(idx / hidden);
-                    const u32 r = static_cast<u32>(idx % hidden);
-                    f32 ts = ws.batch_shared_scale[m] * ws.shared_gpu_out[idx];
-                    const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+            const u64 hidden_v8 = hidden & ~u64{7};
+            const f32* gpu_out = ws.shared_gpu_out.data();
+            const f32* sc_ptr = ws.batch_shared_scale.data();
+            auto reduce_tok = [&](u32 m) {
+                const u64 row_off = static_cast<u64>(m) * hidden;
+                const __m256 v_sc = _mm256_set1_ps(sc_ptr[m]);
+                const f32* src_g = gpu_out + row_off;
+                f32* dst = output_batch + row_off;
+                const u32* pos_ptr = ws.batch_token_assign_pos.data() + static_cast<u64>(m) * top_k;
+                u64 r = 0;
+                for (; r < hidden_v8; r += 8u) {
+                    __m256 acc = _mm256_mul_ps(v_sc, _mm256_loadu_ps(src_g + r));
+                    for (u32 i = 0; i < top_k; ++i) {
+                        acc = _mm256_add_ps(acc, _mm256_loadu_ps(ws.batch_assign_out.data() + static_cast<u64>(pos_ptr[i]) * hidden + r));
+                    }
+                    _mm256_storeu_ps(dst + r, acc);
+                }
+                for (; r < hidden; ++r) {
+                    f32 ts = sc_ptr[m] * src_g[r];
                     for (u32 i = 0; i < top_k; ++i) {
                         ts += ws.batch_assign_out[static_cast<u64>(pos_ptr[i]) * hidden + r];
                     }
-                    output_batch[idx] = ts;
+                    dst[r] = ts;
                 }
-            });
+            };
+            for (u32 m = 0; m < batch_m; ++m) {
+                reduce_tok(m);
+            }
         } else if (use_single_barrier) {
             const u32 red_threads = (std::min)(6u, num_threads);
             const f32* tl_ptrs[cpu::ThreadPool::kMaxThreads]{};

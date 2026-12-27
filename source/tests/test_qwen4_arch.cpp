@@ -1521,7 +1521,8 @@ void test_sparse_indexer_equivalence() {
 
     auto run_backend = [&](const IndexerConfig& cfg,
                            cuda::CudaBackend* cuda_backend,
-                           std::vector<f32>& out_batch) {
+                           std::vector<f32>& out_batch,
+                           u32 batch) {
         KvCacheLayer cache;
         WININFER_CHECK(cache.init(
             kMaxSeq,
@@ -1537,14 +1538,14 @@ void test_sparse_indexer_equivalence() {
 
         std::vector<f32> q_gate_work = q_gate_init;
         std::vector<f32> k_work = k_init;
-        out_batch.assign(static_cast<size_t>(kBatchM) * q_dim, 0.0f);
+        out_batch.assign(static_cast<size_t>(batch) * q_dim, 0.0f);
 
         WININFER_CHECK(qwen_sparse_attention_batch(
             pool,
             cache,
             params,
             kPrefillTokens,
-            kBatchM,
+            batch,
             q_gate_work.data(),
             k_work.data(),
             v_batch.data(),
@@ -1585,14 +1586,14 @@ void test_sparse_indexer_equivalence() {
     ref_cfg.backend = IndexerBackend::Reference;
     ref_cfg.batch_size = kBatchM;
     std::vector<f32> out_ref;
-    run_backend(ref_cfg, nullptr, out_ref);
+    run_backend(ref_cfg, nullptr, out_ref, kBatchM);
 
     // b) IndexerBackend::Avx2
     IndexerConfig avx2_cfg;
     avx2_cfg.backend = IndexerBackend::Avx2;
     avx2_cfg.batch_size = kBatchM;
     std::vector<f32> out_avx2;
-    run_backend(avx2_cfg, nullptr, out_avx2);
+    run_backend(avx2_cfg, nullptr, out_avx2, kBatchM);
 
     const auto [avx2_max_abs, avx2_cos_sim] = compare_outputs(out_ref, out_avx2);
     std::cout << "[INFO] sparse_indexer_equivalence (Avx2 vs Reference)"
@@ -1600,6 +1601,20 @@ void test_sparse_indexer_equivalence() {
               << " cos_sim=" << avx2_cos_sim << "\n";
     WININFER_CHECK(avx2_max_abs < 1e-4f);
     WININFER_CHECK(avx2_cos_sim > 0.999999);
+
+    // Small batches take the split-row merge path (fewer tasks than workers).
+    for (const u32 batch : {1u, 3u, 13u}) {
+        std::vector<f32> small_ref;
+        std::vector<f32> small_avx2;
+        run_backend(ref_cfg, nullptr, small_ref, batch);
+        run_backend(avx2_cfg, nullptr, small_avx2, batch);
+        const auto [small_max_abs, small_cos_sim] = compare_outputs(small_ref, small_avx2);
+        std::cout << "[INFO] sparse_indexer_equivalence (batch=" << batch << ")"
+                  << " max_abs=" << small_max_abs
+                  << " cos_sim=" << small_cos_sim << "\n";
+        WININFER_CHECK(small_max_abs < 1e-4f);
+        WININFER_CHECK(small_cos_sim > 0.999999);
+    }
 
     // c) IndexerBackend::Cuda (skip cleanly if WININFER_ENABLE_CUDA is off or unavailable)
 #ifdef WININFER_ENABLE_CUDA
@@ -1611,7 +1626,7 @@ void test_sparse_indexer_equivalence() {
         cuda_cfg.batch_size = kBatchM;
         cuda_cfg.gpu_budget_mb = 64;
         std::vector<f32> out_cuda;
-        run_backend(cuda_cfg, &cuda_backend, out_cuda);
+        run_backend(cuda_cfg, &cuda_backend, out_cuda, kBatchM);
 
         const auto [cuda_max_abs, cuda_cos_sim] = compare_outputs(out_ref, out_cuda);
         std::cout << "[INFO] sparse_indexer_equivalence (Cuda vs Reference)"

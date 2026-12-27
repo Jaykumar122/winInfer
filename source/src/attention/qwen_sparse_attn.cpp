@@ -218,6 +218,389 @@ inline void apply_rope_partial_strided_f32(
     }
 }
 
+constexpr u32 kQueryBlock = 8u;  // one bit per query in the union mask
+constexpr u32 kRowTile = 64u;
+
+inline __m128 hsum4_ps(__m256 a, __m256 b, __m256 c, __m256 d) noexcept {
+    const __m256 t = _mm256_hadd_ps(_mm256_hadd_ps(a, b), _mm256_hadd_ps(c, d));
+    return _mm_add_ps(_mm256_castps256_ps128(t), _mm256_extractf128_ps(t, 1));
+}
+
+// Four queries against two K rows: 8 FMAs per 6 loads, so the FMA ports are the limit.
+inline void dot_4q_2k_avx2(
+    const f32* q0, const f32* q1, const f32* q2, const f32* q3,
+    const f32* k0, const f32* k1, u32 n, f32 scale,
+    f32* out_k0, f32* out_k1) noexcept {  // out_k*: 4 values, one per query
+    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+    __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
+    __m256 b0 = _mm256_setzero_ps(), b1 = _mm256_setzero_ps();
+    __m256 b2 = _mm256_setzero_ps(), b3 = _mm256_setzero_ps();
+    u32 i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        const __m256 va = _mm256_loadu_ps(k0 + i);
+        const __m256 vb = _mm256_loadu_ps(k1 + i);
+        __m256 q = _mm256_loadu_ps(q0 + i);
+        a0 = _mm256_fmadd_ps(q, va, a0);
+        b0 = _mm256_fmadd_ps(q, vb, b0);
+        q = _mm256_loadu_ps(q1 + i);
+        a1 = _mm256_fmadd_ps(q, va, a1);
+        b1 = _mm256_fmadd_ps(q, vb, b1);
+        q = _mm256_loadu_ps(q2 + i);
+        a2 = _mm256_fmadd_ps(q, va, a2);
+        b2 = _mm256_fmadd_ps(q, vb, b2);
+        q = _mm256_loadu_ps(q3 + i);
+        a3 = _mm256_fmadd_ps(q, va, a3);
+        b3 = _mm256_fmadd_ps(q, vb, b3);
+    }
+    alignas(16) f32 sa[4];
+    alignas(16) f32 sb[4];
+    _mm_store_ps(sa, hsum4_ps(a0, a1, a2, a3));
+    _mm_store_ps(sb, hsum4_ps(b0, b1, b2, b3));
+    const f32* qs[4] = {q0, q1, q2, q3};
+    for (u32 c = 0; c < 4u; ++c) {
+        for (u32 t = i; t < n; ++t) {
+            sa[c] += qs[c][t] * k0[t];
+            sb[c] += qs[c][t] * k1[t];
+        }
+        out_k0[c] = sa[c] * scale;
+        out_k1[c] = sb[c] * scale;
+    }
+}
+
+// Adds four weighted V rows into two outputs with one load and store of each output.
+inline void fmadd_2out_4v_avx2(
+    f32* o0, f32* o1, const f32* const* v, const f32* w0, const f32* w1, u32 n) noexcept {
+    const __m256 a0 = _mm256_broadcast_ss(w0 + 0), a1 = _mm256_broadcast_ss(w0 + 1);
+    const __m256 a2 = _mm256_broadcast_ss(w0 + 2), a3 = _mm256_broadcast_ss(w0 + 3);
+    const __m256 b0 = _mm256_broadcast_ss(w1 + 0), b1 = _mm256_broadcast_ss(w1 + 1);
+    const __m256 b2 = _mm256_broadcast_ss(w1 + 2), b3 = _mm256_broadcast_ss(w1 + 3);
+    u32 i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        const __m256 x0 = _mm256_loadu_ps(v[0] + i);
+        const __m256 x1 = _mm256_loadu_ps(v[1] + i);
+        const __m256 x2 = _mm256_loadu_ps(v[2] + i);
+        const __m256 x3 = _mm256_loadu_ps(v[3] + i);
+        __m256 s0 = _mm256_fmadd_ps(x0, a0, _mm256_loadu_ps(o0 + i));
+        __m256 s1 = _mm256_fmadd_ps(x0, b0, _mm256_loadu_ps(o1 + i));
+        s0 = _mm256_fmadd_ps(x1, a1, s0);
+        s1 = _mm256_fmadd_ps(x1, b1, s1);
+        s0 = _mm256_fmadd_ps(x2, a2, s0);
+        s1 = _mm256_fmadd_ps(x2, b2, s1);
+        s0 = _mm256_fmadd_ps(x3, a3, s0);
+        s1 = _mm256_fmadd_ps(x3, b3, s1);
+        _mm256_storeu_ps(o0 + i, s0);
+        _mm256_storeu_ps(o1 + i, s1);
+    }
+    for (; i < n; ++i) {
+        for (u32 r = 0; r < 4u; ++r) {
+            o0[i] += w0[r] * v[r][i];
+            o1[i] += w1[r] * v[r][i];
+        }
+    }
+}
+
+// The `budget` highest-scoring positions in [0, n), ascending. The newest position is always
+// kept; ties go to the later position.
+void select_top_positions(const f32* scores, u32 n, u32 budget, std::vector<u32>& out) {
+    out.clear();
+    out.reserve(budget);
+    if (budget > 1u) {
+        thread_local std::vector<f32> ranked;
+        ranked.assign(scores, scores + (n - 1u));
+        const u32 want = budget - 1u;
+        std::nth_element(ranked.begin(), ranked.begin() + (want - 1u), ranked.end(),
+                         [](f32 a, f32 b) { return a > b; });
+        const f32 threshold = ranked[want - 1u];
+        u32 above = 0;
+        u32 equal = 0;
+        for (u32 t = 0; t + 1u < n; ++t) {
+            above += scores[t] > threshold ? 1u : 0u;
+            equal += scores[t] == threshold ? 1u : 0u;
+        }
+        u32 skip_equal = equal - (std::min)(equal, want - above);
+        for (u32 t = 0; t + 1u < n; ++t) {
+            if (scores[t] > threshold) {
+                out.push_back(t);
+            } else if (scores[t] == threshold) {
+                if (skip_equal > 0u) {
+                    --skip_equal;
+                } else {
+                    out.push_back(t);
+                }
+            }
+        }
+    }
+    out.push_back(n - 1u);
+}
+
+// Attends one KV head of a query block over union rows [i_begin, i_end). Leaves the unnormalised
+// weighted V sums in `out`, with each query head's softmax max and denominator.
+void accumulate_shared_rows(
+    const KvCacheLayer& cache,
+    u32 hdim,
+    u32 group_size,
+    f32 attn_scale,
+    u32 n_queries,
+    const f32* const* q_ptrs,  // n_queries * group_size
+    f32* const* out_ptrs,      // n_queries * group_size
+    const u32* positions,
+    const u8* masks,
+    u32 i_begin,
+    u32 i_end,
+    u64 head_off,
+    f32* row_max,
+    f32* row_sum) noexcept {
+    const u32 nq = n_queries * group_size;
+    const f32 neg_inf = -std::numeric_limits<f32>::infinity();
+    alignas(32) f32 tile[kQueryBlock * 16u][kRowTile];
+
+    for (u32 qi = 0; qi < nq; ++qi) {
+        row_max[qi] = neg_inf;
+        row_sum[qi] = 0.0f;
+        std::memset(out_ptrs[qi], 0, static_cast<size_t>(hdim) * sizeof(f32));
+    }
+
+    for (u32 i0 = i_begin; i0 < i_end; i0 += kRowTile) {
+        const u32 cnt = (std::min)(kRowTile, i_end - i0);
+        const u32 cnt8 = (cnt + 7u) & ~7u;
+
+        for (u32 j = 0; j < cnt; j += 2u) {
+            const u32 j1 = (j + 1u < cnt) ? j + 1u : j;
+            const u32 bits0 = masks[i0 + j];
+            const u32 bits1 = masks[i0 + j1];
+            const f32* k0 = cache.k_at(positions[i0 + j]) + head_off;
+            const f32* k1 = cache.k_at(positions[i0 + j1]) + head_off;
+            for (u32 m = 0; m < n_queries; ++m) {
+                const u32 base = m * group_size;
+                const u32 bit = 1u << m;
+                if (((bits0 | bits1) & bit) != 0u) {
+                    u32 g = 0;
+                    for (; g + 4u <= group_size; g += 4u) {
+                        const u32 qi = base + g;
+                        f32 r0[4];
+                        f32 r1[4];
+                        dot_4q_2k_avx2(q_ptrs[qi], q_ptrs[qi + 1u], q_ptrs[qi + 2u], q_ptrs[qi + 3u],
+                                       k0, k1, hdim, attn_scale, r0, r1);
+                        for (u32 c = 0; c < 4u; ++c) {
+                            tile[qi + c][j] = r0[c];
+                            tile[qi + c][j1] = r1[c];
+                        }
+                    }
+                    for (; g < group_size; ++g) {
+                        tile[base + g][j] = dot_f32_avx2(q_ptrs[base + g], k0, hdim) * attn_scale;
+                        tile[base + g][j1] = dot_f32_avx2(q_ptrs[base + g], k1, hdim) * attn_scale;
+                    }
+                }
+                // Rows this query did not select are excluded from its softmax.
+                if ((bits0 & bit) == 0u) {
+                    for (u32 g = 0; g < group_size; ++g) tile[base + g][j] = neg_inf;
+                }
+                if ((bits1 & bit) == 0u) {
+                    for (u32 g = 0; g < group_size; ++g) tile[base + g][j1] = neg_inf;
+                }
+            }
+        }
+
+        // Online softmax: turn this tile's logits into weights, rescaling earlier sums.
+        for (u32 qi = 0; qi < nq; ++qi) {
+            f32* lrow = tile[qi];
+            for (u32 j = cnt; j < cnt8; ++j) lrow[j] = neg_inf;
+            f32 tmax = row_max[qi];
+            for (u32 j = 0; j < cnt; ++j) {
+                if (lrow[j] > tmax) tmax = lrow[j];
+            }
+            if (tmax == neg_inf) {
+                std::memset(lrow, 0, static_cast<size_t>(cnt8) * sizeof(f32));
+                continue;
+            }
+            if (row_sum[qi] > 0.0f && tmax > row_max[qi]) {
+                const f32 alpha = fast_exp_scalar_qsa(row_max[qi] - tmax);
+                row_sum[qi] *= alpha;
+                const __m256 va = _mm256_set1_ps(alpha);
+                u32 d = 0;
+                for (; d + 8u <= hdim; d += 8u) {
+                    _mm256_storeu_ps(out_ptrs[qi] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[qi] + d), va));
+                }
+                for (; d < hdim; ++d) out_ptrs[qi][d] *= alpha;
+            }
+            row_max[qi] = tmax;
+            const __m256 vtmax = _mm256_set1_ps(tmax);
+            const __m256 vneg_inf = _mm256_set1_ps(neg_inf);
+            __m256 vsum = _mm256_setzero_ps();
+            for (u32 j = 0; j < cnt8; j += 8u) {
+                const __m256 logit = _mm256_load_ps(lrow + j);
+                const __m256 p = _mm256_and_ps(
+                    fast_exp_ps_qsa(_mm256_sub_ps(logit, vtmax)),
+                    _mm256_cmp_ps(logit, vneg_inf, _CMP_NEQ_OQ));
+                _mm256_store_ps(lrow + j, p);
+                vsum = _mm256_add_ps(vsum, p);
+            }
+            row_sum[qi] += hsum_ps(vsum);
+        }
+
+        // Weights past cnt and for unselected rows are already zero, so rows go in fours.
+        for (u32 j = 0; j < cnt; j += 4u) {
+            const f32* v_rows[4];
+            u32 bits = 0u;
+            for (u32 r = 0; r < 4u; ++r) {
+                const u32 i = i0 + (std::min)(j + r, cnt - 1u);
+                v_rows[r] = cache.v_at(positions[i]) + head_off;
+                bits |= masks[i];
+            }
+            for (u32 m = 0; m < n_queries; ++m) {
+                if ((bits & (1u << m)) == 0u) continue;
+                const u32 base = m * group_size;
+                u32 g = 0;
+                for (; g + 2u <= group_size; g += 2u) {
+                    const u32 qi = base + g;
+                    fmadd_2out_4v_avx2(out_ptrs[qi], out_ptrs[qi + 1u], v_rows,
+                                       &tile[qi][j], &tile[qi + 1u][j], hdim);
+                }
+                for (; g < group_size; ++g) {
+                    for (u32 r = 0; r < 4u; ++r) {
+                        fmadd_vec_f32_avx2(out_ptrs[base + g], v_rows[r], tile[base + g][j + r], hdim);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// GQA over per-token selected positions (sorted ascending) for RAM-resident KV. Requires
+// group_size <= 16. Writes gated outputs for all batch_m queries to out_batch.
+void run_shared_row_gqa(
+    cpu::ThreadPool& pool,
+    const KvCacheLayer& cache,
+    const QwenSparseAttnParams& params,
+    const std::vector<std::vector<u32>>& selected,
+    u32 start_pos,
+    u32 batch_m,
+    const f32* q_and_gate_batch,
+    f32* out_batch) {
+    const u32 hdim = params.head_dim;
+    const u32 group_size = params.num_heads / params.num_kv_heads;
+    const u32 q_dim = params.num_heads * hdim;
+    const u64 q_gate_stride = static_cast<u64>(q_dim) * 2ULL;
+    const f32 attn_scale = 1.0f / std::sqrt(static_cast<f32>(hdim));
+    const u32 n_blocks = (batch_m + kQueryBlock - 1u) / kQueryBlock;
+    const u32 n_positions = start_pos + batch_m;
+
+    std::vector<std::vector<u32>> block_pos(n_blocks);
+    std::vector<std::vector<u8>> block_mask(n_blocks);
+    pool.parallel_for(0, n_blocks, [&](u64 b) {
+        const u32 m0 = static_cast<u32>(b) * kQueryBlock;
+        const u32 mt = (std::min)(kQueryBlock, batch_m - m0);
+        std::vector<u8> bits(n_positions, 0u);
+        for (u32 m = 0; m < mt; ++m) {
+            for (const u32 t : selected[m0 + m]) bits[t] |= static_cast<u8>(1u << m);
+        }
+        block_pos[b].reserve(n_positions);
+        block_mask[b].reserve(n_positions);
+        for (u32 t = 0; t < n_positions; ++t) {
+            if (bits[t] != 0u) {
+                block_pos[b].push_back(t);
+                block_mask[b].push_back(bits[t]);
+            }
+        }
+    });
+
+    // With fewer (block, kv head) tasks than workers (decode), split each row range and merge the
+    // partial softmax sums, so K/V is still read only once.
+    const u32 base_tasks = n_blocks * params.num_kv_heads;
+    const u32 splits = (std::max)(1u, (pool.num_threads() + base_tasks - 1u) / base_tasks);
+    const u32 nq_max = (std::min)(kQueryBlock, batch_m) * group_size;
+    const size_t part_stride = static_cast<size_t>(nq_max) * hdim;
+
+    std::vector<f32> part_out;
+    std::vector<f32> part_max;
+    std::vector<f32> part_sum;
+    if (splits > 1u) {
+        const size_t n_tasks = static_cast<size_t>(base_tasks) * splits;
+        part_out.resize(n_tasks * part_stride);
+        part_max.resize(n_tasks * nq_max);
+        part_sum.resize(n_tasks * nq_max);
+    }
+
+    pool.parallel_for(0, static_cast<u64>(base_tasks) * splits, [&](u64 task) {
+        const u32 base = static_cast<u32>(task / splits);
+        const u32 split = static_cast<u32>(task % splits);
+        const u32 b = base / params.num_kv_heads;
+        const u32 kv_h = base % params.num_kv_heads;
+        const u32 m0 = b * kQueryBlock;
+        const u32 mt = (std::min)(kQueryBlock, batch_m - m0);
+        const u32 n_rows = static_cast<u32>(block_pos[b].size());
+        const u32 per_split = (n_rows + splits - 1u) / splits;
+        const u32 i_begin = (std::min)(n_rows, split * per_split);
+        const u32 i_end = (std::min)(n_rows, i_begin + per_split);
+
+        const f32* q_ptrs[kQueryBlock * 16u];
+        f32* out_ptrs[kQueryBlock * 16u];
+        f32 row_max[kQueryBlock * 16u];
+        f32 row_sum[kQueryBlock * 16u];
+        for (u32 m = 0; m < mt; ++m) {
+            const f32* qgm = q_and_gate_batch + static_cast<u64>(m0 + m) * q_gate_stride;
+            f32* om = out_batch + static_cast<u64>(m0 + m) * q_dim;
+            for (u32 g = 0; g < group_size; ++g) {
+                const u32 qi = m * group_size + g;
+                const u32 h = kv_h * group_size + g;
+                q_ptrs[qi] = qgm + static_cast<u64>(h) * 2ULL * hdim;
+                out_ptrs[qi] = (splits > 1u)
+                    ? part_out.data() + task * part_stride + static_cast<size_t>(qi) * hdim
+                    : om + static_cast<u64>(h) * hdim;
+            }
+        }
+
+        accumulate_shared_rows(cache, hdim, group_size, attn_scale, mt, q_ptrs, out_ptrs,
+                               block_pos[b].data(), block_mask[b].data(), i_begin, i_end,
+                               static_cast<u64>(kv_h) * hdim, row_max, row_sum);
+
+        for (u32 qi = 0; qi < mt * group_size; ++qi) {
+            if (splits > 1u) {
+                part_max[task * nq_max + qi] = row_max[qi];
+                part_sum[task * nq_max + qi] = row_sum[qi];
+            } else {
+                const f32 inv = (row_sum[qi] > 0.0f) ? (1.0f / row_sum[qi]) : 0.0f;
+                fast_sigmoid_mul_avx2(out_ptrs[qi], q_ptrs[qi] + hdim, inv, hdim);
+            }
+        }
+    });
+
+    if (splits == 1u) {
+        return;
+    }
+
+    pool.parallel_for(0, static_cast<u64>(batch_m) * params.num_heads, [&](u64 item) {
+        const u32 m = static_cast<u32>(item / params.num_heads);
+        const u32 h = static_cast<u32>(item % params.num_heads);
+        const u32 b = m / kQueryBlock;
+        const u32 kv_h = h / group_size;
+        const u32 qi = (m % kQueryBlock) * group_size + (h % group_size);
+        const u64 task0 = static_cast<u64>(b * params.num_kv_heads + kv_h) * splits;
+
+        f32 gmax = -std::numeric_limits<f32>::infinity();
+        for (u32 s = 0; s < splits; ++s) {
+            if (part_sum[(task0 + s) * nq_max + qi] > 0.0f) {
+                gmax = (std::max)(gmax, part_max[(task0 + s) * nq_max + qi]);
+            }
+        }
+        f32* out = out_batch + static_cast<u64>(m) * q_dim + static_cast<u64>(h) * hdim;
+        std::memset(out, 0, static_cast<size_t>(hdim) * sizeof(f32));
+        f32 gsum = 0.0f;
+        for (u32 s = 0; s < splits; ++s) {
+            const f32 ps = part_sum[(task0 + s) * nq_max + qi];
+            if (ps <= 0.0f) continue;
+            const f32 w = fast_exp_scalar_qsa(part_max[(task0 + s) * nq_max + qi] - gmax);
+            gsum += ps * w;
+            fmadd_vec_f32_avx2(out, part_out.data() + (task0 + s) * part_stride + static_cast<size_t>(qi) * hdim,
+                               w, hdim);
+        }
+        const f32 inv = (gsum > 0.0f) ? (1.0f / gsum) : 0.0f;
+        const f32* gate = q_and_gate_batch + static_cast<u64>(m) * q_gate_stride +
+                          (static_cast<u64>(h) * 2ULL + 1ULL) * hdim;
+        fast_sigmoid_mul_avx2(out, gate, inv, hdim);
+    });
+}
+
 }  // namespace
 
 Status KvCacheLayer::init(
@@ -1109,8 +1492,18 @@ Status qwen_sparse_attention_batch(
                     const u32 t_end = (std::min)(max_active_seq_len, t_begin + tile_size);
                     for (u32 t = t_begin; t < t_end; ++t) {
                         const f32* ik_t = cache.indexer_k_at(t);
-                        const u32 m_start = (t > start_pos) ? (t - start_pos) : 0u;
-                        for (u32 m = m_start; m < batch_m; ++m) {
+                        u32 m = (t > start_pos) ? (t - start_pos) : 0u;
+                        for (; m + 4u <= batch_m; m += 4u) {
+                            const f32* q4 = cache.idx_q_sum_scratch.data() + static_cast<u64>(m) * idx_head_dim;
+                            const u64 row = static_cast<u64>(m) * max_active_seq_len + t;
+                            dot_4q_k_avx2(q4, q4 + idx_head_dim, q4 + 2u * idx_head_dim, q4 + 3u * idx_head_dim,
+                                          ik_t, idx_head_dim, 1.0f,
+                                          cache.idx_scores_scratch[row],
+                                          cache.idx_scores_scratch[row + max_active_seq_len],
+                                          cache.idx_scores_scratch[row + 2ULL * max_active_seq_len],
+                                          cache.idx_scores_scratch[row + 3ULL * max_active_seq_len]);
+                        }
+                        for (; m < batch_m; ++m) {
                             const f32* q_sum_m =
                                 cache.idx_q_sum_scratch.data() + static_cast<u64>(m) * idx_head_dim;
                             cache.idx_scores_scratch[static_cast<u64>(m) * max_active_seq_len + t] =
@@ -1159,7 +1552,6 @@ Status qwen_sparse_attention_batch(
     const auto t_topk_0 = stats_on ? Clock::now() : Clock::time_point{};
     std::vector<std::vector<u32>> batch_selected(batch_m);
     pool.parallel_for_range(0, batch_m, [&](u64 m_begin, u64 m_end) {
-        std::vector<std::pair<f32, u32>> scored;
         for (u64 m_idx = m_begin; m_idx < m_end; ++m_idx) {
             const u32 m = static_cast<u32>(m_idx);
             const u32 active_seq_len = start_pos + m + 1u;
@@ -1171,31 +1563,9 @@ Status qwen_sparse_attention_batch(
                     selected[t] = t;
                 }
             } else if (can_use_indexer) {
-                scored.resize(active_seq_len);
-                const f32* scores_m =
-                    cache.idx_scores_scratch.data() + static_cast<u64>(m) * max_active_seq_len;
-                for (u32 t = 0; t + 1u < active_seq_len; ++t) {
-                    scored[t] = {scores_m[t], t};
-                }
-                scored[active_seq_len - 1u] = {1e30f, active_seq_len - 1u};
-
-                const u32 k_keep = params.indexer_budget;
-                std::nth_element(
-                    scored.begin(),
-                    scored.begin() + static_cast<std::ptrdiff_t>(k_keep),
-                    scored.end(),
-                    [](const std::pair<f32, u32>& a, const std::pair<f32, u32>& b) {
-                        if (a.first != b.first) {
-                            return a.first > b.first;
-                        }
-                        return a.second > b.second;
-                    });
-
-                selected.resize(k_keep);
-                for (u32 i = 0; i < k_keep; ++i) {
-                    selected[i] = scored[i].second;
-                }
-                std::sort(selected.begin(), selected.end());
+                select_top_positions(
+                    cache.idx_scores_scratch.data() + static_cast<u64>(m) * max_active_seq_len,
+                    active_seq_len, params.indexer_budget, selected);
             } else {
                 const u32 start = active_seq_len - params.indexer_budget;
                 selected.resize(params.indexer_budget);
@@ -1667,6 +2037,19 @@ Status qwen_sparse_attention_batch(
         return Status::ok();
     }
 
+    // Shared-row sparse GQA for RAM-resident KV. Neighbouring query tokens select mostly the same
+    // K/V positions, so a block of queries walks the union of their selections once and each query
+    // skips the rows it did not select. Matches per-token attention up to float summation order and
+    // cuts K/V memory traffic by up to kQueryBlock.
+    if (cache.hierarchy == nullptr && group_size <= 16u) {
+        run_shared_row_gqa(pool, cache, params, batch_selected, start_pos, batch_m,
+                           q_and_gate_batch, out_batch);
+        if (stats_on) {
+            cache.indexer_stats.gqa_ms += elapsed_ms(t_gqa_0, Clock::now());
+        }
+        return Status::ok();
+    }
+
     const u64 total_gqa_tasks = static_cast<u64>(batch_m) * params.num_kv_heads;
     std::atomic<bool> has_gqa_err{false};
     Status gqa_err = Status::ok();
@@ -1703,104 +2086,32 @@ Status qwen_sparse_attention_batch(
             const u64 head_off = static_cast<u64>(kv_h) * params.head_dim;
 
             if (cache.hierarchy == nullptr) {
-                constexpr u32 kTile = 64u;
-                constexpr u32 kMaxGroup = 16u;
+                // group_size > 16; smaller groups use run_shared_row_gqa above.
                 const u32 hdim = params.head_dim;
-                if (group_size <= kMaxGroup) {
-                    const f32* q_ptrs[kMaxGroup];
-                    f32* out_ptrs[kMaxGroup];
-                    f32 row_max[kMaxGroup];
-                    f32 row_sum[kMaxGroup];
-                    f32 tile_logits[kMaxGroup][kTile];
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const f32* k_t = cache.k_at(selected[i]) + head_off;
                     for (u32 g = 0; g < group_size; ++g) {
-                        q_ptrs[g] = qgm + static_cast<u64>(h_base + g) * 2ULL * hdim;
-                        out_ptrs[g] = out + static_cast<u64>(h_base + g) * hdim;
-                        row_max[g] = -std::numeric_limits<f32>::infinity();
-                        row_sum[g] = 0.0f;
-                        std::memset(out_ptrs[g], 0, static_cast<size_t>(hdim) * sizeof(f32));
+                        const f32* q_g = qgm + static_cast<u64>(h_base + g) * 2ULL * hdim;
+                        logits_buf[static_cast<size_t>(g) * n_selected + i] =
+                            dot_f32_avx2(q_g, k_t, hdim) * attn_scale;
                     }
-                    for (u32 i0 = 0; i0 < n_selected; i0 += kTile) {
-                        const u32 cnt = (std::min)(kTile, n_selected - i0);
-                        for (u32 j = 0; j < cnt; ++j) {
-                            const u32 idx = i0 + j;
-                            if (idx + 2u < n_selected) {
-                                _mm_prefetch(reinterpret_cast<const char*>(cache.k_at(selected[idx + 2u]) + head_off), _MM_HINT_T0);
-                            }
-                            const f32* k_t = cache.k_at(selected[idx]) + head_off;
-                            for (u32 g = 0; g < group_size; ++g) {
-                                tile_logits[g][j] = dot_f32_avx2(q_ptrs[g], k_t, hdim) * attn_scale;
-                            }
-                        }
-                        for (u32 g = 0; g < group_size; ++g) {
-                            f32 tmax = row_max[g];
-                            for (u32 j = 0; j < cnt; ++j) {
-                                if (tile_logits[g][j] > tmax) tmax = tile_logits[g][j];
-                            }
-                            if (row_sum[g] > 0.0f) {
-                                const f32 alpha = std::exp(row_max[g] - tmax);
-                                row_sum[g] *= alpha;
-                                const __m256 va = _mm256_set1_ps(alpha);
-                                u32 d = 0;
-                                for (; d + 8u <= hdim; d += 8u) {
-                                    _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), va));
-                                }
-                                for (; d < hdim; ++d) out_ptrs[g][d] *= alpha;
-                            }
-                            row_max[g] = tmax;
-                            f32 tsum = 0.0f;
-                            for (u32 j = 0; j < cnt; ++j) {
-                                const f32 p = std::exp(tile_logits[g][j] - tmax);
-                                tile_logits[g][j] = p;
-                                tsum += p;
-                            }
-                            row_sum[g] += tsum;
-                        }
-                        for (u32 j = 0; j < cnt; ++j) {
-                            const u32 idx = i0 + j;
-                            if (idx + 2u < n_selected) {
-                                _mm_prefetch(reinterpret_cast<const char*>(cache.v_at(selected[idx + 2u]) + head_off), _MM_HINT_T0);
-                            }
-                            const f32* v_t = cache.v_at(selected[idx]) + head_off;
-                            for (u32 g = 0; g < group_size; ++g) {
-                                fmadd_vec_f32_avx2(out_ptrs[g], v_t, tile_logits[g][j], hdim);
-                            }
-                        }
-                    }
+                }
+                for (u32 g = 0; g < group_size; ++g) {
+                    cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
+                                     &probs_buf[static_cast<size_t>(g) * n_selected],
+                                     n_selected);
+                    std::memset(out + static_cast<u64>(h_base + g) * hdim,
+                                0,
+                                static_cast<size_t>(hdim) * sizeof(f32));
+                }
+                for (u32 i = 0; i < n_selected; ++i) {
+                    const f32* v_t = cache.v_at(selected[i]) + head_off;
                     for (u32 g = 0; g < group_size; ++g) {
-                        const f32 inv = (row_sum[g] > 0.0f) ? (1.0f / row_sum[g]) : 0.0f;
-                        const __m256 vi = _mm256_set1_ps(inv);
-                        u32 d = 0;
-                        for (; d + 8u <= hdim; d += 8u) {
-                            _mm256_storeu_ps(out_ptrs[g] + d, _mm256_mul_ps(_mm256_loadu_ps(out_ptrs[g] + d), vi));
-                        }
-                        for (; d < hdim; ++d) out_ptrs[g][d] *= inv;
-                    }
-                } else {
-                    for (u32 i = 0; i < n_selected; ++i) {
-                        const f32* k_t = cache.k_at(selected[i]) + head_off;
-                        for (u32 g = 0; g < group_size; ++g) {
-                            const f32* q_g = qgm + static_cast<u64>(h_base + g) * 2ULL * hdim;
-                            logits_buf[static_cast<size_t>(g) * n_selected + i] =
-                                dot_f32_avx2(q_g, k_t, hdim) * attn_scale;
-                        }
-                    }
-                    for (u32 g = 0; g < group_size; ++g) {
-                        cpu::softmax_f32(&logits_buf[static_cast<size_t>(g) * n_selected],
-                                         &probs_buf[static_cast<size_t>(g) * n_selected],
-                                         n_selected);
-                        std::memset(out + static_cast<u64>(h_base + g) * hdim,
-                                    0,
-                                    static_cast<size_t>(hdim) * sizeof(f32));
-                    }
-                    for (u32 i = 0; i < n_selected; ++i) {
-                        const f32* v_t = cache.v_at(selected[i]) + head_off;
-                        for (u32 g = 0; g < group_size; ++g) {
-                            f32* out_g = out + static_cast<u64>(h_base + g) * hdim;
-                            fmadd_vec_f32_avx2(out_g,
-                                               v_t,
-                                               probs_buf[static_cast<size_t>(g) * n_selected + i],
-                                               hdim);
-                        }
+                        f32* out_g = out + static_cast<u64>(h_base + g) * hdim;
+                        fmadd_vec_f32_avx2(out_g,
+                                           v_t,
+                                           probs_buf[static_cast<size_t>(g) * n_selected + i],
+                                           hdim);
                     }
                 }
             } else {
