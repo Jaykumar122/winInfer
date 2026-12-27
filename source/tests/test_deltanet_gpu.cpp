@@ -513,12 +513,99 @@ int main() {
             for (size_t i = 0; i < inj_ref.size(); ++i) max_fi = std::fmax(max_fi, std::fabs(inj_fused[i] - inj_ref[i]));
             for (size_t i = 0; i < y_sep.size(); ++i) max_fy = std::fmax(max_fy, std::fabs(y_fused[i] - y_sep[i]));
             std::printf("PARITY_FUSED_HC_DN(M=3): max_inj_err=%.6e max_y_err=%.6e\n", max_fi, max_fy);
-            be.free_vram(d_hcd.value());
-            be.free_vram(d_hcu.value());
             if (max_fi > 1e-4f || max_fy > 1e-4f) {
+                be.free_vram(d_hcd.value());
+                be.free_vram(d_hcu.value());
                 std::fprintf(stderr, "FAIL: fused HC_attn + DeltaNet parity mismatch!\n");
                 return 1;
             }
+            // Verify M=4 (batch_m == kPoolSlots!) fused HC_attn + DeltaNet + combine + HC_ffn
+            // across graph build (iter 0) AND graph hit (iter 1) to guard against warmup pool aliasing.
+            {
+                constexpr u32 kF4 = 4u;
+                std::vector<f32> s4(kF4 * kHcDim, 0.0f), xn4(kF4 * kHcDim, 0.0f);
+                for (auto& v : s4) v = randf(s2) * 0.7f;
+                auto rms_ref = [&](const f32* src, const f32* nw, f32* dst) {
+                    for (u32 m = 0; m < kF4; ++m) {
+                        for (u32 c = 0; c < kHc; ++c) {
+                            const f32* sm = src + static_cast<size_t>(m) * kHcDim + c * kHs;
+                            const f32* nm = nw + static_cast<size_t>(c) * kHs;
+                            f32* om = dst + static_cast<size_t>(m) * kHcDim + c * kHs;
+                            f32 sq = 0.0f;
+                            for (u32 i = 0; i < kHs; ++i) sq += sm[i] * sm[i];
+                            const f32 r = 1.0f / std::sqrt(sq / static_cast<f32>(kHs) + 1e-6f);
+                            for (u32 i = 0; i < kHs; ++i) om[i] = sm[i] * r * nm[i];
+                        }
+                    }
+                };
+                rms_ref(s4.data(), hc_norm.data(), xn4.data());
+                std::vector<f32> lin4(kF4 * kHs, 0.0f), inj4(kF4 * kHc, 0.0f), y4(kF4 * kHs, 0.0f);
+                if (!be.hc_mix_fused_batch_sync(d_hcd.value(), cuda::kGgmlTypeQ8_0,
+                                                d_hcu.value(), cuda::kGgmlTypeQ8_0,
+                                                true, xn4.data(), lin4.data(), inj4.data(),
+                                                kF4, kHc, kHs, kLr).is_ok()) {
+                    std::fprintf(stderr, "FAIL: M=4 ref hc_attn failed\n");
+                    return 1;
+                }
+                gdn_ba.upload_state(0u, S0.data(), c0.data(), 3u);
+                if (!gdn_ba.forward_batch(0u, kF4, lin4.data(), nullptr, y4.data())) {
+                    std::fprintf(stderr, "FAIL: M=4 ref forward_batch failed\n");
+                    return 1;
+                }
+                std::vector<f32> s4_after = s4;
+                const f32 inv_hc = 1.0f / static_cast<f32>(kHc);
+                for (u32 m = 0; m < kF4; ++m) {
+                    for (u32 c = 0; c < kHc; ++c) {
+                        const f32 w = 2.0f / (1.0f + std::exp(-inj4[m * kHc + c] * inv_hc));
+                        for (u32 i = 0; i < kHs; ++i) {
+                            s4_after[static_cast<size_t>(m) * kHcDim + c * kHs + i] += w * y4[m * kHs + i];
+                        }
+                    }
+                }
+                std::vector<f32> xn4f(kF4 * kHcDim, 0.0f), lin4f(kF4 * kHs, 0.0f), inj4f(kF4 * kHc, 0.0f);
+                rms_ref(s4_after.data(), hc_norm.data(), xn4f.data());
+                if (!be.hc_mix_fused_batch_sync(d_hcd.value(), cuda::kGgmlTypeQ8_0,
+                                                d_hcu.value(), cuda::kGgmlTypeQ8_0,
+                                                true, xn4f.data(), lin4f.data(), inj4f.data(),
+                                                kF4, kHc, kHs, kLr).is_ok()) {
+                    std::fprintf(stderr, "FAIL: M=4 ref hc_ffn failed\n");
+                    return 1;
+                }
+                auto d_fnorm = be.allocate_vram(hc_norm.size() * sizeof(f32));
+                if (!d_fnorm.is_ok() ||
+                    !be.copy_h2d_sync(d_fnorm.value().ptr, hc_norm.data(), hc_norm.size() * sizeof(f32)).is_ok() ||
+                    !gdn_ba.bind_hc_ffn(0u, static_cast<const f32*>(d_fnorm.value().ptr),
+                                        d_hcd.value().ptr, cuda::kGgmlTypeQ8_0,
+                                        d_hcu.value().ptr, cuda::kGgmlTypeQ8_0)) {
+                    std::fprintf(stderr, "FAIL: bind_hc_ffn failed\n");
+                    return 1;
+                }
+                std::vector<f32> s4_out(kF4 * kHcDim, 0.0f), lin4_out(kF4 * kHs, 0.0f), inj4_out(kF4 * kHc, 0.0f);
+                for (int iter = 0; iter < 2; ++iter) {
+                    gdn_ba.upload_state(0u, S0.data(), c0.data(), 3u);
+                    if (!gdn_ba.forward_hc_attn_ffn_batch(0u, kF4, s4.data(), s4_out.data(),
+                                                          inj4_out.data(), lin4_out.data())) {
+                        std::fprintf(stderr, "FAIL: forward_hc_attn_ffn_batch M=4 iter=%d failed\n", iter);
+                        return 1;
+                    }
+                    f32 es = 0.0f, el = 0.0f, ei = 0.0f;
+                    for (size_t i = 0; i < s4_after.size(); ++i) es = std::fmax(es, std::fabs(s4_out[i] - s4_after[i]));
+                    for (size_t i = 0; i < lin4f.size(); ++i) el = std::fmax(el, std::fabs(lin4_out[i] - lin4f[i]));
+                    for (size_t i = 0; i < inj4f.size(); ++i) ei = std::fmax(ei, std::fabs(inj4_out[i] - inj4f[i]));
+                    std::printf("PARITY_FUSED_HC_ATTN_FFN(M=4,iter=%d): max_s_err=%.6e max_lin_err=%.6e max_inj_err=%.6e\n",
+                                iter, es, el, ei);
+                    if (es > 1e-4f || el > 1e-4f || ei > 1e-4f) {
+                        be.free_vram(d_fnorm.value());
+                        be.free_vram(d_hcd.value());
+                        be.free_vram(d_hcu.value());
+                        std::fprintf(stderr, "FAIL: fused HC_attn+DN+combine+HC_ffn M=4 parity mismatch!\n");
+                        return 1;
+                    }
+                }
+                be.free_vram(d_fnorm.value());
+            }
+            be.free_vram(d_hcd.value());
+            be.free_vram(d_hcu.value());
         }
     }
 

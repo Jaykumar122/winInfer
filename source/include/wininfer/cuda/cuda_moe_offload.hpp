@@ -34,7 +34,7 @@ static_assert(sizeof(MoeOffloadQ8K) == 292, "MoeOffloadQ8K must match LocalBlock
 // with CPU workers processing the remaining lighter experts.
 class GpuMoeOffload {
 public:
-    static constexpr u32 kSlots = 3u;
+    static constexpr u32 kSlots = 4u;
     static constexpr u32 kMaxBatchM = 256u;
     static constexpr u32 kMaxTokensPerExpertTile = 256u;
 
@@ -69,6 +69,7 @@ public:
 
 private:
     void worker_loop();
+    void stager_loop();
     bool execute_pending();
 
     bool initialized_ = false;
@@ -117,10 +118,29 @@ private:
         void* shared_wait_event = nullptr;
     };
 
+    struct StageDesc {
+        u8* dst_a = nullptr;
+        const u8* src_a = nullptr;
+        size_t bytes_a = 0u;
+        u8* dst_b = nullptr;
+        const u8* src_b = nullptr;
+        size_t bytes_b = 0u;
+    };
+
     std::mutex mtx_;
     std::condition_variable cv_work_;
     std::condition_variable cv_done_;
     std::thread worker_;
+    std::thread stager_;
+    std::mutex stage_mtx_;
+    std::condition_variable cv_stage_;
+    std::atomic<u64> stage_gen_{0u};
+    std::atomic<u64> stage_done_gen_{0u};
+    std::atomic<bool> stage_sleeping_{false};
+    StageDesc stage_desc_{};
+    bool stage_stop_ = false;
+    std::atomic<bool> work_ready_{false};
+    std::atomic<bool> stop_atomic_{false};
     bool stop_ = false;
     bool has_work_ = false;
     bool in_flight_ = false;

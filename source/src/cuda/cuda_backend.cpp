@@ -59,6 +59,14 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
                                    u32 rows,
                                    u32 cols,
                                    cudaStream_t stream);
+cudaError_t launch_gemm_batch_q8_0_ex(const BlockQ8_0* weight,
+                                      const f32* X,
+                                      f32* Y,
+                                      u32 batch_m,
+                                      u32 rows,
+                                      u32 cols,
+                                      cudaStream_t stream,
+                                      bool reuse_preq);
 cudaError_t launch_gemm_batch_bf16(const u16* weight,
                                    const f32* X,
                                    f32* Y,
@@ -1135,6 +1143,7 @@ Status CudaBackend::gemm_qkv_resident_batch_async(const VramAllocation& q_vram, 
     f32* d_k = d_y + off_k;
     f32* d_v = d_y + off_v;
 
+    bool q8_preq_ready = false;
     auto launch_one = [&](const VramAllocation& w, u32 tid, f32* out_ptr, u32 r) -> cudaError_t {
         if (batch_m == 1u) {
             switch (tid) {
@@ -1145,7 +1154,12 @@ Status CudaBackend::gemm_qkv_resident_batch_async(const VramAllocation& q_vram, 
             }
         }
         switch (tid) {
-            case kGgmlTypeQ8_0: return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
+            case kGgmlTypeQ8_0: {
+                const bool reuse = q8_preq_ready;
+                q8_preq_ready = true;
+                return kernels::launch_gemm_batch_q8_0_ex(
+                    static_cast<const BlockQ8_0*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream, reuse);
+            }
             case kGgmlTypeBF16: return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
             case kGgmlTypeQ4_0: return kernels::launch_gemm_batch_q4_0(static_cast<const BlockQ4_0*>(w.ptr), d_x, out_ptr, batch_m, r, cols, stream);
             default: return cudaErrorInvalidValue;
@@ -1726,12 +1740,12 @@ Status CudaBackend::shared_expert_batch_async(const VramAllocation& gate_vram, u
         if (cudaMemcpyAsync(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
             return false;
         }
-        if (kernels::launch_gemm_batch_q8_0(
-                static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream) != cudaSuccess) {
+        if (kernels::launch_gemm_batch_q8_0_ex(
+                static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream, false) != cudaSuccess) {
             return false;
         }
-        if (kernels::launch_gemm_batch_q8_0(
-                static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream) != cudaSuccess) {
+        if (kernels::launch_gemm_batch_q8_0_ex(
+                static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream, true) != cudaSuccess) {
             return false;
         }
         if (kernels::launch_swiglu_mul(d_gate, d_up, d_gate, static_cast<u32>(g_floats), stream) != cudaSuccess) {
@@ -1818,12 +1832,12 @@ Status CudaBackend::shared_expert_batch_async(const VramAllocation& gate_vram, u
 
     Status st = copy_h2d_async(d_x_scratch_.ptr, h_pinned_x_.ptr, x_bytes);
     if (!st.is_ok()) return st;
-    st = cuda_status(kernels::launch_gemm_batch_q8_0(
-        static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream),
+    st = cuda_status(kernels::launch_gemm_batch_q8_0_ex(
+        static_cast<const BlockQ8_0*>(gate_vram.ptr), d_in, d_gate, batch_m, sh_inter, hs, stream, false),
         "shared_batch_gate");
     if (!st.is_ok()) return st;
-    st = cuda_status(kernels::launch_gemm_batch_q8_0(
-        static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream),
+    st = cuda_status(kernels::launch_gemm_batch_q8_0_ex(
+        static_cast<const BlockQ8_0*>(up_vram.ptr), d_in, d_up, batch_m, sh_inter, hs, stream, true),
         "shared_batch_up");
     if (!st.is_ok()) return st;
     st = cuda_status(kernels::launch_swiglu_mul(

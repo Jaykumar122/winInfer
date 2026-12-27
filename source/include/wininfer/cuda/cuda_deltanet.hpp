@@ -95,9 +95,21 @@ public:
                       u32 up_type_id,
                       u32 hc,
                       u32 lr);
+    // Bind non-owning VRAM pointers for resident HC_ffn weights+norm (zero extra VRAM)
+    // so decode can fuse HC_attn + DeltaNet + hc_combine + HC_ffn in ONE graph & sync.
+    bool bind_hc_ffn(u32 dn_idx,
+                     const f32* d_hc_ffn_norm,
+                     const void* d_hc_ffn_down,
+                     u32 down_type_id,
+                     const void* d_hc_ffn_up,
+                     u32 up_type_id);
     bool has_hc_attn(u32 dn_idx) const noexcept {
         return dn_idx < layers_.size() && layers_[dn_idx].d_hc_norm != nullptr &&
                layers_[dn_idx].d_hc_down != nullptr && layers_[dn_idx].d_hc_up != nullptr;
+    }
+    bool has_hc_ffn(u32 dn_idx) const noexcept {
+        return has_hc_attn(dn_idx) && layers_[dn_idx].d_hc_ffn_norm != nullptr &&
+               layers_[dn_idx].d_hc_ffn_down != nullptr && layers_[dn_idx].d_hc_ffn_up != nullptr;
     }
 
     // Fused HC_attn (RMSNorm + down + SiLU/inject + up + gated_sum) + DeltaNet (K1..K7)
@@ -107,6 +119,15 @@ public:
                                const f32* host_streams_batch,
                                f32* host_inject_out,
                                f32* host_attn_out);
+
+    // Fused HC_attn + DeltaNet + hc_combine(attn_out) + HC_ffn_mix in ONE H2D, ONE graph, ONE sync.
+    // Eliminates 30 separate hc_mix_fused_batch_sync round-trips & 30 CPU combine passes per batch.
+    bool forward_hc_attn_ffn_batch(u32 dn_idx,
+                                   u32 batch_m,
+                                   const f32* host_streams_in,
+                                   f32* host_streams_out,
+                                   f32* host_ffn_inject_out,
+                                   f32* host_ffn_layer_in_out);
 
     // Executes an entire prefill chunk (1 <= batch_m <= kMaxPrefillM) in-place on cur_slot
     // in ONE H2D + ONE D2H round trip, keeping conv/recurrence/norm/SSM_out on GPU.
@@ -123,6 +144,17 @@ public:
                                        const f32* host_streams_batch,
                                        f32* host_inject_out,
                                        f32* host_attn_out);
+
+    // Fused HC_attn + DeltaNet + hc_combine + HC_ffn prefill chunk (1 <= batch_m <= kMaxPrefillM).
+    // Keeps streams resident on GPU across DeltaNet (8 MiB lazy scratch), eliminating 30 H2D/D2H
+    // round-trips and 30 CPU hc_combine passes per chunk. Returns false on scratch OOM so caller
+    // can fall back to forward_hc_attn_prefill_chunk.
+    bool forward_hc_attn_ffn_prefill_chunk(u32 dn_idx,
+                                           u32 batch_m,
+                                           const f32* host_streams_in,
+                                           f32* host_streams_out,
+                                           f32* host_ffn_inject_out,
+                                           f32* host_ffn_layer_in_out);
 
     // Zero-copy speculative commit: advances cur_slot = (cur_slot + 1 + accepted_drafts) % kPoolSlots for all layers.
     void commit(u32 accepted_drafts);
@@ -147,11 +179,17 @@ private:
         f32* d_conv_pool[kPoolSlots]{};  // Each: 3 * conv_dim floats (96 KiB)
         void* graphs[kMaxBatchM][kPoolSlots]{}; // cudaGraphExec_t per (M-1, cur_slot)
         void* fused_graphs[kMaxBatchM][kPoolSlots]{}; // fused HC_attn + DeltaNet graphs
+        void* fused_ffn_graphs[kMaxBatchM][kPoolSlots]{}; // fused HC_attn + DeltaNet + combine + HC_ffn graphs
         f32* d_hc_norm = nullptr;               // owned: [hc * hs]
         const void* d_hc_down = nullptr;        // non-owning (owned by CudaBackend)
         u32 hc_down_type = 0u;
         const void* d_hc_up = nullptr;          // non-owning (owned by CudaBackend)
         u32 hc_up_type = 0u;
+        const f32* d_hc_ffn_norm = nullptr;     // non-owning (owned by CudaBackend)
+        const void* d_hc_ffn_down = nullptr;    // non-owning (owned by CudaBackend)
+        u32 hc_ffn_down_type = 0u;
+        const void* d_hc_ffn_up = nullptr;      // non-owning (owned by CudaBackend)
+        u32 hc_ffn_up_type = 0u;
         u32 cur_slot = 0u;
     };
 
@@ -207,6 +245,13 @@ private:
     f32* h_pf_inj_pinned_ = nullptr;     // [kMaxPrefillM, hc] (lazy host pinned)
     u64 h_pf_streams_bytes_ = 0u;
     u64 h_pf_inj_bytes_ = 0u;
+
+    // Lazy prefill HC_attn+DN+combine+HC_ffn streams scratch (~8 MiB VRAM)
+    bool ensure_prefill_hc_ffn_scratch(u32 hc);
+    void* d_pf_streams_arena_ = nullptr;
+    f32* d_pf_streams_ = nullptr;   // [kMaxPrefillM, hc * hs]
+    f32* d_pf_attn_inj_ = nullptr;  // [kMaxPrefillM, hc]
+    u64 pf_streams_arena_bytes_ = 0u;
 
     // Lazy fused HC_attn + DeltaNet decode scratch (batch_m <= kMaxBatchM, ~400 KiB VRAM)
     bool ensure_hc_scratch(u32 hc, u32 lr);

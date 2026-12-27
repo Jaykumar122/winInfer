@@ -794,6 +794,160 @@ __global__ void kernel_quantize_x_q8_0_large(const f32* __restrict__ X,
     }
 }
 
+// Fast 2-lane-per-Q8_0-block pre-quantized dp4a GEMM with RPT rows/warp reuse.
+// Each lane processes 4 int32s (16B) per block using one aligned int4 x_q load, accumulates into
+// int32_t before a single fp32 scale multiply (4x fewer i2f/fmul/xd/dw ops than 8-lane/block),
+// and reuses x_q/x_d across RPT output rows. Reaches 113-127 GB/s on GTX 1650 (vs 53-76 GB/s).
+template <u32 kBatchM, int kWarps, int kRpt>
+__global__ void kernel_gemm_batch_q8_0_lpb2_preq(const BlockQ8_0* __restrict__ weight,
+                                                 const int32_t* __restrict__ x_q,
+                                                 const f32* __restrict__ x_d,
+                                                 f32* __restrict__ Y,
+                                                 u32 rows,
+                                                 u32 cols) {
+    const u32 warp_id = threadIdx.x >> 5;
+    const u32 lane_id = threadIdx.x & 31u;
+    const u32 row0 = (blockIdx.x * static_cast<u32>(kWarps) + warp_id) * static_cast<u32>(kRpt);
+    if (row0 >= rows) {
+        return;
+    }
+
+    const u32 num_blocks = cols >> 5;
+    const u32 q_stride = num_blocks << 3;
+    const u32 biw = lane_id >> 1;
+    const u32 tib = lane_id & 1u;
+    const u32 q_off = tib << 4;
+
+    f32 acc[kRpt][kBatchM];
+#pragma unroll
+    for (int r = 0; r < kRpt; ++r) {
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            acc[r][m] = 0.0f;
+        }
+    }
+
+    for (u32 b = biw; b < num_blocks; b += 16u) {
+        const u32 x_idx = (b << 3) + (tib << 2);
+        int4 xv[kBatchM];
+        f32 dv[kBatchM];
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            dv[m] = __ldg(&x_d[static_cast<u64>(m) * num_blocks + b]);
+            xv[m] = __ldg(reinterpret_cast<const int4*>(&x_q[static_cast<u64>(m) * q_stride + x_idx]));
+        }
+#pragma unroll
+        for (int r = 0; r < kRpt; ++r) {
+            const u32 rr = row0 + static_cast<u32>(r);
+            if (rr < rows) {
+                const BlockQ8_0* blk = weight + static_cast<u64>(rr) * num_blocks + b;
+                const f32 d_w = fp16_bits_to_f32(__ldg(&blk->d));
+                const u16* p16 = reinterpret_cast<const u16*>(blk->qs + q_off);
+                const int32_t w0 = static_cast<int32_t>(
+                    static_cast<u32>(__ldg(&p16[0])) | (static_cast<u32>(__ldg(&p16[1])) << 16));
+                const int32_t w1 = static_cast<int32_t>(
+                    static_cast<u32>(__ldg(&p16[2])) | (static_cast<u32>(__ldg(&p16[3])) << 16));
+                const int32_t w2 = static_cast<int32_t>(
+                    static_cast<u32>(__ldg(&p16[4])) | (static_cast<u32>(__ldg(&p16[5])) << 16));
+                const int32_t w3 = static_cast<int32_t>(
+                    static_cast<u32>(__ldg(&p16[6])) | (static_cast<u32>(__ldg(&p16[7])) << 16));
+#pragma unroll
+                for (u32 m = 0; m < kBatchM; ++m) {
+                    int32_t isum = __dp4a(w0, xv[m].x, 0);
+                    isum = __dp4a(w1, xv[m].y, isum);
+                    isum = __dp4a(w2, xv[m].z, isum);
+                    isum = __dp4a(w3, xv[m].w, isum);
+                    acc[r][m] = fmaf(d_w * dv[m], static_cast<f32>(isum), acc[r][m]);
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int r = 0; r < kRpt; ++r) {
+        const u32 rr = row0 + static_cast<u32>(r);
+        if (rr < rows) {
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                const f32 val = warp_reduce_sum(acc[r][m]);
+                if (lane_id == 0u) {
+                    Y[static_cast<u64>(m) * rows + rr] = val;
+                }
+            }
+        }
+    }
+}
+
+// Specialized small-K (cols == 256, num_blocks == 8) kernel: 16 lanes/row (2 rows/warp, 2 lanes/block),
+// keeping all 8 blocks active with zero idle lanes (1.80x-2.13x faster on hc_up [8192, 256]).
+template <u32 kBatchM, int kWarps, int kRptPerSw>
+__global__ void kernel_gemm_batch_q8_0_smallk256_preq(const BlockQ8_0* __restrict__ weight,
+                                                      const int32_t* __restrict__ x_q,
+                                                      const f32* __restrict__ x_d,
+                                                      f32* __restrict__ Y,
+                                                      u32 rows) {
+    constexpr u32 kNb = 8u;
+    constexpr u32 kQs = 64u;
+    const u32 warp_id = threadIdx.x >> 5;
+    const u32 lane_id = threadIdx.x & 31u;
+    const u32 sw = lane_id >> 4;
+    const u32 sl = lane_id & 15u;
+    const u32 b = sl >> 1;
+    const u32 tib = sl & 1u;
+    const u32 row0 = (blockIdx.x * static_cast<u32>(kWarps) * 2u + warp_id * 2u + sw) * static_cast<u32>(kRptPerSw);
+    const u32 x_idx = (b << 3) + (tib << 2);
+
+    int4 xv[kBatchM];
+    f32 dv[kBatchM];
+#pragma unroll
+    for (u32 m = 0; m < kBatchM; ++m) {
+        dv[m] = __ldg(&x_d[static_cast<u64>(m) * kNb + b]);
+        xv[m] = __ldg(reinterpret_cast<const int4*>(&x_q[static_cast<u64>(m) * kQs + x_idx]));
+    }
+
+#pragma unroll
+    for (int r = 0; r < kRptPerSw; ++r) {
+        const u32 rr = row0 + static_cast<u32>(r);
+        const bool valid = (rr < rows);
+        f32 vals[kBatchM];
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) vals[m] = 0.0f;
+        if (valid) {
+            const BlockQ8_0* blk = weight + static_cast<u64>(rr) * kNb + b;
+            const f32 d_w = fp16_bits_to_f32(__ldg(&blk->d));
+            const u16* p16 = reinterpret_cast<const u16*>(blk->qs + (tib << 4));
+            const int32_t w0 = static_cast<int32_t>(
+                static_cast<u32>(__ldg(&p16[0])) | (static_cast<u32>(__ldg(&p16[1])) << 16));
+            const int32_t w1 = static_cast<int32_t>(
+                static_cast<u32>(__ldg(&p16[2])) | (static_cast<u32>(__ldg(&p16[3])) << 16));
+            const int32_t w2 = static_cast<int32_t>(
+                static_cast<u32>(__ldg(&p16[4])) | (static_cast<u32>(__ldg(&p16[5])) << 16));
+            const int32_t w3 = static_cast<int32_t>(
+                static_cast<u32>(__ldg(&p16[6])) | (static_cast<u32>(__ldg(&p16[7])) << 16));
+#pragma unroll
+            for (u32 m = 0; m < kBatchM; ++m) {
+                int32_t isum = __dp4a(w0, xv[m].x, 0);
+                isum = __dp4a(w1, xv[m].y, isum);
+                isum = __dp4a(w2, xv[m].z, isum);
+                isum = __dp4a(w3, xv[m].w, isum);
+                vals[m] = (d_w * dv[m]) * static_cast<f32>(isum);
+            }
+        }
+        // Keep warp shuffles outside `if (valid)` so all 32 lanes participate uniformly.
+#pragma unroll
+        for (u32 m = 0; m < kBatchM; ++m) {
+            f32 v = vals[m];
+            v += __shfl_down_sync(0xFFFFFFFFu, v, 8, 16);
+            v += __shfl_down_sync(0xFFFFFFFFu, v, 4, 16);
+            v += __shfl_down_sync(0xFFFFFFFFu, v, 2, 16);
+            v += __shfl_down_sync(0xFFFFFFFFu, v, 1, 16);
+            if (valid && sl == 0u) {
+                Y[static_cast<u64>(m) * rows + rr] = v;
+            }
+        }
+    }
+}
+
 // Block-per-row pre-quantized Q8_0 dp4a GEMM for decode (M=1..4, rows<=512, cols<=8192).
 // Fixes HC_attn down [260, 8192] which previously fell back to scalar non-dp4a warp kernel (7.6 GB/s)!
 template <u32 kBatchM>
@@ -2487,13 +2641,14 @@ cudaError_t launch_vec_dot_q4_0(const BlockQ4_0* weight,
     return cudaGetLastError();
 }
 
-cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
-                                   const f32* X,
-                                   f32* Y,
-                                   u32 batch_m,
-                                   u32 rows,
-                                   u32 cols,
-                                   cudaStream_t stream) {
+cudaError_t launch_gemm_batch_q8_0_ex(const BlockQ8_0* weight,
+                                      const f32* X,
+                                      f32* Y,
+                                      u32 batch_m,
+                                      u32 rows,
+                                      u32 cols,
+                                      cudaStream_t stream,
+                                      bool reuse_preq) {
     const u32 grid_x = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
     if (use_preq_gpu_kernels_c060() && cols <= kLargePreqMaxCols && (cols % kQ8_0BlockSize) == 0 &&
         batch_m >= 2u && batch_m <= 4u) {
@@ -2503,12 +2658,81 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
         const bool got = small_x ? ensure_preq_buffers(stream, &d_q, &d_d)
                                  : ensure_large_preq_buffers(stream, batch_m, cols, &d_q, &d_d);
         if (got) {
-            if (small_x && cols < 2048u) {
-                kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(X, d_q, d_d, batch_m, cols);
-            } else {
-                const u32 k_splits = (cols >= 4096u) ? 4u : 2u;
-                kernel_quantize_x_q8_0_multi_sm<<<dim3(batch_m, k_splits), kBlockThreads, 0, stream>>>(
-                    X, d_q, d_d, cols);
+            if (!reuse_preq) {
+                if (small_x && cols < 2048u) {
+                    kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(X, d_q, d_d, batch_m, cols);
+                } else {
+                    const u32 k_splits = (cols >= 4096u) ? 4u : 2u;
+                    kernel_quantize_x_q8_0_multi_sm<<<dim3(batch_m, k_splits), kBlockThreads, 0, stream>>>(
+                        X, d_q, d_d, cols);
+                }
+            }
+            static const bool disable_q8_lpb2 = []() {
+                const char* v = std::getenv("WININFER_DISABLE_Q8_LPB2");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (!disable_q8_lpb2) {
+                if (cols == 256u && rows >= 256u) {
+                    const u32 sgrid = (rows + 31u) / 32u;
+                    switch (batch_m) {
+                        case 2:
+                            kernel_gemm_batch_q8_0_smallk256_preq<2, 8, 2><<<sgrid, 256u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows);
+                            return cudaGetLastError();
+                        case 3:
+                            kernel_gemm_batch_q8_0_smallk256_preq<3, 8, 2><<<sgrid, 256u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows);
+                            return cudaGetLastError();
+                        case 4:
+                            kernel_gemm_batch_q8_0_smallk256_preq<4, 8, 2><<<sgrid, 256u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows);
+                            return cudaGetLastError();
+                        default:
+                            break;
+                    }
+                }
+                if (rows <= kMultiWarpRowThreshold && cols >= 4096u) {
+                    const u32 g4 = (rows + 3u) / 4u;
+                    switch (batch_m) {
+                        case 2:
+                            kernel_gemm_batch_q8_0_lpb2_preq<2, 4, 1><<<g4, 128u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows, cols);
+                            return cudaGetLastError();
+                        case 3:
+                            kernel_gemm_batch_q8_0_lpb2_preq<3, 4, 1><<<g4, 128u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows, cols);
+                            return cudaGetLastError();
+                        case 4:
+                            kernel_gemm_batch_q8_0_lpb2_preq<4, 4, 1><<<g4, 128u, 0, stream>>>(
+                                weight, d_q, d_d, Y, rows, cols);
+                            return cudaGetLastError();
+                        default:
+                            break;
+                    }
+                }
+                if (batch_m == 4u && rows > kMultiWarpRowThreshold) {
+                    const u32 g16 = (rows + 15u) / 16u;
+                    kernel_gemm_batch_q8_0_lpb2_preq<4, 4, 4><<<g16, 128u, 0, stream>>>(
+                        weight, d_q, d_d, Y, rows, cols);
+                    return cudaGetLastError();
+                }
+                const u32 g16 = (rows + 15u) / 16u;
+                switch (batch_m) {
+                    case 2:
+                        kernel_gemm_batch_q8_0_lpb2_preq<2, 8, 2><<<g16, 256u, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    case 3:
+                        kernel_gemm_batch_q8_0_lpb2_preq<3, 8, 2><<<g16, 256u, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    case 4:
+                        kernel_gemm_batch_q8_0_lpb2_preq<4, 8, 2><<<g16, 256u, 0, stream>>>(
+                            weight, d_q, d_d, Y, rows, cols);
+                        return cudaGetLastError();
+                    default:
+                        break;
+                }
             }
             if (rows <= kMultiWarpRowThreshold) {
                 switch (batch_m) {
@@ -2551,7 +2775,9 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
         int32_t* d_q = nullptr;
         f32* d_d = nullptr;
         if (ensure_large_preq_buffers(stream, batch_m, cols, &d_q, &d_d)) {
-            kernel_quantize_x_q8_0_large<<<batch_m, kBlockThreads, 0, stream>>>(X, d_q, d_d, cols);
+            if (!reuse_preq) {
+                kernel_quantize_x_q8_0_large<<<batch_m, kBlockThreads, 0, stream>>>(X, d_q, d_d, cols);
+            }
             if (batch_m >= 128u && rows >= 1024u) {
                 const dim3 tgrid((rows + 127u) / 128u, (batch_m + 127u) / 128u);
                 kernel_gemm_tiled_q8_0_dp4a_128x128<<<tgrid, 512u, 0, stream>>>(
@@ -2612,6 +2838,16 @@ cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
     kernel_gemm_batch_q8_0_warp<<<grid_x, kBlockThreads, 0, stream>>>(
         weight, X, Y, batch_m, rows, cols);
     return cudaGetLastError();
+}
+
+cudaError_t launch_gemm_batch_q8_0(const BlockQ8_0* weight,
+                                   const f32* X,
+                                   f32* Y,
+                                   u32 batch_m,
+                                   u32 rows,
+                                   u32 cols,
+                                   cudaStream_t stream) {
+    return launch_gemm_batch_q8_0_ex(weight, X, Y, batch_m, rows, cols, stream, false);
 }
 
 cudaError_t launch_gemm_batch_bf16(const u16* weight,
@@ -2713,6 +2949,16 @@ cudaError_t launch_vec_dot_q8_0(const BlockQ8_0* weight,
                 kernel_quantize_x_q8_0_preq<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, 1u, cols);
             } else {
                 kernel_quantize_x_q8_0_large<<<1, kBlockThreads, 0, stream>>>(x, d_q, d_d, cols);
+            }
+            static const bool disable_q8_lpb2 = []() {
+                const char* v = std::getenv("WININFER_DISABLE_Q8_LPB2");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (!disable_q8_lpb2 && rows >= 65536u && cols >= 1024u) {
+                const u32 g16 = (rows + 15u) / 16u;
+                kernel_gemm_batch_q8_0_lpb2_preq<1, 8, 2><<<g16, 256u, 0, stream>>>(
+                    weight, d_q, d_d, y, rows, cols);
+                return cudaGetLastError();
             }
             if (rows <= kMultiWarpRowThreshold) {
                 kernel_gemm_batch_q8_0_block_dp4a_preq<1><<<rows, kBlockThreads, 0, stream>>>(
@@ -2975,6 +3221,40 @@ cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
     const dim3 grid((hs + threads - 1) / threads, batch_m);
     kernel_hc_gated_sum_batch<<<grid, threads, 0, stream>>>(
         xn_batch, gate_batch, out_batch, batch_m, hs, hc, inv_hc);
+    return cudaGetLastError();
+}
+
+__global__ void kernel_hc_combine_batch(const f32* __restrict__ block_out,
+                                        const f32* __restrict__ inject,
+                                        f32* __restrict__ streams_io,
+                                        u32 batch_m,
+                                        u32 hs,
+                                        u32 hc,
+                                        f32 inv_hc) {
+    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    const u32 m = blockIdx.y;
+    if (m >= batch_m || i >= hs) return;
+    const f32 bv = __ldg(&block_out[static_cast<size_t>(m) * hs + i]);
+    const f32* im = inject + static_cast<size_t>(m) * hc;
+    f32* sm = streams_io + static_cast<size_t>(m) * (static_cast<size_t>(hc) * hs) + i;
+    for (u32 c = 0; c < hc; ++c) {
+        const f32 w = 2.0f / (1.0f + expf(-__ldg(&im[c]) * inv_hc));
+        sm[static_cast<size_t>(c) * hs] += w * bv;
+    }
+}
+
+cudaError_t launch_hc_combine_batch(const f32* block_out,
+                                    const f32* inject,
+                                    f32* streams_io,
+                                    u32 batch_m,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 inv_hc,
+                                    cudaStream_t stream) {
+    const u32 threads = 256u;
+    const dim3 grid((hs + threads - 1u) / threads, batch_m);
+    kernel_hc_combine_batch<<<grid, threads, 0, stream>>>(
+        block_out, inject, streams_io, batch_m, hs, hc, inv_hc);
     return cudaGetLastError();
 }
 

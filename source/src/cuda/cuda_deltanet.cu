@@ -42,6 +42,14 @@ cudaError_t launch_gemm_batch_bf16(const u16* weight,
                                    u32 rows,
                                    u32 cols,
                                    cudaStream_t stream);
+cudaError_t launch_hc_rmsnorm_batch(const f32* streams_batch,
+                                    const f32* norm_w,
+                                    f32* xn_batch,
+                                    u32 batch_m,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 eps,
+                                    cudaStream_t stream);
 cudaError_t launch_hc_silu_scale_inject_batch(const f32* down_batch,
                                               f32* lo_batch,
                                               f32* inject_batch,
@@ -60,6 +68,14 @@ cudaError_t launch_hc_gated_sum_batch(const f32* xn_batch,
                                       u32 hc,
                                       f32 inv_hc,
                                       cudaStream_t stream);
+cudaError_t launch_hc_combine_batch(const f32* block_out,
+                                    const f32* inject,
+                                    f32* streams_io,
+                                    u32 batch_m,
+                                    u32 hs,
+                                    u32 hc,
+                                    f32 inv_hc,
+                                    cudaStream_t stream);
 } // namespace kernels
 
 namespace {
@@ -420,50 +436,6 @@ __global__ void dn_gated_rmsnorm_sigmoid_kernel(
     y_out[o_idx] = ov * rms * __ldg(&norm_w[j]) * d_sigmoid(qkv_gate_in[z_idx]);
 }
 
-// Per-(token, stream) RMSNorm for fused HC_attn + DeltaNet decode (grid = (hc, batch_m), block = 256).
-__global__ void dn_hc_rmsnorm_kernel(
-    const f32* __restrict__ streams_in, // [M, hc * hs]
-    const f32* __restrict__ norm_w,     // [hc * hs]
-    f32* __restrict__ xn_out,           // [M, hc * hs]
-    u32 hc,
-    u32 hs,
-    f32 eps) {
-    const u32 c = blockIdx.x;
-    const u32 m = blockIdx.y;
-    const u32 tid = threadIdx.x;
-    const u32 hc_dim = hc * hs;
-    const u64 base = static_cast<u64>(m) * hc_dim + static_cast<u64>(c) * hs;
-    const u64 wbase = static_cast<u64>(c) * hs;
-
-    f32 sum_sq = 0.0f;
-    for (u32 i = tid; i < hs; i += blockDim.x) {
-        const f32 v = __ldg(&streams_in[base + i]);
-        sum_sq = fmaf(v, v, sum_sq);
-    }
-    const u32 warp = tid >> 5;
-    const u32 lane = tid & 31u;
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        sum_sq += __shfl_down_sync(0xFFFFFFFFu, sum_sq, off);
-    }
-    __shared__ f32 sh[8];
-    if (lane == 0u) sh[warp] = sum_sq;
-    __syncthreads();
-    if (warp == 0u) {
-        f32 v = (lane < 8u) ? sh[lane] : 0.0f;
-#pragma unroll
-        for (int off = 4; off > 0; off >>= 1) {
-            v += __shfl_down_sync(0xFFFFFFFFu, v, off);
-        }
-        if (lane == 0u) sh[0] = rsqrtf(v * (1.0f / static_cast<f32>(hs)) + eps);
-    }
-    __syncthreads();
-    const f32 rms = sh[0];
-    for (u32 i = tid; i < hs; i += blockDim.x) {
-        xn_out[base + i] = __ldg(&streams_in[base + i]) * rms * __ldg(&norm_w[wbase + i]);
-    }
-}
-
 } // namespace
 
 GpuDeltaNet::~GpuDeltaNet() {
@@ -618,6 +590,10 @@ void GpuDeltaNet::shutdown() {
                     cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(l.fused_graphs[m][s]));
                     l.fused_graphs[m][s] = nullptr;
                 }
+                if (l.fused_ffn_graphs[m][s]) {
+                    cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(l.fused_ffn_graphs[m][s]));
+                    l.fused_ffn_graphs[m][s] = nullptr;
+                }
             }
         }
     }
@@ -665,6 +641,13 @@ void GpuDeltaNet::shutdown() {
         cudaFreeHost(h_pf_inj_pinned_);
         h_pf_inj_pinned_ = nullptr;
         h_pf_inj_bytes_ = 0u;
+    }
+    if (d_pf_streams_arena_) {
+        cudaFree(d_pf_streams_arena_);
+        d_pf_streams_arena_ = nullptr;
+        d_pf_streams_ = nullptr;
+        d_pf_attn_inj_ = nullptr;
+        pf_streams_arena_bytes_ = 0u;
     }
     if (d_hc_arena_) {
         cudaFree(d_hc_arena_);
@@ -1088,6 +1071,215 @@ bool GpuDeltaNet::bind_hc_attn(u32 dn_idx,
     return true;
 }
 
+bool GpuDeltaNet::bind_hc_ffn(u32 dn_idx,
+                              const f32* d_hc_ffn_norm,
+                              const void* d_hc_ffn_down,
+                              u32 down_type_id,
+                              const void* d_hc_ffn_up,
+                              u32 up_type_id) {
+    if (!initialized_ || dn_idx >= num_layers_ || d_hc_ffn_norm == nullptr ||
+        d_hc_ffn_down == nullptr || d_hc_ffn_up == nullptr) {
+        return false;
+    }
+    if ((down_type_id != kGgmlTypeQ8_0 && down_type_id != kGgmlTypeBF16) ||
+        (up_type_id != kGgmlTypeQ8_0 && up_type_id != kGgmlTypeBF16)) {
+        return false;
+    }
+    auto& l = layers_[dn_idx];
+    l.d_hc_ffn_norm = d_hc_ffn_norm;
+    l.d_hc_ffn_down = d_hc_ffn_down;
+    l.hc_ffn_down_type = down_type_id;
+    l.d_hc_ffn_up = d_hc_ffn_up;
+    l.hc_ffn_up_type = up_type_id;
+    return true;
+}
+
+bool GpuDeltaNet::forward_hc_attn_ffn_batch(u32 dn_idx,
+                                            u32 batch_m,
+                                            const f32* host_streams_in,
+                                            f32* host_streams_out,
+                                            f32* host_ffn_inject_out,
+                                            f32* host_ffn_layer_in_out) {
+    if (!is_ready() || dn_idx >= num_layers_ || batch_m == 0u || batch_m > kMaxBatchM ||
+        host_streams_in == nullptr || host_streams_out == nullptr ||
+        host_ffn_inject_out == nullptr || host_ffn_layer_in_out == nullptr) {
+        return false;
+    }
+    auto& l = layers_[dn_idx];
+    if (!has_hc_ffn(dn_idx) || l.d_beta_alpha_bf16 == nullptr || d_hc_streams_ == nullptr) {
+        return false;
+    }
+
+    cudaStream_t st = static_cast<cudaStream_t>(stream_);
+    cudaEvent_t ev = static_cast<cudaEvent_t>(ev_done_);
+    const u32 hc = hc_count_;
+    const u32 lr = hc_lr_;
+    const u32 hc_dim = hc * hs_;
+    const u32 down_rows = lr + hc;
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    const u64 s_bytes = static_cast<u64>(batch_m) * hc_dim * sizeof(f32);
+    const u64 x_bytes = static_cast<u64>(batch_m) * hs_ * sizeof(f32);
+    const u64 inj_bytes = static_cast<u64>(batch_m) * hc * sizeof(f32);
+    const u32 cur = l.cur_slot;
+    const u32 qkv_stride = conv_dim_ + val_dim_;
+
+    std::memcpy(h_hc_streams_pinned_, host_streams_in, static_cast<size_t>(s_bytes));
+
+    auto launch_hc_proj = [&](const void* w, u32 tid, const f32* x, f32* y, u32 r, u32 c) -> cudaError_t {
+        if (batch_m == 1u) {
+            if (tid == kGgmlTypeQ8_0) return kernels::launch_vec_dot_q8_0(static_cast<const BlockQ8_0*>(w), x, y, r, c, st);
+            return kernels::launch_vec_dot_bf16(static_cast<const u16*>(w), x, y, r, c, st);
+        }
+        if (tid == kGgmlTypeQ8_0) return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w), x, y, batch_m, r, c, st);
+        return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w), x, y, batch_m, r, c, st);
+    };
+
+    auto enqueue_body = [&]() -> bool {
+        if (cudaMemcpyAsync(d_hc_streams_, h_hc_streams_pinned_, static_cast<size_t>(s_bytes),
+                            cudaMemcpyHostToDevice, st) != cudaSuccess) {
+            return false;
+        }
+        // 1) HC_attn mix -> d_x_ (layer_in) + d_hc_inj_ (attn inject)
+        if (kernels::launch_hc_rmsnorm_batch(
+                d_hc_streams_, l.d_hc_norm, d_hc_xn_, batch_m, hs_, hc, eps_, st) != cudaSuccess) return false;
+        if (launch_hc_proj(l.d_hc_down, l.hc_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim) != cudaSuccess) return false;
+        if (kernels::launch_hc_silu_scale_inject_batch(
+                d_hc_down_out_, d_hc_lo_, d_hc_inj_, batch_m, down_rows, lr, hc, inv_hc, true, st) != cudaSuccess) return false;
+        if (launch_hc_proj(l.d_hc_up, l.hc_up_type, d_hc_lo_, d_hc_gate_, hc_dim, lr) != cudaSuccess) return false;
+        if (kernels::launch_hc_gated_sum_batch(
+                d_hc_xn_, d_hc_gate_, d_x_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+        // 2) DeltaNet K1..K7 -> d_y_ (attn_out)
+        cudaError_t err = cudaSuccess;
+        if (batch_m == 1u) {
+            err = kernels::launch_vec_dot_bf16(l.d_beta_alpha_bf16, d_x_, d_ba_, 2u * hv_, hs_, st);
+            if (err == cudaSuccess) {
+                err = kernels::launch_vec_dot_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
+            }
+        } else {
+            err = kernels::launch_gemm_batch_bf16(l.d_beta_alpha_bf16, d_x_, d_ba_, batch_m, 2u * hv_, hs_, st);
+            if (err == cudaSuccess) {
+                err = kernels::launch_gemm_batch_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
+            }
+        }
+        if (err != cudaSuccess) return false;
+
+        f32* c_v[4] = {nullptr, nullptr, nullptr, nullptr};
+        f32* s_v[4] = {nullptr, nullptr, nullptr, nullptr};
+        for (u32 t = 0; t < batch_m; ++t) {
+            const u32 dst = (cur + 1u + t) & (kPoolSlots - 1u);
+            c_v[t] = l.d_conv_pool[dst];
+            s_v[t] = l.d_S_pool[dst];
+        }
+        dn_conv_silu_pool_kernel<<<(conv_dim_ + kBlockThreads - 1u) / kBlockThreads, kBlockThreads, 0, st>>>(
+            d_qkv_gate_out_, qkv_stride, l.d_conv_w, l.d_conv_pool[cur],
+            c_v[0], c_v[1], c_v[2], c_v[3], d_conv_out_, conv_dim_, batch_m);
+        dn_qk_l2norm_kernel<<<dim3(hk_, batch_m), dk_, 0, st>>>(
+            d_conv_out_, conv_dim_, key_dim_, hk_, dk_, eps_);
+        dn_recurrence_pool_kernel<128, 128><<<dim3(hv_, 4u), dim3(32u, 4u), 0, st>>>(
+            d_conv_out_, d_ba_, l.d_a_coeff, l.d_dt_bias, l.d_S_pool[cur],
+            s_v[0], s_v[1], s_v[2], s_v[3], d_o_, conv_dim_, key_dim_, val_dim_, hk_, hv_, batch_m);
+        dn_gated_rmsnorm_sigmoid_kernel<<<dim3(hv_, batch_m), dv_, 0, st>>>(
+            d_o_, d_qkv_gate_out_, qkv_stride, conv_dim_, l.d_norm_w, d_ssm_in_, val_dim_, hv_, dv_, eps_);
+
+        if (batch_m == 1u) {
+            err = kernels::launch_vec_dot_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, hs_, val_dim_, st);
+        } else {
+            err = kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_ssm_out), d_ssm_in_, d_y_, batch_m, hs_, val_dim_, st);
+        }
+        if (err != cudaSuccess) return false;
+
+        // 3) Residual combine on GPU: d_hc_streams_ += 2*sigmoid(d_hc_inj_/hc) * d_y_
+        if (kernels::launch_hc_combine_batch(
+                d_y_, d_hc_inj_, d_hc_streams_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+        // 4) HC_ffn mix -> d_y_ (ffn layer_in) + d_hc_inj_ (ffn inject)
+        if (kernels::launch_hc_rmsnorm_batch(
+                d_hc_streams_, l.d_hc_ffn_norm, d_hc_xn_, batch_m, hs_, hc, eps_, st) != cudaSuccess) return false;
+        if (launch_hc_proj(l.d_hc_ffn_down, l.hc_ffn_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim) != cudaSuccess) return false;
+        if (kernels::launch_hc_silu_scale_inject_batch(
+                d_hc_down_out_, d_hc_lo_, d_hc_inj_, batch_m, down_rows, lr, hc, inv_hc, true, st) != cudaSuccess) return false;
+        if (launch_hc_proj(l.d_hc_ffn_up, l.hc_ffn_up_type, d_hc_lo_, d_hc_gate_, hc_dim, lr) != cudaSuccess) return false;
+        if (kernels::launch_hc_gated_sum_batch(
+                d_hc_xn_, d_hc_gate_, d_y_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+        // 5) Single-sync D2H of updated streams, ffn layer_in, and ffn inject weights
+        if (cudaMemcpyAsync(h_hc_streams_pinned_, d_hc_streams_, static_cast<size_t>(s_bytes),
+                            cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+        if (cudaMemcpyAsync(h_y_pinned_, d_y_, static_cast<size_t>(x_bytes),
+                            cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+        if (cudaMemcpyAsync(h_hc_inj_pinned_, d_hc_inj_, static_cast<size_t>(inj_bytes),
+                            cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+        return true;
+    };
+
+    if (dn_graphs_c065_enabled()) {
+        void*& g_slot = l.fused_ffn_graphs[batch_m - 1u][cur];
+        if (g_slot == nullptr) {
+            // Warm up ONLY lazy Q8_0 preq scratch buffers (never run enqueue_body() before capture!).
+            if (l.hc_down_type == kGgmlTypeQ8_0) {
+                (void)launch_hc_proj(l.d_hc_down, l.hc_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim);
+            } else if (l.hc_ffn_down_type == kGgmlTypeQ8_0) {
+                (void)launch_hc_proj(l.d_hc_ffn_down, l.hc_ffn_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim);
+            }
+            if (batch_m == 1u) {
+                (void)kernels::launch_vec_dot_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
+            } else {
+                (void)kernels::launch_gemm_batch_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
+            }
+            if (cudaStreamSynchronize(st) != cudaSuccess) return false;
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                const bool cap_ok = enqueue_body();
+                if (cudaStreamEndCapture(st, &graph) == cudaSuccess && cap_ok && graph != nullptr) {
+                    cudaGraphExec_t exec = nullptr;
+                    if (cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) == cudaSuccess && exec != nullptr) {
+                        g_slot = exec;
+                    }
+                    cudaGraphDestroy(graph);
+                } else {
+                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    (void)cudaGetLastError();
+                }
+            }
+        }
+        if (g_slot != nullptr) {
+            if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_slot), st) != cudaSuccess) return false;
+        } else {
+            if (!enqueue_body()) return false;
+        }
+    } else {
+        if (!enqueue_body()) return false;
+    }
+
+    if (dn_kick_c065_enabled()) {
+        (void)cudaStreamQuery(st);
+    }
+    if (cudaEventRecord(ev, st) != cudaSuccess) return false;
+    for (int spin = 0; spin < 65536; ++spin) {
+        const cudaError_t err = cudaEventQuery(ev);
+        if (err == cudaSuccess) {
+            std::memcpy(host_streams_out, h_hc_streams_pinned_, static_cast<size_t>(s_bytes));
+            std::memcpy(host_ffn_layer_in_out, h_y_pinned_, static_cast<size_t>(x_bytes));
+            std::memcpy(host_ffn_inject_out, h_hc_inj_pinned_, static_cast<size_t>(inj_bytes));
+            return true;
+        }
+        if (err != cudaErrorNotReady) return false;
+        _mm_pause();
+    }
+    if (cudaEventSynchronize(ev) != cudaSuccess) return false;
+    std::memcpy(host_streams_out, h_hc_streams_pinned_, static_cast<size_t>(s_bytes));
+    std::memcpy(host_ffn_layer_in_out, h_y_pinned_, static_cast<size_t>(x_bytes));
+    std::memcpy(host_ffn_inject_out, h_hc_inj_pinned_, static_cast<size_t>(inj_bytes));
+    return true;
+}
+
 bool GpuDeltaNet::forward_hc_attn_batch(u32 dn_idx,
                                         u32 batch_m,
                                         const f32* host_streams_batch,
@@ -1132,8 +1324,10 @@ bool GpuDeltaNet::forward_hc_attn_batch(u32 dn_idx,
                             cudaMemcpyHostToDevice, st) != cudaSuccess) {
             return false;
         }
-        dn_hc_rmsnorm_kernel<<<dim3(hc, batch_m), 256u, 0, st>>>(
-            d_hc_streams_, l.d_hc_norm, d_hc_xn_, hc, hs_, eps_);
+        if (kernels::launch_hc_rmsnorm_batch(
+                d_hc_streams_, l.d_hc_norm, d_hc_xn_, batch_m, hs_, hc, eps_, st) != cudaSuccess) {
+            return false;
+        }
         if (launch_hc_proj(l.d_hc_down, l.hc_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim) != cudaSuccess) {
             return false;
         }
@@ -1207,10 +1401,20 @@ bool GpuDeltaNet::forward_hc_attn_batch(u32 dn_idx,
     if (dn_graphs_c065_enabled()) {
         void*& g_slot = l.fused_graphs[batch_m - 1u][cur];
         if (g_slot == nullptr) {
-            // Warmup allocates lazy preq buffers before stream capture begins.
-            if (!enqueue_body()) return false;
+            // Warm up ONLY lazy Q8_0 preq scratch buffers (never run enqueue_body() here!):
+            // when batch_m == kPoolSlots == 4, t=3 writes (cur+4)&3 == cur, so a warmup
+            // enqueue_body() followed by cudaGraphLaunch double-advances/corrupts pool state!
+            if (l.hc_down_type == kGgmlTypeQ8_0) {
+                (void)launch_hc_proj(l.d_hc_down, l.hc_down_type, d_hc_xn_, d_hc_down_out_, down_rows, hc_dim);
+            }
+            if (batch_m == 1u) {
+                (void)kernels::launch_vec_dot_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, qkv_stride, hs_, st);
+            } else {
+                (void)kernels::launch_gemm_batch_q8_0(
+                    static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_x_, d_qkv_gate_out_, batch_m, qkv_stride, hs_, st);
+            }
             if (cudaStreamSynchronize(st) != cudaSuccess) return false;
-            // Warmup just ran once on cur_slot; capture the exact same deterministic body.
             cudaGraph_t graph = nullptr;
             if (cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 const bool cap_ok = enqueue_body();
@@ -1220,16 +1424,18 @@ bool GpuDeltaNet::forward_hc_attn_batch(u32 dn_idx,
                         g_slot = exec;
                     }
                     cudaGraphDestroy(graph);
+                } else {
+                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    (void)cudaGetLastError();
                 }
             }
-            if (g_slot == nullptr) {
-                std::memcpy(host_attn_out, h_y_pinned_, static_cast<size_t>(x_bytes));
-                std::memcpy(host_inject_out, h_hc_inj_pinned_, static_cast<size_t>(inj_bytes));
-                return true;
-            }
         }
-        if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_slot), st) != cudaSuccess) {
-            return false;
+        if (g_slot != nullptr) {
+            if (cudaGraphLaunch(static_cast<cudaGraphExec_t>(g_slot), st) != cudaSuccess) {
+                return false;
+            }
+        } else {
+            if (!enqueue_body()) return false;
         }
     } else {
         if (!enqueue_body()) return false;
@@ -1464,8 +1670,10 @@ bool GpuDeltaNet::forward_hc_attn_prefill_chunk(u32 dn_idx,
         return false;
     }
 
-    dn_hc_rmsnorm_kernel<<<dim3(hc, batch_m), 256u, 0, st>>>(
-        d_streams, l.d_hc_norm, d_xn, hc, hs_, eps_);
+    if (kernels::launch_hc_rmsnorm_batch(
+            d_streams, l.d_hc_norm, d_xn, batch_m, hs_, hc, eps_, st) != cudaSuccess) {
+        return false;
+    }
 
     auto launch_hc_proj = [&](const void* w, u32 tid, const f32* x, f32* y, u32 r, u32 c) -> cudaError_t {
         if (batch_m == 1u) {
@@ -1537,6 +1745,188 @@ bool GpuDeltaNet::forward_hc_attn_prefill_chunk(u32 dn_idx,
     }
     std::memcpy(host_attn_out, h_pf_y_pinned_, static_cast<size_t>(x_bytes));
     std::memcpy(host_inject_out, h_pf_inj_pinned_, static_cast<size_t>(inj_bytes));
+    return true;
+}
+
+bool GpuDeltaNet::ensure_prefill_hc_ffn_scratch(u32 hc) {
+    const u64 s_bytes = static_cast<u64>(kMaxPrefillM) * hc * hs_ * sizeof(f32);
+    const u64 inj_bytes = static_cast<u64>(kMaxPrefillM) * hc * sizeof(f32);
+    auto align256 = [](u64 n) -> u64 { return (n + 255ULL) & ~255ULL; };
+    const u64 need = align256(s_bytes) + align256(inj_bytes);
+    if (d_pf_streams_arena_ != nullptr && pf_streams_arena_bytes_ >= need) {
+        return true;
+    }
+    if (d_pf_streams_arena_ != nullptr) {
+        cudaFree(d_pf_streams_arena_);
+        d_pf_streams_arena_ = nullptr;
+        d_pf_streams_ = nullptr;
+        d_pf_attn_inj_ = nullptr;
+        allocated_bytes_ -= pf_streams_arena_bytes_;
+        pf_streams_arena_bytes_ = 0u;
+    }
+    if (cudaMalloc(&d_pf_streams_arena_, static_cast<size_t>(need)) != cudaSuccess) {
+        d_pf_streams_arena_ = nullptr;
+        return false;
+    }
+    d_pf_streams_ = static_cast<f32*>(d_pf_streams_arena_);
+    d_pf_attn_inj_ = reinterpret_cast<f32*>(static_cast<u8*>(d_pf_streams_arena_) + align256(s_bytes));
+    pf_streams_arena_bytes_ = need;
+    allocated_bytes_ += need;
+    return true;
+}
+
+bool GpuDeltaNet::forward_hc_attn_ffn_prefill_chunk(u32 dn_idx,
+                                                    u32 batch_m,
+                                                    const f32* host_streams_in,
+                                                    f32* host_streams_out,
+                                                    f32* host_ffn_inject_out,
+                                                    f32* host_ffn_layer_in_out) {
+    if (!is_ready() || dn_idx >= num_layers_ || batch_m == 0u || batch_m > kMaxPrefillM ||
+        host_streams_in == nullptr || host_streams_out == nullptr ||
+        host_ffn_inject_out == nullptr || host_ffn_layer_in_out == nullptr) {
+        return false;
+    }
+    auto& l = layers_[dn_idx];
+    if (!has_hc_ffn(dn_idx) || l.d_beta_alpha_bf16 == nullptr) {
+        return false;
+    }
+    const u32 hc = hc_count_;
+    const u32 lr = hc_lr_;
+    const u32 hc_dim = hc * hs_;
+    const u32 down_rows = lr + hc;
+    const u32 qkv_stride = conv_dim_ + val_dim_;
+    if (hc == 0u || lr == 0u || hc_dim > qkv_stride || hc_dim > conv_dim_ ||
+        static_cast<u64>(batch_m) * (down_rows + lr + hc) > static_cast<u64>(kMaxPrefillM) * val_dim_) {
+        return false;
+    }
+    if (!ensure_prefill_scratch() || !ensure_prefill_hc_ffn_scratch(hc)) {
+        return false;
+    }
+
+    const u64 max_s_bytes = static_cast<u64>(kMaxPrefillM) * hc_dim * sizeof(f32);
+    const u64 max_inj_bytes = static_cast<u64>(kMaxPrefillM) * hc * sizeof(f32);
+    if (h_pf_streams_pinned_ == nullptr || h_pf_streams_bytes_ < max_s_bytes) {
+        if (h_pf_streams_pinned_) cudaFreeHost(h_pf_streams_pinned_);
+        h_pf_streams_pinned_ = nullptr;
+        h_pf_streams_bytes_ = 0u;
+        if (cudaMallocHost(&h_pf_streams_pinned_, static_cast<size_t>(max_s_bytes)) != cudaSuccess) {
+            return false;
+        }
+        h_pf_streams_bytes_ = max_s_bytes;
+    }
+    if (h_pf_inj_pinned_ == nullptr || h_pf_inj_bytes_ < max_inj_bytes) {
+        if (h_pf_inj_pinned_) cudaFreeHost(h_pf_inj_pinned_);
+        h_pf_inj_pinned_ = nullptr;
+        h_pf_inj_bytes_ = 0u;
+        if (cudaMallocHost(&h_pf_inj_pinned_, static_cast<size_t>(max_inj_bytes)) != cudaSuccess) {
+            return false;
+        }
+        h_pf_inj_bytes_ = max_inj_bytes;
+    }
+
+    cudaStream_t st = static_cast<cudaStream_t>(stream_);
+    cudaEvent_t ev = static_cast<cudaEvent_t>(ev_done_);
+    const f32 inv_hc = 1.0f / static_cast<f32>(hc);
+    const u64 s_bytes = static_cast<u64>(batch_m) * hc_dim * sizeof(f32);
+    const u64 x_bytes = static_cast<u64>(batch_m) * hs_ * sizeof(f32);
+    const u64 inj_bytes = static_cast<u64>(batch_m) * hc * sizeof(f32);
+    const u32 cur = l.cur_slot;
+
+    f32* d_xn = d_pf_conv_out_;
+    f32* d_down = d_pf_o_;
+    f32* d_lo = d_down + static_cast<u64>(batch_m) * down_rows;
+    f32* d_inj = d_lo + static_cast<u64>(batch_m) * lr;
+    f32* d_gate = d_pf_qkv_gate_;
+
+    auto launch_hc_proj = [&](const void* w, u32 tid, const f32* x, f32* y, u32 r, u32 c) -> cudaError_t {
+        if (batch_m == 1u) {
+            if (tid == kGgmlTypeQ8_0) return kernels::launch_vec_dot_q8_0(static_cast<const BlockQ8_0*>(w), x, y, r, c, st);
+            return kernels::launch_vec_dot_bf16(static_cast<const u16*>(w), x, y, r, c, st);
+        }
+        if (tid == kGgmlTypeQ8_0) return kernels::launch_gemm_batch_q8_0(static_cast<const BlockQ8_0*>(w), x, y, batch_m, r, c, st);
+        return kernels::launch_gemm_batch_bf16(static_cast<const u16*>(w), x, y, batch_m, r, c, st);
+    };
+
+    std::memcpy(h_pf_streams_pinned_, host_streams_in, static_cast<size_t>(s_bytes));
+    if (cudaMemcpyAsync(d_pf_streams_, h_pf_streams_pinned_, static_cast<size_t>(s_bytes),
+                        cudaMemcpyHostToDevice, st) != cudaSuccess) {
+        return false;
+    }
+
+    // 1) HC_attn mix -> d_pf_x_ (layer_in) + d_pf_attn_inj_
+    if (kernels::launch_hc_rmsnorm_batch(
+            d_pf_streams_, l.d_hc_norm, d_xn, batch_m, hs_, hc, eps_, st) != cudaSuccess) return false;
+    if (launch_hc_proj(l.d_hc_down, l.hc_down_type, d_xn, d_down, down_rows, hc_dim) != cudaSuccess) return false;
+    if (kernels::launch_hc_silu_scale_inject_batch(
+            d_down, d_lo, d_pf_attn_inj_, batch_m, down_rows, lr, hc, inv_hc, true, st) != cudaSuccess) return false;
+    if (launch_hc_proj(l.d_hc_up, l.hc_up_type, d_lo, d_gate, hc_dim, lr) != cudaSuccess) return false;
+    if (kernels::launch_hc_gated_sum_batch(d_xn, d_gate, d_pf_x_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+    // 2) DeltaNet K1..K7 -> d_pf_x_ (attn_out)
+    cudaError_t err = cudaSuccess;
+    if (batch_m == 1u) {
+        err = kernels::launch_vec_dot_bf16(l.d_beta_alpha_bf16, d_pf_x_, d_pf_ba_, 2u * hv_, hs_, st);
+        if (err == cudaSuccess) {
+            err = kernels::launch_vec_dot_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_pf_x_, d_pf_qkv_gate_, qkv_stride, hs_, st);
+        }
+    } else {
+        err = kernels::launch_gemm_batch_bf16(l.d_beta_alpha_bf16, d_pf_x_, d_pf_ba_, batch_m, 2u * hv_, hs_, st);
+        if (err == cudaSuccess) {
+            err = kernels::launch_gemm_batch_q8_0(
+                static_cast<const BlockQ8_0*>(l.d_qkv_gate), d_pf_x_, d_pf_qkv_gate_, batch_m, qkv_stride, hs_, st);
+        }
+    }
+    if (err != cudaSuccess) return false;
+
+    dn_conv_silu_prefill_kernel<<<(conv_dim_ + kBlockThreads - 1u) / kBlockThreads, kBlockThreads, 0, st>>>(
+        d_pf_qkv_gate_, qkv_stride, l.d_conv_w, l.d_conv_pool[cur], d_pf_conv_out_, conv_dim_, batch_m);
+    dn_qk_l2norm_kernel<<<dim3(hk_, batch_m), dk_, 0, st>>>(
+        d_pf_conv_out_, conv_dim_, key_dim_, hk_, dk_, eps_);
+    dn_recurrence_prefill_kernel<128, 128><<<dim3(hv_, 4u), dim3(32u, 4u), 0, st>>>(
+        d_pf_conv_out_, d_pf_ba_, l.d_a_coeff, l.d_dt_bias, l.d_S_pool[cur],
+        d_pf_o_, conv_dim_, key_dim_, val_dim_, hk_, hv_, batch_m);
+    dn_gated_rmsnorm_sigmoid_kernel<<<dim3(hv_, batch_m), dv_, 0, st>>>(
+        d_pf_o_, d_pf_qkv_gate_, qkv_stride, conv_dim_, l.d_norm_w, d_pf_o_, val_dim_, hv_, dv_, eps_);
+
+    if (batch_m == 1u) {
+        err = kernels::launch_vec_dot_q8_0(
+            static_cast<const BlockQ8_0*>(l.d_ssm_out), d_pf_o_, d_pf_x_, hs_, val_dim_, st);
+    } else {
+        err = kernels::launch_gemm_batch_q8_0(
+            static_cast<const BlockQ8_0*>(l.d_ssm_out), d_pf_o_, d_pf_x_, batch_m, hs_, val_dim_, st);
+    }
+    if (err != cudaSuccess) return false;
+
+    // 3) Residual combine on GPU: d_pf_streams_ += 2*sigmoid(d_pf_attn_inj_/hc) * d_pf_x_
+    if (kernels::launch_hc_combine_batch(
+            d_pf_x_, d_pf_attn_inj_, d_pf_streams_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+    // 4) HC_ffn mix -> d_pf_x_ (ffn layer_in) + d_inj (ffn inject)
+    if (kernels::launch_hc_rmsnorm_batch(
+            d_pf_streams_, l.d_hc_ffn_norm, d_xn, batch_m, hs_, hc, eps_, st) != cudaSuccess) return false;
+    if (launch_hc_proj(l.d_hc_ffn_down, l.hc_ffn_down_type, d_xn, d_down, down_rows, hc_dim) != cudaSuccess) return false;
+    if (kernels::launch_hc_silu_scale_inject_batch(
+            d_down, d_lo, d_inj, batch_m, down_rows, lr, hc, inv_hc, true, st) != cudaSuccess) return false;
+    if (launch_hc_proj(l.d_hc_ffn_up, l.hc_ffn_up_type, d_lo, d_gate, hc_dim, lr) != cudaSuccess) return false;
+    if (kernels::launch_hc_gated_sum_batch(d_xn, d_gate, d_pf_x_, batch_m, hs_, hc, inv_hc, st) != cudaSuccess) return false;
+
+    // 5) Single-sync D2H of updated streams, ffn layer_in, and ffn inject weights
+    if (cudaMemcpyAsync(h_pf_streams_pinned_, d_pf_streams_, static_cast<size_t>(s_bytes),
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+    if (cudaMemcpyAsync(h_pf_y_pinned_, d_pf_x_, static_cast<size_t>(x_bytes),
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+    if (cudaMemcpyAsync(h_pf_inj_pinned_, d_inj, static_cast<size_t>(inj_bytes),
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess) return false;
+    if (dn_kick_c065_enabled()) {
+        (void)cudaStreamQuery(st);
+    }
+    if (cudaEventRecord(ev, st) != cudaSuccess || cudaEventSynchronize(ev) != cudaSuccess) {
+        return false;
+    }
+    std::memcpy(host_streams_out, h_pf_streams_pinned_, static_cast<size_t>(s_bytes));
+    std::memcpy(host_ffn_layer_in_out, h_pf_y_pinned_, static_cast<size_t>(x_bytes));
+    std::memcpy(host_ffn_inject_out, h_pf_inj_pinned_, static_cast<size_t>(inj_bytes));
     return true;
 }
 

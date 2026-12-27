@@ -27,6 +27,10 @@ static void nt_stage_copy(void* dst, const void* src, size_t bytes) noexcept {
         const u8* s = static_cast<const u8*>(src);
         size_t i = 0;
         for (; i + 128u <= bytes; i += 128u) {
+            if (i + 640u < bytes) {
+                _mm_prefetch(reinterpret_cast<const char*>(s + i + 512u), _MM_HINT_NTA);
+                _mm_prefetch(reinterpret_cast<const char*>(s + i + 576u), _MM_HINT_NTA);
+            }
             const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + i + 0u));
             const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + i + 32u));
             const __m256i v2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + i + 64u));
@@ -463,9 +467,16 @@ bool GpuMoeOffload::ensure_init(u32 hidden_size, u32 moe_inter, u64 max_expert_b
     max_exp_bytes_ = max_expert_bytes;
 
     stop_ = false;
+    stage_stop_ = false;
+    stop_atomic_.store(false, std::memory_order_release);
+    work_ready_.store(false, std::memory_order_release);
+    stage_sleeping_.store(false, std::memory_order_release);
+    stage_gen_.store(0u, std::memory_order_release);
+    stage_done_gen_.store(0u, std::memory_order_release);
     has_work_ = false;
     in_flight_ = false;
     last_ok_ = true;
+    stager_ = std::thread(&GpuMoeOffload::stager_loop, this);
     worker_ = std::thread(&GpuMoeOffload::worker_loop, this);
     initialized_ = true;
     return true;
@@ -476,9 +487,18 @@ void GpuMoeOffload::shutdown() {
         {
             std::lock_guard<std::mutex> lk(mtx_);
             stop_ = true;
+            stop_atomic_.store(true, std::memory_order_release);
         }
         cv_work_.notify_all();
         worker_.join();
+    }
+    if (stager_.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(stage_mtx_);
+            stage_stop_ = true;
+        }
+        cv_stage_.notify_all();
+        stager_.join();
     }
     if (d_arena_) {
         cudaFree(d_arena_);
@@ -544,6 +564,7 @@ bool GpuMoeOffload::launch_async(const u8* gate_exps, u64 gate_stride,
         has_work_ = true;
         in_flight_ = true;
         last_ok_ = true;
+        work_ready_.store(true, std::memory_order_release);
     }
     cv_work_.notify_one();
     return true;
@@ -557,13 +578,28 @@ bool GpuMoeOffload::finish() {
 
 void GpuMoeOffload::worker_loop() {
     for (;;) {
+        // Short spin bridges layer-to-layer gaps (~1-3 ms) without Windows condvar wake jitter.
+        bool woke_fast = false;
+        for (u32 spin = 0u; spin < 16384u; ++spin) {
+            if (work_ready_.load(std::memory_order_acquire) ||
+                stop_atomic_.load(std::memory_order_acquire)) {
+                woke_fast = true;
+                break;
+            }
+#ifdef __AVX2__
+            _mm_pause();
+#endif
+        }
         {
             std::unique_lock<std::mutex> lk(mtx_);
-            cv_work_.wait(lk, [&]() { return stop_ || has_work_; });
+            if (!woke_fast || (!has_work_ && !stop_)) {
+                cv_work_.wait(lk, [&]() { return stop_ || has_work_; });
+            }
             if (stop_ && !has_work_) {
                 break;
             }
             has_work_ = false;
+            work_ready_.store(false, std::memory_order_release);
         }
         const bool ok = execute_pending();
         {
@@ -572,6 +608,47 @@ void GpuMoeOffload::worker_loop() {
             in_flight_ = false;
         }
         cv_done_.notify_all();
+    }
+}
+
+void GpuMoeOffload::stager_loop() {
+    u64 my_gen = 0u;
+    for (;;) {
+        bool has_job = false;
+        for (u32 spin = 0u; spin < 65536u; ++spin) {
+            if (stage_gen_.load(std::memory_order_acquire) != my_gen) {
+                has_job = true;
+                break;
+            }
+            if (stop_atomic_.load(std::memory_order_acquire)) {
+                break;
+            }
+#ifdef __AVX2__
+            _mm_pause();
+#endif
+        }
+        if (!has_job) {
+            std::unique_lock<std::mutex> lk(stage_mtx_);
+            stage_sleeping_.store(true, std::memory_order_seq_cst);
+            cv_stage_.wait(lk, [&]() {
+                return stage_stop_ || stage_gen_.load(std::memory_order_seq_cst) != my_gen;
+            });
+            stage_sleeping_.store(false, std::memory_order_relaxed);
+            if (stage_stop_ && stage_gen_.load(std::memory_order_acquire) == my_gen) {
+                break;
+            }
+        }
+        const u64 target = stage_gen_.load(std::memory_order_acquire);
+        const StageDesc sd = stage_desc_;
+        if (sd.bytes_a > 0u) {
+            nt_stage_copy(sd.dst_a, sd.src_a, sd.bytes_a);
+        }
+        if (sd.bytes_b > 0u) {
+            nt_stage_copy(sd.dst_b, sd.src_b, sd.bytes_b);
+        }
+        nt_stage_fence();
+        my_gen = target;
+        stage_done_gen_.store(my_gen, std::memory_order_release);
     }
 }
 
@@ -617,23 +694,65 @@ bool GpuMoeOffload::execute_pending() {
         local_assigns += job.count;
         if (job.count > local_max_cnt) local_max_cnt = job.count;
         const u32 slot = launched_tiles % kSlots;
+        // Wait only for ev_copy_[slot] (DMA done reading host pinned h_exp_pin_[slot]) before
+        // staging the next expert so CPU nt_stage_copy overlaps with GPU compute on d_exp_[slot].
         if (launched_tiles >= kSlots) {
             const auto ts0 = prof_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            if (cudaEventSynchronize(static_cast<cudaEvent_t>(ev_done_[slot])) != cudaSuccess) {
+            if (cudaEventSynchronize(static_cast<cudaEvent_t>(ev_copy_[slot])) != cudaSuccess) {
                 return false;
             }
             if (prof_on) p_sync += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts0).count();
         }
 
-        // Stage gate + up + down contiguously into pinned buffer using NT streaming stores
-        // (avoids polluting CPU L3 cache while worker threads run Q4_K x Q8_K).
+        // Stage gate + up + down contiguously into pinned buffer using 2-thread NT streaming stores
+        // (splits gate+up/2 vs up/2+down evenly across worker_ and stager_ without polluting L3).
         const auto tm0 = prof_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         u8* hp = h_exp_pin_[slot];
-        nt_stage_copy(hp, w.gate_exps + static_cast<u64>(job.expert_idx) * w.gate_stride, static_cast<size_t>(w.gate_stride));
-        nt_stage_copy(hp + w.gate_stride, w.up_exps + static_cast<u64>(job.expert_idx) * w.up_stride, static_cast<size_t>(w.up_stride));
-        nt_stage_copy(hp + w.gate_stride + w.up_stride, w.down_exps + static_cast<u64>(job.expert_idx) * w.down_stride, static_cast<size_t>(w.down_stride));
-        nt_stage_fence();
+        const u8* src_g = w.gate_exps + static_cast<u64>(job.expert_idx) * w.gate_stride;
+        const u8* src_u = w.up_exps + static_cast<u64>(job.expert_idx) * w.up_stride;
+        const u8* src_d = w.down_exps + static_cast<u64>(job.expert_idx) * w.down_stride;
+        const size_t up_half = static_cast<size_t>((w.up_stride / 2u) & ~31ULL);
+        const size_t up_rem = static_cast<size_t>(w.up_stride) - up_half;
+        if (stager_.joinable() && exp_bytes >= (256u * 1024u)) {
+            stage_desc_.dst_a = hp + w.gate_stride + up_half;
+            stage_desc_.src_a = src_u + up_half;
+            stage_desc_.bytes_a = up_rem;
+            stage_desc_.dst_b = hp + w.gate_stride + w.up_stride;
+            stage_desc_.src_b = src_d;
+            stage_desc_.bytes_b = static_cast<size_t>(w.down_stride);
+            const u64 next_g = stage_gen_.load(std::memory_order_relaxed) + 1u;
+            stage_gen_.store(next_g, std::memory_order_seq_cst);
+            // seq_cst handshake with stage_sleeping_ prevents lost wakeups with zero hot-path mutex.
+            if (stage_sleeping_.load(std::memory_order_seq_cst)) {
+                {
+                    std::lock_guard<std::mutex> lk(stage_mtx_);
+                }
+                cv_stage_.notify_one();
+            }
+            nt_stage_copy(hp, src_g, static_cast<size_t>(w.gate_stride));
+            nt_stage_copy(hp + w.gate_stride, src_u, up_half);
+            nt_stage_fence();
+            while (stage_done_gen_.load(std::memory_order_acquire) != next_g) {
+#ifdef __AVX2__
+                _mm_pause();
+#endif
+            }
+        } else {
+            nt_stage_copy(hp, src_g, static_cast<size_t>(w.gate_stride));
+            nt_stage_copy(hp + w.gate_stride, src_u, static_cast<size_t>(w.up_stride));
+            nt_stage_copy(hp + w.gate_stride + w.up_stride, src_d, static_cast<size_t>(w.down_stride));
+            nt_stage_fence();
+        }
         if (prof_on) p_mc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
+
+        // Now wait for GPU compute on d_exp_[slot] / h_tok_*_pin_[slot] before overwriting them.
+        if (launched_tiles >= kSlots) {
+            const auto ts1 = prof_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            if (cudaEventSynchronize(static_cast<cudaEvent_t>(ev_done_[slot])) != cudaSuccess) {
+                return false;
+            }
+            if (prof_on) p_sync += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts1).count();
+        }
 
         if (cudaMemcpyAsync(d_exp_[slot], hp, static_cast<size_t>(exp_bytes),
                             cudaMemcpyHostToDevice, sc) != cudaSuccess) {
@@ -702,11 +821,11 @@ bool GpuMoeOffload::execute_pending() {
         pr.mc += p_mc;
         pr.d2h += std::chrono::duration<double, std::milli>(now - pd0).count();
         pr.tot += std::chrono::duration<double, std::milli>(now - pt0).count();
-        if (pr.calls % 240u == 0u) {
+        if (pr.calls % 80u == 0u) {
             std::fprintf(stderr,
                 "[MOE_OFF_PROF] n=%llu avg_jobs=%.1f avg_asg=%.1f max_cnt=%llu | prep=%.2f sync_slot=%.2f memcpy=%.2f d2h=%.2f total=%.2f ms/chunk\n",
-                (unsigned long long)pr.calls, (double)pr.jobs / 240.0, (double)pr.assigns / 240.0,
-                (unsigned long long)pr.max_cnt, pr.prep / 240.0, pr.sync_slot / 240.0, pr.mc / 240.0, pr.d2h / 240.0, pr.tot / 240.0);
+                (unsigned long long)pr.calls, (double)pr.jobs / 80.0, (double)pr.assigns / 80.0,
+                (unsigned long long)pr.max_cnt, pr.prep / 80.0, pr.sync_slot / 80.0, pr.mc / 80.0, pr.d2h / 80.0, pr.tot / 80.0);
             pr = Prof{};
         }
     }
