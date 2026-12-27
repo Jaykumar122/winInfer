@@ -4,9 +4,54 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// Lock-free active flag paired with a condvar so the background collector
+/// sleeps with zero periodic wakeups when the System monitor is hidden/collapsed.
+pub struct SysStatsGate {
+    active: AtomicBool,
+    mu: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl SysStatsGate {
+    fn new(initial: bool) -> Self {
+        Self {
+            active: AtomicBool::new(initial),
+            mu: Mutex::new(initial),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn set_active(&self, on: bool) {
+        let prev = self.active.swap(on, Ordering::Relaxed);
+        if prev != on {
+            if let Ok(mut g) = self.mu.lock() {
+                *g = on;
+                if on {
+                    self.cv.notify_all();
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn wait_until_active(&self) {
+        if self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut g) = self.mu.lock() {
+            while !*g && !self.active.load(Ordering::Relaxed) {
+                g = match self.cv.wait(g) {
+                    Ok(v) => v,
+                    Err(e) => e.into_inner(),
+                };
+            }
+        }
+    }
+}
 
 pub const HISTORY_LEN: usize = 36;
 
@@ -149,10 +194,12 @@ mod imp {
     }
 
     /// Single zero-subprocess PDH query for SSD MB/s + GPU 3D utilization (saves ~25 MB vs `nvml.dll`).
+    /// Reuses its scratch buffer across samples to avoid per-tick heap allocations.
     pub struct PdhMonitor {
         query: *mut c_void,
         disk_counter: *mut c_void,
         gpu_counter: *mut c_void,
+        gpu_buf: Vec<usize>,
     }
 
     impl PdhMonitor {
@@ -182,6 +229,7 @@ mod imp {
                 query,
                 disk_counter,
                 gpu_counter,
+                gpu_buf: Vec::new(),
             })
         }
 
@@ -226,8 +274,10 @@ mod imp {
                     if first == PDH_MORE_DATA && buf_size > 0 {
                         let align = std::mem::align_of::<PdhFmtCounterValueItemW>();
                         let cap = (buf_size as usize).div_ceil(align);
-                        let mut raw: Vec<usize> = vec![0; cap];
-                        let items_ptr = raw.as_mut_ptr() as *mut PdhFmtCounterValueItemW;
+                        if self.gpu_buf.len() < cap {
+                            self.gpu_buf.resize(cap, 0);
+                        }
+                        let items_ptr = self.gpu_buf.as_mut_ptr() as *mut PdhFmtCounterValueItemW;
                         if PdhGetFormattedCounterArrayW(
                             self.gpu_counter,
                             PDH_FMT_DOUBLE,
@@ -272,11 +322,11 @@ mod imp {
     }
 }
 
-pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
+pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<SysStatsGate>) {
     let shared = Arc::new(Mutex::new(SysSnapshot::default()));
-    let active = Arc::new(AtomicBool::new(true));
+    let gate = Arc::new(SysStatsGate::new(true));
     let bg = Arc::clone(&shared);
-    let bg_active = Arc::clone(&active);
+    let bg_gate = Arc::clone(&gate);
 
     thread::spawn(move || {
         #[cfg(windows)]
@@ -295,10 +345,7 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
             thread::sleep(Duration::from_millis(200));
 
             loop {
-                if !bg_active.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(500));
-                    continue;
-                }
+                bg_gate.wait_until_active();
                 let cur = imp::read_cpu_times();
                 let cpu_pct = match (prev, cur) {
                     (Some((pi, pt)), Some((ci, ct))) if ct > pt => {
@@ -331,8 +378,8 @@ pub fn spawn_collector() -> (Arc<Mutex<SysSnapshot>>, Arc<AtomicBool>) {
         }
         #[cfg(not(windows))]
         {
-            let _ = (bg, bg_active);
+            let _ = (bg, bg_gate);
         }
     });
-    (shared, active)
+    (shared, gate)
 }

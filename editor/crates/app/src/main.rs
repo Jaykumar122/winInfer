@@ -30,7 +30,6 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -384,6 +383,8 @@ struct AppState {
     bearer_token: String,
     chat_input: String,
     chat_history: Vec<ChatEntry>,
+    turns_cache_sig: Option<u64>,
+    turns_cache: Vec<chat_view::Turn>,
     active_stream_rx: Option<Receiver<BgChatMsg>>,
     active_req_id: Option<String>,
     last_reused: u64,
@@ -399,11 +400,12 @@ struct AppState {
 
     status_msg: String,
     sys_stats: Arc<Mutex<sys_stats::SysSnapshot>>,
-    sys_stats_active: Arc<AtomicBool>,
+    sys_stats_gate: Arc<sys_stats::SysStatsGate>,
     theme_preset: theme::ThemePreset,
     theme_mode: theme::ThemeMode,
     custom_theme_enabled: bool,
     custom_theme: theme::CustomTheme,
+    last_icon_sig: Option<(u32, u32, bool)>,
     prefill_progress: Option<(u64, u64, f64, f64)>,
     git_diff_preview: String,
     recent_projects: Vec<PathBuf>,
@@ -450,7 +452,7 @@ impl AppState {
         let plan_steps = Vec::new();
         let pending_hunks = Vec::new();
 
-        let (sys_stats, sys_stats_active) = sys_stats::spawn_collector();
+        let (sys_stats, sys_stats_gate) = sys_stats::spawn_collector();
         let hub_addr = host_addr.clone();
         let hub_tok = token.clone();
         let open_log = if empty_mode {
@@ -517,6 +519,8 @@ impl AppState {
             bearer_token: token,
             chat_input: String::new(),
             chat_history: Vec::new(),
+            turns_cache_sig: None,
+            turns_cache: Vec::new(),
             active_stream_rx: None,
             active_req_id: None,
             last_reused: 0,
@@ -532,7 +536,7 @@ impl AppState {
 
             status_msg: "Ready".to_string(),
             sys_stats,
-            sys_stats_active,
+            sys_stats_gate,
             theme_preset: {
                 let mut p = theme::ThemePreset::Twilight;
                 let args: Vec<String> = std::env::args().collect();
@@ -557,6 +561,7 @@ impl AppState {
             },
             custom_theme_enabled: false,
             custom_theme: theme::CustomTheme::default(),
+            last_icon_sig: None,
             prefill_progress: None,
             git_diff_preview: String::new(),
             recent_projects: Self::load_recent_projects(),
@@ -791,7 +796,7 @@ impl AppState {
             self.hub.cfg_speed = v.min(3);
         }
         if let Some(v) = self.settings.get("hub.cfg_max_seq").and_then(|v| v.parse::<u32>().ok()) {
-            self.hub.cfg_max_seq = v.clamp(8192, 65536);
+            self.hub.cfg_max_seq = v.clamp(4096, 131072);
         }
         self.hub.hf_compatible_only = self.settings.get_bool("hub.hf_compatible_only", self.hub.hf_compatible_only);
         if let Some(ep) = self.settings.get("studio.image_endpoint") {
@@ -874,6 +879,41 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
+    }
+
+    fn sync_window_icon(&mut self, ctx: &egui::Context) {
+        let light = self.theme_mode.is_light();
+        let (front, back) = if self.custom_theme_enabled {
+            (self.custom_theme.purple, self.custom_theme.accent)
+        } else {
+            let (_, accent, bright) = self.theme_preset.mode_palette(self.theme_mode);
+            let f = if light { bright } else { self.theme_preset.purple_color() };
+            (f, accent)
+        };
+        let pack = |c: egui::Color32| u32::from_le_bytes(c.to_array());
+        let sig = (pack(front), pack(back), light);
+        if self.last_icon_sig != Some(sig) {
+            self.last_icon_sig = Some(sig);
+            let icon = icons::app_icon_data_themed(front, back, light);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+        }
+    }
+
+    fn save_hub_sampling_if_dirty(&mut self) {
+        if self.hub.cfg_sampling_dirty {
+            self.hub.cfg_sampling_dirty = false;
+            self.settings.set("hub.cfg_temperature", format!("{:.2}", self.hub.cfg_temperature));
+            self.settings.set("hub.cfg_repeat_penalty", format!("{:.2}", self.hub.cfg_repeat_penalty));
+            self.settings.set("hub.cfg_presence_penalty", format!("{:.2}", self.hub.cfg_presence_penalty));
+            self.settings.set("hub.cfg_repeat_last_n", self.hub.cfg_repeat_last_n.to_string());
+        }
+        if self.hub.cfg_hw_dirty {
+            self.hub.cfg_hw_dirty = false;
+            self.settings.set("hub.cfg_threads", self.hub.cfg_threads.to_string());
+            self.settings.set("hub.cfg_max_seq", self.hub.cfg_max_seq.to_string());
+            self.settings.set("hub.cfg_cuda", if self.hub.cfg_cuda { "1" } else { "0" });
+            self.settings.set("hub.cfg_speed", self.hub.cfg_speed.to_string());
+        }
     }
 
     fn first_frame(&mut self, ctx: &egui::Context) {
@@ -1751,12 +1791,12 @@ impl AppState {
             session: "ide-main".to_string(),
             messages: packed.messages,
             max_tokens,
-            temperature: 0.0,
+            temperature: self.hub.cfg_temperature,
             stream: true,
             enable_thinking: self.think_mode,
-            repeat_penalty: Some(if writes_code { 1.02 } else { 1.12 }),
-            presence_penalty: Some(if writes_code { 0.0 } else { 0.05 }),
-            repeat_last_n: Some(if writes_code { 64 } else { 128 }),
+            repeat_penalty: Some(self.hub.cfg_repeat_penalty),
+            presence_penalty: Some(self.hub.cfg_presence_penalty),
+            repeat_last_n: Some(self.hub.cfg_repeat_last_n),
         };
         if !self.hub.host_token.is_empty() {
             self.bearer_token = self.hub.host_token.clone();
@@ -2761,16 +2801,18 @@ impl eframe::App for AppState {
         self.poll_command();
         self.hub.poll();
         self.first_frame(ctx);
+        self.sync_window_icon(ctx);
+        self.save_hub_sampling_if_dirty();
         self.handle_shortcuts(ctx);
         self.tick_auto_save(ctx);
         if !self.terminals.sessions.is_empty() {
             self.terminals.poll();
         }
 
-        let show_gauges = self.ui.sidebar_open
+        let show_gauges = (self.ui.sidebar_open && self.ui.sys_mon_open)
             || (self.ui.mode == antigravity_ui::AppMode::Settings
                 && self.ui.settings_tab == antigravity_ui::SettingsTab::ModelUsage);
-        self.sys_stats_active.store(show_gauges, Ordering::Relaxed);
+        self.sys_stats_gate.set_active(show_gauges);
         // Tight 120 FPS (8ms) pacing during active streaming/console/animations, calm idle otherwise.
         if self.prefill_progress.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));

@@ -434,7 +434,8 @@ fn render_top_bar(app: &mut AppState, ctx: &egui::Context, full_rect: Rect) {
             );
             left_ui.spacing_mut().item_spacing.x = 7.0;
             let (lr, _) = left_ui.allocate_exact_size(egui::vec2(20.0, 16.0), Sense::hover());
-            paint_wininfer_logo(left_ui.painter(), lr, preset.purple_color(), preset.accent_color());
+            let logo_front = if theme::is_light() { theme::BLUE() } else { theme::PURPLE() };
+            paint_wininfer_logo(left_ui.painter(), lr, logo_front, preset.accent_color());
             let brand = left_ui.label(
                 RichText::new("WinInfer")
                     .font(theme::ui_font(13.5))
@@ -987,7 +988,7 @@ fn render_left_sidebar(app: &mut AppState, ui: &mut Ui, _ctx: &egui::Context) {
         let active = app.ui.sidebar_tab == tab;
         let resp = ui.interact(sr, ui.id().with(("ag_sb_tab", idx)), Sense::click());
         let hov = ui.ctx().animate_bool_with_time(ui.id().with(("ag_sb_tab_h", idx)), resp.hovered(), 0.10);
-        let fg = if active { preset.accent_color() } else { lerp_color(theme::TEXT_MUTED(), theme::TEXT_PRIMARY(), hov) };
+        let fg = if active { theme::PURPLE() } else { lerp_color(theme::TEXT_MUTED(), theme::TEXT_PRIMARY(), hov) };
         let g = ui.painter().layout_no_wrap(lbl.to_string(), theme::ui_font(11.5), fg);
         let cw = 13.0 + 5.0 + g.size().x;
         let sx = sr.center().x - cw * 0.5;
@@ -1173,25 +1174,42 @@ fn render_left_sidebar(app: &mut AppState, ui: &mut Ui, _ctx: &egui::Context) {
                     ui.label(RichText::new(&model_lbl).font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let action_lbl = if ready { "Unload" } else if loading { "Stop" } else { "Load" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(action_lbl)
-                                        .font(theme::ui_font(10.0))
-                                        .strong()
-                                        .color(if ready || loading { theme::TEXT_BODY() } else { preset.accent_color() }),
-                                )
-                                .fill(if ready || loading { theme::GLASS_FILL_STRONG() } else { preset.accent_color().gamma_multiply(0.14) })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(6))
-                                .min_size(egui::vec2(44.0, 22.0)),
+                        let (bg, fg, stroke) = if ready {
+                            (theme::GLASS_FILL_STRONG(), theme::REMOVED(), Stroke::new(0.6_f32, theme::REMOVED().gamma_multiply(0.45)))
+                        } else if loading {
+                            (theme::WARNING().gamma_multiply(0.14), theme::WARNING(), Stroke::new(0.6_f32, theme::WARNING().gamma_multiply(0.45)))
+                        } else {
+                            (preset.accent_color().gamma_multiply(0.14), theme::PURPLE(), Stroke::new(0.6_f32, theme::PURPLE().gamma_multiply(0.40)))
+                        };
+                        let resp = ui.add(
+                            egui::Button::new(
+                                RichText::new(action_lbl)
+                                    .font(theme::ui_font(10.0))
+                                    .strong()
+                                    .color(fg),
                             )
+                            .fill(bg)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(egui::vec2(48.0, 22.0)),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp
+                            .on_hover_text(if ready {
+                                "Unload the running model from RAM/VRAM"
+                            } else if loading {
+                                "Cancel model loading"
+                            } else {
+                                "Load the selected local model"
+                            })
                             .clicked()
                         {
                             if ready || loading {
                                 app.hub.post_control("/control/stop", serde_json::json!({}));
                             } else {
-                                app.hub.quick_load_first(&mut app.selected_model);
+                                load_selected_or_first(app);
                             }
                         }
                     });
@@ -1347,33 +1365,35 @@ fn render_chat_canvas(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
             } else {
                 0.0
             };
-            let ws_bar_reserve = 42.0;
-            let composer_reserve = 126.0 + bar_reserve + slash_reserve + ws_bar_reserve;
+            let ws_bar_reserve = 44.0;
+            let composer_reserve = 136.0 + bar_reserve + slash_reserve + ws_bar_reserve;
             let scroll_h = (ui.available_height() - composer_reserve).max(100.0);
 
             ScrollArea::vertical()
                 .id_salt("ag_chat_scroll")
                 .stick_to_bottom(true)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .max_height(scroll_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if app.agent_fresh && app.chat_history.is_empty() {
                         render_welcome_stage(app, ui);
                     } else {
-                        ui.add_space(6.0);
+                        ui.add_space(10.0);
                         chat_view::render_conversation(app, ui);
                         render_plan_steps(app, ui);
                         render_permission_card(app, ui, ctx);
                         render_pending_edits_inline(app, ui);
+                        ui.add_space(10.0);
                     }
                 });
 
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                render_composer(app, ui);
-                // Antigravity-style Workspace Folder Bar anchored cleanly right above the message box!
-                render_chat_workspace_bar(app, ui);
+            // Unified elevated footer dock (working bar + seamlessly attached Workspace header + composer)
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 chat_view::render_working_bar(app, ui);
+                render_unified_composer_dock(app, ui);
             });
             let _ = preset;
             });
@@ -1381,23 +1401,83 @@ fn render_chat_canvas(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
         });
 }
 
-fn render_chat_workspace_bar(app: &mut AppState, ui: &mut Ui) {
+fn render_unified_composer_dock(app: &mut AppState, ui: &mut Ui) {
     let preset = app.theme_preset;
-    let bar_fill = if app.has_folder {
-        theme::GLASS_FILL()
+    let chat_id = egui::Id::new("ag_chat_composer");
+    let focused = ui.ctx().memory(|m| m.has_focus(chat_id));
+    let focus_t = ui.ctx().animate_bool_with_time(egui::Id::new("ag_dock_focus_glow"), focused, 0.14);
+
+    // Inline slash-command picker floats cleanly above the unified dock
+    if app.chat_input.starts_with('/') && !app.chat_input.contains(' ') {
+        render_composer_slash_picker(app, ui, chat_id);
+        ui.add_space(6.0);
+    }
+
+    let dock_frame = egui::Frame::new()
+        .fill(theme::GLASS_FILL())
+        .stroke(Stroke::new(
+            0.95_f32,
+            lerp_color(theme::GLASS_BORDER_BRIGHT(), theme::PURPLE().gamma_multiply(0.70), focus_t),
+        ))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::ZERO)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+
+            // Top attached Workspace strip
+            render_chat_workspace_bar_inner(app, ui);
+
+            // Crisp internal hairline divider
+            let (dv, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [egui::pos2(dv.left(), dv.center().y), egui::pos2(dv.right(), dv.center().y)],
+                Stroke::new(1.0_f32, theme::hairline_subtle()),
+            );
+
+            // Attached message composer body
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(16, 11))
+                .show(ui, |ui| {
+                    render_composer_body(app, ui, chat_id, focused);
+                });
+        });
+
+    let dr = dock_frame.response.rect;
+    let p = ui.painter();
+    // Two-tier floating paper-lift shadow + top specular highlight + focus halo
+    p.rect_stroke(
+        dr.translate(egui::vec2(0.0, 3.0)),
+        CornerRadius::same(16),
+        Stroke::new(2.5_f32, theme::shadow_soft().gamma_multiply(0.85)),
+        egui::StrokeKind::Outside,
+    );
+    if focus_t > 0.02 {
+        p.rect_stroke(
+            dr.expand(1.5),
+            CornerRadius::same(18),
+            Stroke::new(2.5_f32, theme::PURPLE().gamma_multiply(0.18 * focus_t)),
+            egui::StrokeKind::Outside,
+        );
+    }
+    p.line_segment(
+        [egui::pos2(dr.left() + 16.0, dr.top() + 0.9), egui::pos2(dr.right() - 16.0, dr.top() + 0.9)],
+        Stroke::new(0.9_f32, theme::specular_top()),
+    );
+    let _ = preset;
+}
+
+fn render_chat_workspace_bar_inner(app: &mut AppState, ui: &mut Ui) {
+    let preset = app.theme_preset;
+    let strip_fill = if app.has_folder {
+        theme::DARK_CODE_BOX().gamma_multiply(if theme::is_light() { 0.65 } else { 0.55 })
     } else {
         theme::GLASS_FILL_ACTIVE()
     };
-    let bar_stroke = if app.has_folder {
-        Stroke::new(0.7_f32, theme::hairline_subtle())
-    } else {
-        Stroke::new(0.9_f32, preset.accent_color().gamma_multiply(0.45))
-    };
     egui::Frame::new()
-        .fill(bar_fill)
-        .stroke(bar_stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 6))
+        .fill(strip_fill)
+        .corner_radius(CornerRadius { nw: 15, ne: 15, sw: 0, se: 0 })
+        .inner_margin(Margin::symmetric(14, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1406,7 +1486,7 @@ fn render_chat_workspace_bar(app: &mut AppState, ui: &mut Ui) {
                     ui,
                     Icon::Folder,
                     13.5,
-                    if app.has_folder { preset.accent_color() } else { theme::WARNING() },
+                    if app.has_folder { theme::PURPLE() } else { theme::WARNING() },
                 );
                 if app.has_folder {
                     let name = app
@@ -1414,7 +1494,7 @@ fn render_chat_workspace_bar(app: &mut AppState, ui: &mut Ui) {
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "Workspace".to_string());
-                    ui.label(RichText::new("Workspace:").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
+                    ui.label(RichText::new("Workspace").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
                     ui.add(
                         egui::Label::new(
                             RichText::new(name)
@@ -1440,9 +1520,21 @@ fn render_chat_workspace_bar(app: &mut AppState, ui: &mut Ui) {
                             RichText::new(pick_lbl)
                                 .font(theme::ui_font(10.5))
                                 .strong()
-                                .color(if app.has_folder { theme::TEXT_PRIMARY() } else { theme::ACCENT_PILL_TEXT() }),
+                                .color(if app.has_folder {
+                                    theme::TEXT_PRIMARY()
+                                } else if theme::is_light() {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(0x05, 0x26, 0x1A)
+                                }),
                         )
-                        .fill(if app.has_folder { theme::GLASS_FILL_STRONG() } else { preset.accent_color() })
+                        .fill(if app.has_folder {
+                            theme::GLASS_FILL_STRONG()
+                        } else if theme::is_light() {
+                            preset.accent_color()
+                        } else {
+                            theme::PURPLE()
+                        })
                         .stroke(if app.has_folder { Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()) } else { Stroke::NONE })
                         .corner_radius(CornerRadius::same(7))
                         .min_size(egui::vec2(0.0, 24.0)),
@@ -1485,7 +1577,8 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
     // Original WinInfer folded "W" logo + crisp editorial greeting
     ui.vertical_centered(|ui| {
         let (badge_r, _) = ui.allocate_exact_size(egui::vec2(58.0, 48.0), Sense::hover());
-        paint_wininfer_logo(ui.painter(), badge_r, theme::PURPLE(), preset.accent_color());
+        let hero_logo_front = if theme::is_light() { theme::BLUE() } else { theme::PURPLE() };
+        paint_wininfer_logo(ui.painter(), badge_r, hero_logo_front, preset.accent_color());
 
         ui.add_space(10.0);
         ui.label(
@@ -1625,60 +1718,63 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for &(ic, ic_col, title, desc, action_key) in row {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, 96.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, 102.0), Sense::click());
                 let hov = ui.ctx().animate_bool_with_time(
                     ui.id().with(("ag_welcome_card", title)),
                     resp.hovered(),
                     0.13,
                 );
-                // Soft paper-lift drop shadow (subtle depth in Light & Dark modes)
+                // Two-tier paper-lift drop shadow + soft icon-tinted hover halo
                 ui.painter().rect_filled(
-                    rect.translate(egui::vec2(0.0, 2.5 + hov * 1.5)),
+                    rect.translate(egui::vec2(0.0, 3.0 + hov * 2.0)),
                     CornerRadius::same(16),
-                    theme::shadow_soft().gamma_multiply(0.55 + 0.35 * hov),
+                    theme::shadow_soft().gamma_multiply(0.50 + 0.35 * hov),
                 );
                 if hov > 0.02 {
-                    ui.painter().rect_filled(rect.expand(1.5), CornerRadius::same(16), ic_col.gamma_multiply(0.05 * hov));
+                    ui.painter().rect_filled(rect.expand(1.5), CornerRadius::same(16), ic_col.gamma_multiply(0.07 * hov));
                 }
                 let fill = lerp_color(theme::GLASS_FILL(), theme::GLASS_FILL_STRONG(), hov * 0.45);
-                let stroke = lerp_color(theme::GLASS_BORDER(), ic_col.gamma_multiply(0.45), hov);
-                ui.painter().rect_filled(rect, CornerRadius::same(15), fill);
-                ui.painter().rect_stroke(rect, CornerRadius::same(15), Stroke::new(0.85_f32, stroke), egui::StrokeKind::Inside);
+                let stroke = lerp_color(theme::GLASS_BORDER(), ic_col.gamma_multiply(0.55), hov);
+                ui.painter().rect_filled(rect, CornerRadius::same(16), fill);
+                ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(0.9_f32, stroke), egui::StrokeKind::Inside);
                 // Delicate 1px top specular catchlight
                 ui.painter().line_segment(
                     [egui::pos2(rect.left() + 14.0, rect.top() + 0.8), egui::pos2(rect.right() - 14.0, rect.top() + 0.8)],
-                    Stroke::new(0.8_f32, theme::specular_top().gamma_multiply(0.75 + 0.25 * hov)),
+                    Stroke::new(0.85_f32, theme::specular_top().gamma_multiply(0.75 + 0.25 * hov)),
                 );
 
-                // 3D-shaded colorful card icon tile (matches mockup!)
-                let icon_box = Rect::from_min_size(rect.min + egui::vec2(14.0, 18.0), egui::vec2(48.0, 48.0));
+                // 3D-shaded colorful card icon tile + hover glow behind it
+                let icon_box = Rect::from_min_size(rect.min + egui::vec2(14.0, 22.0), egui::vec2(48.0, 48.0));
+                if hov > 0.02 {
+                    ui.painter().circle_filled(icon_box.center(), 30.0, ic_col.gamma_multiply(0.10 * hov));
+                }
                 paint_starter_art(ui.painter(), icon_box, ic, ic_col);
 
                 // Title + description
                 let text_x = icon_box.right() + 14.0;
                 let text_w = (rect.right() - text_x - 28.0).max(80.0);
                 ui.painter().text(
-                    egui::pos2(text_x, rect.top() + 20.0),
+                    egui::pos2(text_x, rect.top() + 23.0),
                     egui::Align2::LEFT_TOP,
                     title,
-                    theme::ui_font(13.0),
+                    theme::ui_font(13.2),
                     theme::TEXT_PRIMARY(),
                 );
                 let desc_galley = ui.painter().layout(
                     desc.to_string(),
                     theme::ui_font(11.0),
-                    lerp_color(theme::TEXT_MUTED(), theme::TEXT_BODY(), hov * 0.6),
+                    lerp_color(theme::TEXT_MUTED(), theme::TEXT_BODY(), hov * 0.65),
                     text_w,
                 );
-                ui.painter().galley(egui::pos2(text_x, rect.top() + 40.0), desc_galley, theme::TEXT_MUTED());
+                ui.painter().galley(egui::pos2(text_x, rect.top() + 44.0), desc_galley, theme::TEXT_MUTED());
 
-                // Top-right diagonal arrow affordance (subtle at rest, vivid on hover)
+                // Top-right diagonal arrow nudge on hover
                 ui.painter().text(
-                    egui::pos2(rect.right() - 14.0, rect.top() + 14.0),
+                    egui::pos2(rect.right() - 14.0 + hov * 2.0, rect.top() + 14.0 - hov * 2.0),
                     egui::Align2::RIGHT_TOP,
                     "↗",
-                    theme::ui_font(12.0),
-                    lerp_color(theme::TEXT_DIM(), preset.accent_color(), hov),
+                    theme::ui_font(12.5),
+                    lerp_color(theme::TEXT_DIM(), theme::PURPLE(), hov),
                 );
 
                 if resp.hovered() {
@@ -1723,10 +1819,10 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
         ui.label(RichText::new("Jump to").font(theme::ui_font(10.5)).color(theme::TEXT_DIM()));
         for (ic, lbl, target) in quick {
             let r = egui::Frame::new()
-                .fill(theme::DARK_CODE_BOX())
-                .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER()))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 5))
+                .fill(theme::GLASS_FILL())
+                .stroke(Stroke::new(0.75_f32, theme::GLASS_BORDER()))
+                .corner_radius(CornerRadius::same(99))
+                .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -1748,10 +1844,10 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
         if !app.ui.saved_chats.is_empty() {
             let first_title = truncate_chars(&app.ui.saved_chats[0].title, 26);
             let r = egui::Frame::new()
-                .fill(theme::DARK_CODE_BOX())
-                .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER()))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 5))
+                .fill(theme::GLASS_FILL())
+                .stroke(Stroke::new(0.75_f32, theme::GLASS_BORDER()))
+                .corner_radius(CornerRadius::same(99))
+                .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -1958,76 +2054,63 @@ fn render_pending_edits_inline(app: &mut AppState, ui: &mut Ui) {
     }
 }
 
-fn render_composer(app: &mut AppState, ui: &mut Ui) {
+fn render_composer_slash_picker(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id) {
     let preset = app.theme_preset;
-    let chat_id = egui::Id::new("ag_chat_composer");
-    let focused = ui.ctx().memory(|m| m.has_focus(chat_id));
-    let focus_t = ui.ctx().animate_bool_with_time(egui::Id::new("ag_comp_focus_glow"), focused, 0.14);
-
-    // Inline slash-command & skills quick picker right above composer when user types `/`
-    if app.chat_input.starts_with('/') && !app.chat_input.contains(' ') {
-        let q = app.chat_input.trim().to_ascii_lowercase();
-        let built_ins = [
-            ("/fix ", "Fix bugs in the open workspace folder"),
-            ("/explain ", "Summarize how the code works"),
-            ("/test ", "Run checks and write missing tests"),
-            ("/commit ", "Review changes and draft a commit"),
-        ];
-        let skill_list = app.skills.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            for (cmd, hint) in built_ins {
-                if cmd.starts_with(&q)
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new(cmd.trim()).font(theme::code_font(10.5)).color(preset.accent_color()))
-                                .fill(theme::GLASS_FILL())
-                                .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
-                                .corner_radius(CornerRadius::same(8)),
-                        )
-                        .on_hover_text(hint)
-                        .clicked()
+    let q = app.chat_input.trim().to_ascii_lowercase();
+    let built_ins = [
+        ("/fix ", "Fix bugs in the open workspace folder"),
+        ("/explain ", "Summarize how the code works"),
+        ("/test ", "Run checks and write missing tests"),
+        ("/commit ", "Review changes and draft a commit"),
+    ];
+    let skill_list = app.skills.clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+        for (cmd, hint) in built_ins {
+            if cmd.starts_with(&q)
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new(cmd.trim()).font(theme::code_font(10.5)).color(theme::PURPLE()))
+                            .fill(theme::GLASS_FILL())
+                            .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
+                            .corner_radius(CornerRadius::same(8)),
+                    )
+                    .on_hover_text(hint)
+                    .clicked()
+            {
+                app.chat_input = cmd.to_string();
+                ui.ctx().memory_mut(|m| m.request_focus(chat_id));
+            }
+        }
+        for s in &skill_list {
+            let cmd = format!("/{} ", s.id);
+            if cmd.to_ascii_lowercase().starts_with(&q) || format!("/{}", s.name.to_ascii_lowercase()).starts_with(&q) {
+                let on = app.enabled_skills.contains(&s.id) || s.always;
+                let lbl = if on { format!("● /{}", s.id) } else { format!("/{}", s.id) };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(lbl).font(theme::code_font(10.5)).color(if on { theme::SUCCESS() } else { preset.purple_color() }))
+                            .fill(if on { theme::GLASS_FILL_SELECTED() } else { theme::GLASS_FILL() })
+                            .stroke(Stroke::new(0.7_f32, if on { theme::SUCCESS().gamma_multiply(0.45) } else { preset.purple_color().gamma_multiply(0.35) }))
+                            .corner_radius(CornerRadius::same(8)),
+                    )
+                    .on_hover_text(format!("{} (skill)\n{}", s.name, s.description))
+                    .clicked()
                 {
-                    app.chat_input = cmd.to_string();
+                    app.chat_input = cmd;
                     ui.ctx().memory_mut(|m| m.request_focus(chat_id));
                 }
             }
-            for s in &skill_list {
-                let cmd = format!("/{} ", s.id);
-                if cmd.to_ascii_lowercase().starts_with(&q) || format!("/{}", s.name.to_ascii_lowercase()).starts_with(&q) {
-                    let on = app.enabled_skills.contains(&s.id) || s.always;
-                    let lbl = if on { format!("● /{}", s.id) } else { format!("/{}", s.id) };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(lbl).font(theme::code_font(10.5)).color(if on { theme::SUCCESS() } else { preset.purple_color() }))
-                                .fill(if on { theme::GLASS_FILL_SELECTED() } else { theme::GLASS_FILL() })
-                                .stroke(Stroke::new(0.7_f32, if on { theme::SUCCESS().gamma_multiply(0.45) } else { preset.purple_color().gamma_multiply(0.35) }))
-                                .corner_radius(CornerRadius::same(8)),
-                        )
-                        .on_hover_text(format!("{} (skill)\n{}", s.name, s.description))
-                        .clicked()
-                    {
-                        app.chat_input = cmd;
-                        ui.ctx().memory_mut(|m| m.request_focus(chat_id));
-                    }
-                }
-            }
-        });
-        ui.add_space(4.0);
-    }
+        }
+    });
+}
 
+fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focused: bool) {
+    let preset = app.theme_preset;
     let mut skills_anchor: Option<Rect> = None;
     let mut skills_btn_clicked = false;
-
-    let outer = egui::Frame::new()
-        .fill(theme::GLASS_FILL())
-        .stroke(Stroke::new(
-            0.95_f32,
-            lerp_color(theme::GLASS_BORDER_BRIGHT(), preset.accent_color().gamma_multiply(0.65), focus_t),
-        ))
-        .corner_radius(CornerRadius::same(18))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
+    {
+        {
             ui.set_width(ui.available_width());
             let enter_send = focused
                 && ui.input(|i| !i.modifiers.shift && !i.modifiers.ctrl && i.key_pressed(Key::Enter))
@@ -2069,7 +2152,7 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                                 } else {
                                     Color32::TRANSPARENT
                                 };
-                                let fg = if sel { preset.accent_color() } else { theme::TEXT_MUTED() };
+                                let fg = if sel { theme::PURPLE() } else { theme::TEXT_MUTED() };
                                 if ui
                                     .add(
                                         egui::Button::new(RichText::new(lbl).font(theme::ui_font(10.5)).color(fg))
@@ -2108,7 +2191,7 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            draw_icon(ui, Icon::Folder, 11.5, if app.has_folder { preset.accent_color() } else { theme::TEXT_MUTED() });
+                            draw_icon(ui, Icon::Folder, 11.5, if app.has_folder { theme::PURPLE() } else { theme::TEXT_MUTED() });
                             ui.label(RichText::new(comp_folder).font(theme::ui_font(10.5)).color(if app.has_folder { theme::TEXT_PRIMARY() } else { theme::TEXT_MUTED() }));
                         });
                     })
@@ -2169,7 +2252,7 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                 }
 
                 // Quiet toggle chips: Full | Ctx | Think
-                let compact_bar = ui.available_width() < 340.0;
+                let compact_bar = ui.available_width() < 420.0;
                 for (lbl, active, tip, target) in [
                     ("Full", app.full_access, "Full workspace access: execute writes, edits & commands without prompting", 0u8),
                     ("Ctx", app.attach_file_ctx, "Attach open file and workspace map", 1u8),
@@ -2180,7 +2263,7 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(lbl).font(theme::ui_font(10.5)).color(if active { preset.accent_color() } else { theme::TEXT_MUTED() }))
+                            egui::Button::new(RichText::new(lbl).font(theme::ui_font(10.5)).color(if active { theme::PURPLE() } else { theme::TEXT_MUTED() }))
                                 .fill(if active { theme::GLASS_FILL_SELECTED() } else { Color32::TRANSPARENT })
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(8))
@@ -2197,16 +2280,20 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                     }
                 }
 
-                // Quick model selector with live status dot
-                let md = {
+                // Quick model selector with live status dot + Load / Unload button
+                let (m_ready, m_loading) = {
                     let st = &app.hub.status;
-                    if st.reachable && matches!(st.state.as_str(), "ready" | "generating") {
-                        theme::SUCCESS()
-                    } else if st.reachable && matches!(st.state.as_str(), "starting" | "loading") {
-                        theme::WARNING()
-                    } else {
-                        theme::TEXT_DIM()
-                    }
+                    (
+                        st.reachable && matches!(st.state.as_str(), "ready" | "generating"),
+                        st.reachable && matches!(st.state.as_str(), "starting" | "loading"),
+                    )
+                };
+                let md = if m_ready {
+                    theme::SUCCESS()
+                } else if m_loading {
+                    theme::WARNING()
+                } else {
+                    theme::TEXT_DIM()
                 };
                 let (dr, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
                 ui.painter().circle_filled(dr.center(), 3.0, md);
@@ -2215,7 +2302,7 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                 } else {
                     truncate_chars(&app.selected_model, 14)
                 };
-                let combo_w = if ui.available_width() < 200.0 { 92.0 } else { 116.0 };
+                let combo_w = if ui.available_width() < 260.0 { 92.0 } else { 116.0 };
                 egui::ComboBox::from_id_salt("ag_composer_model")
                     .selected_text(RichText::new(short_model).font(theme::ui_font(10.5)))
                     .width(combo_w)
@@ -2234,11 +2321,71 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                             }
                         }
                         ui.separator();
+                        if m_ready {
+                            if ui.button("Unload current model").clicked() {
+                                app.hub.post_control("/control/stop", serde_json::json!({}));
+                            }
+                        } else if m_loading {
+                            if ui.button("Stop loading").clicked() {
+                                app.hub.post_control("/control/stop", serde_json::json!({}));
+                            }
+                        } else if ui.button("Load selected model").clicked() {
+                            load_selected_or_first(app);
+                        }
                         if ui.button("Open Model Loader…").clicked() {
                             app.ui.mode = AppMode::Models;
                             app.ui.viewing_hf_repo = false;
                         }
                     });
+
+                // Explicit Load / Unload / Stop button directly in the Chat composer
+                let (lu_lbl, lu_bg, lu_fg, lu_stroke, lu_tip) = if m_ready {
+                    (
+                        "Unload",
+                        theme::GLASS_FILL_STRONG(),
+                        theme::REMOVED(),
+                        Stroke::new(0.7_f32, theme::REMOVED().gamma_multiply(0.50)),
+                        "Unload the running model from memory",
+                    )
+                } else if m_loading {
+                    (
+                        "Stop",
+                        theme::WARNING().gamma_multiply(0.14),
+                        theme::WARNING(),
+                        Stroke::new(0.7_f32, theme::WARNING().gamma_multiply(0.50)),
+                        "Cancel model loading",
+                    )
+                } else {
+                    (
+                        "Load",
+                        preset.accent_color().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 }),
+                        theme::PURPLE(),
+                        Stroke::new(0.7_f32, theme::PURPLE().gamma_multiply(0.55)),
+                        "Load the selected local model",
+                    )
+                };
+                let lu_btn = ui.add(
+                    egui::Button::new(
+                        RichText::new(lu_lbl)
+                            .font(theme::ui_font(10.5))
+                            .strong()
+                            .color(lu_fg),
+                    )
+                    .fill(lu_bg)
+                    .stroke(lu_stroke)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(egui::vec2(52.0, 24.0)),
+                );
+                if lu_btn.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if lu_btn.on_hover_text(lu_tip).clicked() {
+                    if m_ready || m_loading {
+                        app.hub.post_control("/control/stop", serde_json::json!({}));
+                    } else {
+                        load_selected_or_first(app);
+                    }
+                }
 
                 // Right: Send / Stop rounded-square vibrant button (matches mockup!)
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2253,8 +2400,12 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                             app.cancel_agent();
                         }
                     } else if icon_button(
-                        ui, Icon::ArrowUp, 34.0, 15.0,
-                        preset.accent_color(), theme::PURPLE(), Stroke::NONE, Color32::WHITE, 10.0,
+                        ui, Icon::ArrowUp, 36.0, 15.5,
+                        if theme::is_light() { preset.accent_color() } else { theme::PURPLE() },
+                        if theme::is_light() { Color32::from_rgb(0x06, 0x5F, 0x46) } else { Color32::from_rgb(0x6E, 0xE7, 0xB7) },
+                        Stroke::NONE,
+                        if theme::is_light() { Color32::WHITE } else { Color32::from_rgb(0x05, 0x26, 0x1A) },
+                        11.0,
                     )
                     .on_hover_text("Send (Enter)")
                     .clicked()
@@ -2263,33 +2414,37 @@ fn render_composer(app: &mut AppState, ui: &mut Ui) {
                     }
                 });
             });
-        });
-    // Floating depth shadow + top specular highlight + ambient focus glow
-    let cr = outer.response.rect;
-    let p = ui.painter();
-    p.rect_stroke(
-        cr.translate(egui::vec2(0.0, 2.0)),
-        CornerRadius::same(18),
-        Stroke::new(2.0_f32, theme::shadow_soft()),
-        egui::StrokeKind::Outside,
-    );
-    if focus_t > 0.02 {
-        p.rect_stroke(
-            cr.expand(1.5),
-            CornerRadius::same(20),
-            Stroke::new(2.5_f32, preset.accent_color().gamma_multiply(0.16 * focus_t)),
-            egui::StrokeKind::Outside,
-        );
+        }
     }
-    p.line_segment(
-        [egui::pos2(cr.left() + 18.0, cr.top() + 0.8), egui::pos2(cr.right() - 18.0, cr.top() + 0.8)],
-        Stroke::new(0.9_f32, theme::specular_top()),
-    );
 
     if app.ui.show_skills_popover {
         if let Some(anchor) = skills_anchor {
             render_skills_popover(app, ui.ctx(), anchor, chat_id, skills_btn_clicked);
         }
+    }
+}
+
+fn load_selected_or_first(app: &mut AppState) {
+    let picked = app
+        .hub
+        .local_models
+        .iter()
+        .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported" && m.id == app.selected_model)
+        .or_else(|| {
+            app.hub
+                .local_models
+                .iter()
+                .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported")
+        })
+        .cloned();
+    if let Some(m) = picked {
+        app.selected_model = m.id.clone();
+        app.hub.load_local(&m);
+    } else {
+        app.hub.refresh_local_models();
+        app.ui.mode = AppMode::Models;
+        app.ui.models_browse_tab = false;
+        app.ui.viewing_hf_repo = false;
     }
 }
 
@@ -2409,7 +2564,7 @@ fn render_skills_popover(
                     ui.horizontal(|ui| {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Manage & Create Skills…").font(theme::ui_font(10.5)).color(preset.accent_color()))
+                                egui::Button::new(RichText::new("Manage & Create Skills…").font(theme::ui_font(10.5)).color(theme::PURPLE()))
                                     .fill(theme::GLASS_FILL_STRONG())
                                     .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
                                     .corner_radius(CornerRadius::same(8))
@@ -2680,26 +2835,12 @@ fn render_image_studio(app: &mut AppState, ui: &mut Ui) {
                         ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-                            let gen_btn = ui.add(
-                                egui::Button::new(
-                                    RichText::new("Generate Image")
-                                        .font(theme::ui_font(12.5))
-                                        .strong()
-                                        .color(theme::ACCENT_PILL_TEXT()),
-                                )
-                                .fill(preset.accent_color())
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(10))
-                                .min_size(egui::vec2(168.0, 38.0)),
-                            );
-                            if gen_btn.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            ui.painter().rect_stroke(
-                                gen_btn.rect.translate(egui::vec2(0.0, 2.0)),
-                                CornerRadius::same(10),
-                                Stroke::new(1.8_f32, preset.accent_color().gamma_multiply(0.28)),
-                                egui::StrokeKind::Outside,
+                            let gen_btn = studio_primary_btn(
+                                ui,
+                                Icon::Sparkles,
+                                "Generate Image",
+                                preset.accent_color(),
+                                egui::vec2(178.0, 40.0),
                             );
                             if gen_btn.clicked() {
                                 app.ui.img_notice = format!(
@@ -2708,16 +2849,12 @@ fn render_image_studio(app: &mut AppState, ui: &mut Ui) {
                                 );
                             }
 
-                            let refine_btn = ui.add(
-                                egui::Button::new(RichText::new("Refine Prompt in Chat").font(theme::ui_font(11.5)).color(theme::TEXT_PRIMARY()))
-                                    .fill(theme::GLASS_FILL_STRONG())
-                                    .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .min_size(egui::vec2(168.0, 38.0)),
+                            let refine_btn = studio_secondary_btn(
+                                ui,
+                                Icon::MessageSquare,
+                                "Refine in Chat",
+                                egui::vec2(158.0, 40.0),
                             );
-                            if refine_btn.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
                             if refine_btn.clicked() {
                                 let base = if app.ui.img_prompt.trim().is_empty() {
                                     "a futuristic workstation floating in soft daylight".to_string()
@@ -2852,61 +2989,89 @@ fn render_video_studio(app: &mut AppState, ui: &mut Ui) {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 10.0;
                         ui.label(RichText::new("PROMPT").font(theme::ui_font(10.0)).strong().color(theme::TEXT_DIM()));
-                        ui.add(
-                            TextEdit::multiline(&mut app.ui.vid_prompt)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Describe the scene, subject motion, lighting, and camera movement…"),
-                        );
+                        egui::Frame::new()
+                            .fill(theme::DARK_CODE_BOX())
+                            .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER()))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::multiline(&mut app.ui.vid_prompt)
+                                        .frame(false)
+                                        .desired_rows(3)
+                                        .font(theme::ui_font(12.0))
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Describe the scene, subject motion, lighting, and camera movement…"),
+                                );
+                            });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Aspect").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
+                            ui.label(RichText::new("Aspect").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
                             for (i, lbl) in aspects.iter().enumerate() {
                                 pill_select(ui, lbl, app.ui.vid_aspect == i, preset, || app.ui.vid_aspect = i);
                             }
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Duration").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
+                            ui.label(RichText::new("Duration").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
                             for d in [3u32, 5, 8] {
                                 let l = format!("{d}s");
                                 pill_select(ui, &l, app.ui.vid_duration == d, preset, || app.ui.vid_duration = d);
                             }
                             ui.add_space(10.0);
-                            ui.label(RichText::new("FPS").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
+                            ui.label(RichText::new("FPS").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
                             for f in [16u32, 24, 30] {
                                 let l = f.to_string();
                                 pill_select(ui, &l, app.ui.vid_fps == f, preset, || app.ui.vid_fps = f);
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Camera").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
+                            ui.label(RichText::new("Camera").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
                             for (i, lbl) in motions.iter().enumerate() {
                                 pill_select(ui, lbl, app.ui.vid_motion == i, preset, || app.ui.vid_motion = i);
                             }
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Motion").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
+                            ui.label(RichText::new("Motion").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
                             ui.add(egui::Slider::new(&mut app.ui.vid_strength, 0.1..=1.0).fixed_decimals(2));
                         });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Local endpoint").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
-                            if ui.add(TextEdit::singleline(&mut app.ui.vid_endpoint).desired_width(240.0)).changed() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                            ui.label(RichText::new("Local endpoint").font(theme::ui_font(11.0)).strong().color(theme::TEXT_MUTED()));
+                            if ui.add(TextEdit::singleline(&mut app.ui.vid_endpoint).font(theme::code_font(10.5)).desired_width(240.0)).changed() {
                                 app.settings.set("studio.video_endpoint", app.ui.vid_endpoint.clone());
                             }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new("Generate Video").font(theme::ui_font(12.0)).strong().color(theme::ACCENT_PILL_TEXT()))
-                                            .fill(preset.accent_color())
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(9))
-                                            .min_size(egui::vec2(138.0, 32.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    app.ui.vid_notice = format!(
-                                        "Ready to dispatch once a video server (ComfyUI Wan / LTX-Video) listens at {}.",
-                                        app.ui.vid_endpoint
-                                    );
-                                }
-                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+                            if studio_primary_btn(
+                                ui,
+                                Icon::Video,
+                                "Generate Video",
+                                preset.accent_color(),
+                                egui::vec2(174.0, 40.0),
+                            )
+                            .clicked()
+                            {
+                                app.ui.vid_notice = format!(
+                                    "Ready to dispatch once a video server (ComfyUI Wan / LTX-Video) listens at {}.",
+                                    app.ui.vid_endpoint
+                                );
+                            }
+                            if studio_secondary_btn(
+                                ui,
+                                Icon::MessageSquare,
+                                "Storyboard in Chat",
+                                egui::vec2(168.0, 40.0),
+                            )
+                            .clicked()
+                            {
+                                let base = if app.ui.vid_prompt.trim().is_empty() {
+                                    "a slow drone glide over sunlit misty pines".to_string()
+                                } else {
+                                    app.ui.vid_prompt.trim().to_string()
+                                };
+                                app.chat_input = format!("Write a concise shot-by-shot video prompt and camera plan for: {base}");
+                                app.ui.mode = AppMode::Chat;
+                                app.ui.viewing_hf_repo = false;
+                            }
                         });
                     });
                 });
@@ -3001,7 +3166,7 @@ fn render_3d_studio(app: &mut AppState, ui: &mut Ui) {
                                     let mut tx = tr.left();
                                     for (idx, lbl) in [(0usize, "Text → 3D"), (1usize, "Image → 3D")] {
                                         let active = app.ui.d3_input_mode == idx;
-                                        let fg = if active { preset.accent_color() } else { theme::TEXT_MUTED() };
+                                        let fg = if active { theme::PURPLE() } else { theme::TEXT_MUTED() };
                                         let g = ui.painter().layout_no_wrap(lbl.to_string(), theme::ui_font(12.0), fg);
                                         let tw = g.size().x + 12.0;
                                         let r = Rect::from_min_size(egui::pos2(tx, tr.top()), egui::vec2(tw, tr.height()));
@@ -3119,26 +3284,12 @@ fn render_3d_studio(app: &mut AppState, ui: &mut Ui) {
                                     ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-                                        let gen_chat_btn = ui.add(
-                                            egui::Button::new(
-                                                RichText::new("Generate 3D in Chat")
-                                                    .font(theme::ui_font(12.5))
-                                                    .strong()
-                                                    .color(theme::ACCENT_PILL_TEXT()),
-                                            )
-                                            .fill(preset.accent_color())
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(10))
-                                            .min_size(egui::vec2(192.0, 40.0)),
-                                        );
-                                        if gen_chat_btn.hovered() {
-                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        }
-                                        ui.painter().rect_stroke(
-                                            gen_chat_btn.rect.translate(egui::vec2(0.0, 2.0)),
-                                            CornerRadius::same(10),
-                                            Stroke::new(1.8_f32, preset.accent_color().gamma_multiply(0.28)),
-                                            egui::StrokeKind::Outside,
+                                        let gen_chat_btn = studio_primary_btn(
+                                            ui,
+                                            Icon::Cube,
+                                            "Generate 3D in Chat",
+                                            preset.accent_color(),
+                                            egui::vec2(198.0, 40.0),
                                         );
                                         if gen_chat_btn.on_hover_text("Uses your local LLM to write a self-contained Three.js HTML 3D scene").clicked() {
                                             let desc = if app.ui.d3_prompt.trim().is_empty() {
@@ -3154,16 +3305,12 @@ fn render_3d_studio(app: &mut AppState, ui: &mut Ui) {
                                             app.ui.viewing_hf_repo = false;
                                         }
 
-                                        let mesh_btn = ui.add(
-                                            egui::Button::new(RichText::new("Send to Mesh Server").font(theme::ui_font(11.5)).color(theme::TEXT_PRIMARY()))
-                                                .fill(theme::GLASS_FILL_STRONG())
-                                                .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
-                                                .corner_radius(CornerRadius::same(10))
-                                                .min_size(egui::vec2(176.0, 40.0)),
+                                        let mesh_btn = studio_secondary_btn(
+                                            ui,
+                                            Icon::ExternalLink,
+                                            "Send to Mesh Server",
+                                            egui::vec2(182.0, 40.0),
                                         );
-                                        if mesh_btn.hovered() {
-                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        }
                                         if mesh_btn.clicked() {
                                             app.ui.d3_notice = format!(
                                                 "Ready once a mesh server (TRELLIS / Hunyuan3D / TripoSR) listens at {}. Use \"Generate 3D in Chat\" for instant playable Three.js.",
@@ -3235,7 +3382,7 @@ fn render_models_center(app: &mut AppState, ui: &mut Ui) {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    draw_icon(ui, Icon::Folder, 12.5, preset.accent_color());
+                                    draw_icon(ui, Icon::Folder, 12.5, theme::PURPLE());
                                     ui.label(
                                         RichText::new("Download folder:")
                                             .font(theme::ui_font(10.5))
@@ -3253,7 +3400,7 @@ fn render_models_center(app: &mut AppState, ui: &mut Ui) {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
                                             .add(
-                                                egui::Button::new(RichText::new("Change…").font(theme::ui_font(10.5)).color(preset.accent_color()))
+                                                egui::Button::new(RichText::new("Change…").font(theme::ui_font(10.5)).color(theme::PURPLE()))
                                                     .fill(theme::GLASS_FILL_STRONG())
                                                     .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
                                                     .corner_radius(CornerRadius::same(7)),
@@ -3284,7 +3431,7 @@ fn render_models_center(app: &mut AppState, ui: &mut Ui) {
                             (false, format!("Downloaded ({local_count})")),
                         ] {
                             let active = app.ui.models_browse_tab == is_browse;
-                            let fg = if active { preset.accent_color() } else { theme::TEXT_MUTED() };
+                            let fg = if active { theme::PURPLE() } else { theme::TEXT_MUTED() };
                             let g = ui.painter().layout_no_wrap(lbl, theme::ui_font(12.5), fg);
                             let tw = g.size().x + 12.0;
                             let rect = Rect::from_min_size(egui::pos2(x, tr.top()), egui::vec2(tw, tr.height()));
@@ -3726,7 +3873,7 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                                             }
                                         });
                                         setting_divider(ui);
-                                        setting_row(ui, "CPU threads", "Worker threads used for CPU attention & MoE routing.", |ui| {
+                                        setting_row(ui, "CPU threads", "Match physical CPU cores (6 on Ryzen 5 4600H); too many threads stalls decode.", |ui| {
                                             if ui.add(egui::Slider::new(&mut app.hub.cfg_threads, 1..=32).fixed_decimals(0)).changed() {
                                                 app.settings.set("hub.cfg_threads", app.hub.cfg_threads.to_string());
                                             }
@@ -5442,42 +5589,105 @@ fn render_floating_overlays(app: &mut AppState, ctx: &egui::Context) {
 }
 
 fn pill_select(ui: &mut Ui, label: &str, active: bool, preset: theme::ThemePreset, on_click: impl FnOnce()) {
-    let fill = if active {
-        preset.accent_color()
+    let accent = preset.accent_color();
+    let bright = theme::PURPLE();
+    let (fill, fg, stroke) = if active {
+        (
+            accent.gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }),
+            bright,
+            Stroke::new(1.0_f32, bright.gamma_multiply(if theme::is_light() { 0.65 } else { 0.80 })),
+        )
     } else {
-        theme::GLASS_FILL_STRONG()
-    };
-    let fg = if active {
-        theme::ACCENT_PILL_TEXT()
-    } else {
-        theme::TEXT_BODY()
-    };
-    let stroke = if active {
-        Stroke::new(0.8_f32, preset.accent_color())
-    } else {
-        Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT())
+        (
+            theme::GLASS_FILL_STRONG(),
+            theme::TEXT_BODY(),
+            Stroke::new(0.7_f32, theme::GLASS_BORDER()),
+        )
     };
     let resp = ui.add(
         egui::Button::new(RichText::new(label).font(theme::ui_font(10.8)).color(fg))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(9))
+            .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(0.0, 28.0)),
     );
-    if active {
-        ui.painter().rect_stroke(
-            resp.rect.translate(egui::vec2(0.0, 1.0)),
-            CornerRadius::same(9),
-            Stroke::new(1.5_f32, preset.accent_color().gamma_multiply(0.24)),
-            egui::StrokeKind::Outside,
-        );
-    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if !active {
+            ui.painter().rect_stroke(
+                resp.rect,
+                CornerRadius::same(8),
+                Stroke::new(0.9_f32, theme::GLASS_BORDER_BRIGHT()),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
     if resp.clicked() {
         on_click();
     }
+}
+
+/// Custom elevated primary action button with icon, specular top edge, and soft glow.
+fn studio_primary_btn(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    accent: Color32,
+    min_size: egui::Vec2,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let (rect, resp) = ui.allocate_exact_size(min_size, Sense::click());
+    let hov = ctx.animate_bool_with_time(ui.id().with(("st_pri", label)), resp.hovered(), 0.11);
+    let base_fill = if theme::is_light() {
+        lerp_color(accent, Color32::from_rgb(0x06, 0x5F, 0x46), hov * 0.25)
+    } else {
+        lerp_color(theme::PURPLE(), Color32::from_rgb(0x6E, 0xE7, 0xB7), hov * 0.30)
+    };
+    let fg = if theme::is_light() { Color32::WHITE } else { Color32::from_rgb(0x05, 0x26, 0x1A) };
+    let p = ui.painter();
+    p.rect_filled(rect.translate(egui::vec2(0.0, 2.0)), CornerRadius::same(11), base_fill.gamma_multiply(0.24 + 0.12 * hov));
+    p.rect_filled(rect, CornerRadius::same(11), base_fill);
+    p.line_segment(
+        [egui::pos2(rect.left() + 12.0, rect.top() + 0.9), egui::pos2(rect.right() - 12.0, rect.top() + 0.9)],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if theme::is_light() { 95 } else { 150 })),
+    );
+    let g = p.layout_no_wrap(label.to_string(), theme::ui_font(12.2), fg);
+    let total_w = 14.0 + 7.0 + g.size().x;
+    let sx = rect.center().x - total_w * 0.5;
+    paint_icon(p, Rect::from_center_size(egui::pos2(sx + 7.0, rect.center().y), egui::vec2(14.0, 14.0)), icon, fg);
+    p.galley(egui::pos2(sx + 21.0, rect.center().y - g.size().y * 0.5), g, fg);
+    if resp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Custom translucent secondary button with icon and hairline hover lift.
+fn studio_secondary_btn(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    min_size: egui::Vec2,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let (rect, resp) = ui.allocate_exact_size(min_size, Sense::click());
+    let hov = ctx.animate_bool_with_time(ui.id().with(("st_sec", label)), resp.hovered(), 0.11);
+    let fill = lerp_color(theme::GLASS_FILL_STRONG(), theme::GLASS_FILL_HOVER(), hov);
+    let stroke = lerp_color(theme::GLASS_BORDER_BRIGHT(), theme::PURPLE().gamma_multiply(0.65), hov);
+    let fg = lerp_color(theme::TEXT_BODY(), theme::TEXT_PRIMARY(), hov);
+    let ic_col = lerp_color(theme::TEXT_MUTED(), theme::PURPLE(), hov);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(11), fill);
+    p.rect_stroke(rect, CornerRadius::same(11), Stroke::new(0.85_f32, stroke), egui::StrokeKind::Inside);
+    let g = p.layout_no_wrap(label.to_string(), theme::ui_font(11.5), fg);
+    let total_w = 13.5 + 7.0 + g.size().x;
+    let sx = rect.center().x - total_w * 0.5;
+    paint_icon(p, Rect::from_center_size(egui::pos2(sx + 6.75, rect.center().y), egui::vec2(13.5, 13.5)), icon, ic_col);
+    p.galley(egui::pos2(sx + 20.5, rect.center().y - g.size().y * 0.5), g, fg);
+    if resp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 #[cfg(test)]

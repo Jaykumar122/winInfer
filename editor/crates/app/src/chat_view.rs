@@ -229,9 +229,41 @@ enum UiAction {
     CopyText(String),
 }
 
+fn history_signature(history: &[ChatEntry]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let n = history.len();
+    n.hash(&mut h);
+    for (i, e) in history.iter().enumerate() {
+        e.role.hash(&mut h);
+        let bytes = e.content.as_bytes();
+        bytes.len().hash(&mut h);
+        if i + 2 >= n || bytes.len() <= 128 {
+            bytes.hash(&mut h);
+        } else {
+            bytes[..64].hash(&mut h);
+            bytes[bytes.len() - 64..].hash(&mut h);
+        }
+        e.finish_reason.hash(&mut h);
+        if let Some(st) = &e.stats {
+            st.completion_tokens.hash(&mut h);
+            st.decode_tok_s.to_bits().hash(&mut h);
+            st.truncated_by_context.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Draws the whole conversation (no scroll area; the caller owns scrolling).
 pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
-    let turns = build_turns(&app.chat_history);
+    let sig = history_signature(&app.chat_history);
+    if app.turns_cache_sig != Some(sig) {
+        app.turns_cache = build_turns(&app.chat_history);
+        app.turns_cache_sig = Some(sig);
+    }
     let busy = working_label(app).is_some();
     let streaming = app.active_stream_rx.is_some();
     let waiting_approval = app.permission.is_some();
@@ -244,8 +276,8 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
         String::new()
     };
     let mut action: Option<UiAction> = None;
-    let n = turns.len();
-    for (ti, turn) in turns.iter().enumerate() {
+    let n = app.turns_cache.len();
+    for (ti, turn) in app.turns_cache.iter().enumerate() {
         let is_last = ti + 1 == n;
         match turn {
             Turn::User { history_idx, text } => {
@@ -321,40 +353,81 @@ struct TurnCtx {
 }
 
 fn user_message(ui: &mut Ui, turn_idx: usize, text: &str, can_edit: bool, action: &mut Option<UiAction>) {
-    let max_w = (ui.available_width() * 0.78).max(200.0);
+    let content_w = (ui.available_width() - 16.0).max(200.0);
+    let pad_x = 15.0_f32;
+    let pad_y = 9.0_f32;
+    let max_text_w = (content_w * 0.74 - pad_x * 2.0).max(120.0);
+    let galley = ui.painter().layout(
+        text.to_string(),
+        theme::ui_font(13.0),
+        theme::TEXT_PRIMARY(),
+        max_text_w,
+    );
+    let bubble_w = (galley.size().x + pad_x * 2.0).clamp(44.0, content_w * 0.78);
+    let bubble_h = (galley.size().y + pad_y * 2.0).max(36.0);
+    let left_pad = (content_w - bubble_w).max(0.0);
+
+    let (fill, stroke) = if theme::is_light() {
+        (Color32::from_rgb(0xEC, 0xF7, 0xF2), Color32::from_rgb(0xC6, 0xE6, 0xD8))
+    } else {
+        (theme::GLASS_FILL_SELECTED(), theme::PURPLE().gamma_multiply(0.32))
+    };
+
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        let fr = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            egui::Frame::new()
-                .fill(theme::GLASS_FILL_STRONG())
-                .stroke(Stroke::new(0.8_f32, theme::GLASS_BORDER_BRIGHT()))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.set_max_width(max_w);
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(text)
-                                    .font(theme::ui_font(13.0))
-                                    .color(theme::TEXT_PRIMARY()),
-                            )
-                            .wrap(),
-                        );
-                    });
-                });
+        // Exact-sized right-aligned bubble (never stretches vertically in ScrollArea!)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(left_pad);
+            let (rect, _resp) = ui.allocate_exact_size(egui::vec2(bubble_w, bubble_h), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(
+                rect.translate(egui::vec2(0.0, 1.5)),
+                CornerRadius::same(14),
+                theme::shadow_soft().gamma_multiply(0.45),
+            );
+            p.rect_filled(rect, CornerRadius::same(14), fill);
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(14),
+                Stroke::new(0.85_f32, stroke),
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(rect.left() + 12.0, rect.top() + 0.8),
+                    egui::pos2(rect.right() - 12.0, rect.top() + 0.8),
+                ],
+                Stroke::new(0.75_f32, theme::specular_top()),
+            );
+            p.galley(egui::pos2(rect.left() + pad_x, rect.top() + pad_y), galley, theme::TEXT_PRIMARY());
         });
-        let _ = fr;
-        // Subtle right-aligned Edit & Copy action strip (Antigravity style!)
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+
+        // Compact right-aligned Copy & Edit action strip tucked directly under the bubble
+        let actions_w = if can_edit { 84.0_f32 } else { 44.0_f32 };
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space((content_w - actions_w).max(0.0));
+            let cp = ui.add(
+                egui::Button::new(RichText::new("Copy").font(theme::ui_font(10.0)).color(theme::TEXT_MUTED()))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(38.0, 18.0)),
+            );
+            if cp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if cp.on_hover_text("Copy message text").clicked() {
+                *action = Some(UiAction::CopyText(text.to_string()));
+            }
             if can_edit {
                 let ed = ui.add(
-                    egui::Button::new(RichText::new("Edit").font(theme::ui_font(9.8)).color(theme::TEXT_MUTED()))
+                    egui::Button::new(RichText::new("Edit").font(theme::ui_font(10.0)).color(theme::TEXT_MUTED()))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6))
-                        .min_size(egui::vec2(0.0, 18.0)),
+                        .min_size(egui::vec2(34.0, 18.0)),
                 );
                 if ed.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -365,19 +438,6 @@ fn user_message(ui: &mut Ui, turn_idx: usize, text: &str, can_edit: bool, action
                         text: text.to_string(),
                     });
                 }
-            }
-            let cp = ui.add(
-                egui::Button::new(RichText::new("Copy").font(theme::ui_font(9.8)).color(theme::TEXT_MUTED()))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(6))
-                    .min_size(egui::vec2(0.0, 18.0)),
-            );
-            if cp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if cp.on_hover_text("Copy message text").clicked() {
-                *action = Some(UiAction::CopyText(text.to_string()));
             }
         });
     });
@@ -390,13 +450,14 @@ fn user_message_editor(
     accent: Color32,
     action: &mut Option<UiAction>,
 ) {
+    let content_w = (ui.available_width() - 16.0).max(200.0);
     egui::Frame::new()
         .fill(theme::GLASS_FILL())
         .stroke(Stroke::new(1.1_f32, accent.gamma_multiply(0.75)))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((content_w - 28.0).max(160.0));
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add(
                 egui::TextEdit::multiline(text)
@@ -406,8 +467,23 @@ fn user_message_editor(
                     .desired_width(f32::INFINITY)
                     .text_color(theme::TEXT_PRIMARY()),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let inner_w = ui.available_width();
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space((inner_w - 172.0).max(0.0));
+                let cancel_btn = ui.add(
+                    egui::Button::new(RichText::new("Cancel").font(theme::ui_font(11.0)).color(theme::TEXT_BODY()))
+                        .fill(theme::GLASS_FILL_STRONG())
+                        .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(68.0, 28.0)),
+                );
+                if cancel_btn.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if cancel_btn.clicked() {
+                    *action = Some(UiAction::CancelEdit);
+                }
                 let save_btn = ui.add(
                     egui::Button::new(RichText::new("Save & Send").font(theme::ui_font(11.0)).strong().color(theme::ACCENT_PILL_TEXT()))
                         .fill(accent)
@@ -423,19 +499,6 @@ fn user_message_editor(
                         history_idx,
                         text: text.clone(),
                     });
-                }
-                let cancel_btn = ui.add(
-                    egui::Button::new(RichText::new("Cancel").font(theme::ui_font(11.0)).color(theme::TEXT_BODY()))
-                        .fill(theme::GLASS_FILL_STRONG())
-                        .stroke(Stroke::new(0.7_f32, theme::GLASS_BORDER_BRIGHT()))
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(egui::vec2(68.0, 28.0)),
-                );
-                if cancel_btn.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if cancel_btn.clicked() {
-                    *action = Some(UiAction::CancelEdit);
                 }
             });
         });

@@ -598,8 +598,17 @@ pub fn icon_button(
     resp
 }
 
-/// Generates the 64x64 RGBA window/taskbar icon matching the two-tone folded purple "W" logo.
+/// Generates the 64x64 RGBA window/taskbar icon matching the active theme colors.
 pub fn app_icon_data() -> egui::IconData {
+    app_icon_data_themed(
+        Color32::from_rgb(0x34, 0xD3, 0x99),
+        Color32::from_rgb(0x04, 0x78, 0x57),
+        false,
+    )
+}
+
+/// Generates a 64x64 RGBA rounded-badge taskbar/title-bar icon tinted with the given logo colors.
+pub fn app_icon_data_themed(front: Color32, back: Color32, light_bg: bool) -> egui::IconData {
     const N: usize = 64;
     let mut rgba = vec![0u8; N * N * 4];
 
@@ -622,6 +631,9 @@ pub fn app_icon_data() -> egui::IconData {
         ox * ox + oy * oy <= r * r
     };
 
+    let fc = [front.r() as f32, front.g() as f32, front.b() as f32];
+    let bc = [back.r() as f32, back.g() as f32, back.b() as f32];
+
     for y in 0..N {
         for x in 0..N {
             let mut acc = [0.0f32; 4];
@@ -639,15 +651,18 @@ pub fn app_icon_data() -> egui::IconData {
                     let col: [f32; 3] = if in_quad(lx, ly, (0.02, 0.06), (0.18, 0.06), (0.37, 0.94), (0.22, 0.94))
                         || in_quad(lx, ly, (0.44, 0.06), (0.59, 0.06), (0.78, 0.94), (0.63, 0.94))
                     {
-                        [0xA7 as f32, 0x8B as f32, 0xFF as f32] // bright lavender front
+                        fc
                     } else if in_quad(lx, ly, (0.22, 0.94), (0.37, 0.94), (0.62, 0.06), (0.47, 0.06))
                         || in_quad(lx, ly, (0.63, 0.94), (0.78, 0.94), (0.98, 0.06), (0.83, 0.06))
                     {
-                        [0x76 as f32, 0x52 as f32, 0xF5 as f32] // deep violet back
+                        bc
                     } else {
-                        // Subtle twilight gradient badge background
                         let t = py.clamp(0.0, 1.0);
-                        [20.0 + 14.0 * (1.0 - t), 22.0 + 10.0 * (1.0 - t), 44.0 + 22.0 * (1.0 - t)]
+                        if light_bg {
+                            [244.0 + 11.0 * (1.0 - t), 246.0 + 9.0 * (1.0 - t), 248.0 + 7.0 * (1.0 - t)]
+                        } else {
+                            [20.0 + 12.0 * (1.0 - t), 24.0 + 12.0 * (1.0 - t), 31.0 + 12.0 * (1.0 - t)]
+                        }
                     };
                     acc[0] += col[0];
                     acc[1] += col[1];

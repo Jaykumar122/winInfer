@@ -177,6 +177,12 @@ pub struct HubState {
     pub cfg_max_seq: u32,
     pub cfg_cuda: bool,
     pub cfg_speed: u8, // 0=Exact(top-8), 1=Bal(top-6), 2=Turbo(top-5), 3=Ultra(top-4)
+    pub cfg_temperature: f32,
+    pub cfg_repeat_penalty: f32,
+    pub cfg_presence_penalty: f32,
+    pub cfg_repeat_last_n: u32,
+    pub cfg_sampling_dirty: bool,
+    pub cfg_hw_dirty: bool,
     pub models_dir: String,
     pub busy: bool,
     tx: Sender<HubMsg>,
@@ -232,6 +238,28 @@ impl HubState {
             cfg_max_seq: 32768,
             cfg_cuda: true,
             cfg_speed: 2, // Default Turbo (uniform top-5): ~18.3 tok/s code, ~14.2 tok/s prose @ 16k ctx
+            cfg_temperature: crate::settings::Settings::load()
+                .get("hub.cfg_temperature")
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.clamp(0.0, 1.5))
+                .unwrap_or(0.0),
+            cfg_repeat_penalty: crate::settings::Settings::load()
+                .get("hub.cfg_repeat_penalty")
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.clamp(1.0, 1.5))
+                .unwrap_or(1.05),
+            cfg_presence_penalty: crate::settings::Settings::load()
+                .get("hub.cfg_presence_penalty")
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            cfg_repeat_last_n: crate::settings::Settings::load()
+                .get("hub.cfg_repeat_last_n")
+                .and_then(|v| v.parse::<u32>().ok())
+                .map(|v| v.clamp(0, 512))
+                .unwrap_or(64),
+            cfg_sampling_dirty: false,
+            cfg_hw_dirty: false,
             models_dir: crate::settings::Settings::load()
                 .get("hub.models_dir")
                 .map(str::to_string)
@@ -1232,15 +1260,19 @@ pub fn render_backend_popover(hub: &mut HubState, ctx: &egui::Context, preset: T
                             let sel = hub.cfg_threads == t;
                             if ui.selectable_label(sel, format!("{t}")).clicked() {
                                 hub.cfg_threads = t;
+                                hub.cfg_hw_dirty = true;
                             }
                         }
-                        ui.checkbox(&mut hub.cfg_cuda, "CUDA");
+                        if ui.checkbox(&mut hub.cfg_cuda, "CUDA").changed() {
+                            hub.cfg_hw_dirty = true;
+                        }
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("MoE:").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
                         for (idx, lbl) in [(0u8, "Exact"), (1u8, "Bal"), (2u8, "Turbo"), (3u8, "Ultra")] {
                             if ui.selectable_label(hub.cfg_speed == idx, lbl).clicked() {
                                 hub.cfg_speed = idx;
+                                hub.cfg_hw_dirty = true;
                             }
                         }
                     });
@@ -1285,43 +1317,159 @@ pub enum HfModality {
     Model3d,
 }
 
-fn model_brand_badge(id: &str) -> (Color32, &'static str) {
+#[derive(Clone, Copy)]
+enum BrandKind {
+    Qwen,
+    DeepSeek,
+    Llama,
+    Mistral,
+    Gemma,
+    HuggingFace,
+    Image,
+    Video,
+    Model3d,
+    Unsloth,
+    DefaultAi,
+}
+
+fn model_brand_badge(id: &str) -> (Color32, BrandKind, &'static str) {
     let l = id.to_ascii_lowercase();
     if l.contains("qwen") {
-        (Color32::from_rgb(0x04, 0x78, 0x57), "Q")
+        (Color32::from_rgb(0x10, 0xB9, 0x81), BrandKind::Qwen, "Q")
     } else if l.contains("deepseek") {
-        (Color32::from_rgb(0x0F, 0x76, 0x6E), "D")
+        (Color32::from_rgb(0x0E, 0xA5, 0xE9), BrandKind::DeepSeek, "D")
     } else if l.contains("llama") || l.contains("meta") {
-        (Color32::from_rgb(0x3F, 0x3F, 0x46), "L")
+        (Color32::from_rgb(0x3B, 0x82, 0xF6), BrandKind::Llama, "L")
+    } else if l.contains("mistral") || l.contains("mixtral") {
+        (Color32::from_rgb(0xF9, 0x73, 0x16), BrandKind::Mistral, "M")
+    } else if l.contains("gemma") || l.contains("google") {
+        (Color32::from_rgb(0x63, 0x66, 0xF1), BrandKind::Gemma, "G")
     } else if l.contains("smol") || l.contains("hugging") {
-        (Color32::from_rgb(0xD9, 0x77, 0x06), "S")
+        (Color32::from_rgb(0xEA, 0xB3, 0x08), BrandKind::HuggingFace, "HF")
     } else if l.contains("flux") || l.contains("diffusion") || l.contains("sdxl") || l.contains("sd") {
-        (Color32::from_rgb(0x9F, 0x12, 0x39), "SD")
+        (Color32::from_rgb(0xEC, 0x48, 0x99), BrandKind::Image, "SD")
     } else if l.contains("hunyuan") || l.contains("trellis") || l.contains("tripo") || l.contains("3d") {
-        (Color32::from_rgb(0x05, 0x96, 0x69), "3D")
+        (Color32::from_rgb(0x14, 0xB8, 0xA6), BrandKind::Model3d, "3D")
     } else if l.contains("wan") || l.contains("ltx") || l.contains("video") {
-        (Color32::from_rgb(0xBE, 0x12, 0x3C), "V")
+        (Color32::from_rgb(0xF4, 0x3F, 0x5E), BrandKind::Video, "V")
+    } else if l.contains("unsloth") {
+        (Color32::from_rgb(0x22, 0xC5, 0x5E), BrandKind::Unsloth, "U")
     } else {
-        (Color32::from_rgb(0x04, 0x78, 0x57), "M")
+        (Color32::from_rgb(0x10, 0xB9, 0x81), BrandKind::DefaultAi, "AI")
     }
 }
 
 fn paint_org_avatar(painter: &egui::Painter, rect: Rect, id: &str) {
-    let (col, badge) = model_brand_badge(id);
-    painter.rect_filled(rect, CornerRadius::same(8), col.gamma_multiply(0.14));
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(0.6_f32, col.gamma_multiply(0.28)),
-        egui::StrokeKind::Inside,
+    let (col, kind, fallback) = model_brand_badge(id);
+    let r = (rect.width() * 0.26).clamp(6.0, 12.0) as u8;
+    // Vivid solid badge so every AI logo pops clearly in both Light and Dark modes
+    painter.rect_filled(rect, CornerRadius::same(r), col);
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + r as f32 * 0.7, rect.top() + 1.0),
+            egui::pos2(rect.right() - r as f32 * 0.7, rect.top() + 1.0),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
     );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        badge,
-        theme::ui_font(if badge.len() > 1 { 9.5 } else { 11.5 }),
-        col,
-    );
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) * 0.30;
+    let white = Color32::WHITE;
+    match kind {
+        BrandKind::Qwen => {
+            // Crisp hexagonal diamond spark emblem (Qwen identity)
+            let pts: Vec<egui::Pos2> = (0..6)
+                .map(|i| {
+                    let a = (i as f32) * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
+                    c + egui::vec2(a.cos() * s, a.sin() * s)
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(255, 255, 255, 42), Stroke::new(1.6_f32, white)));
+            painter.circle_filled(c, s * 0.36, white);
+        }
+        BrandKind::DeepSeek => {
+            // Stylized ocean wave arc + eye dot
+            painter.circle_stroke(c + egui::vec2(0.0, s * 0.1), s * 0.78, Stroke::new(1.7_f32, white));
+            painter.circle_filled(c + egui::vec2(s * 0.32, -s * 0.12), s * 0.20, white);
+            painter.line_segment([c + egui::vec2(-s * 0.55, s * 0.35), c + egui::vec2(s * 0.45, s * 0.15)], Stroke::new(1.6_f32, white));
+        }
+        BrandKind::Llama => {
+            // Meta-style twin infinity rings
+            let d = s * 0.44;
+            painter.circle_stroke(c - egui::vec2(d, 0.0), s * 0.44, Stroke::new(1.7_f32, white));
+            painter.circle_stroke(c + egui::vec2(d, 0.0), s * 0.44, Stroke::new(1.7_f32, white));
+        }
+        BrandKind::Mistral => {
+            // Iconic stepped 3-column M mark
+            let bw = s * 0.42;
+            painter.rect_filled(Rect::from_center_size(c + egui::vec2(-s * 0.52, 0.0), egui::vec2(bw, s * 1.45)), CornerRadius::same(1), white);
+            painter.rect_filled(Rect::from_center_size(c + egui::vec2(0.0, s * 0.18), egui::vec2(bw, s * 1.05)), CornerRadius::same(1), white);
+            painter.rect_filled(Rect::from_center_size(c + egui::vec2(s * 0.52, 0.0), egui::vec2(bw, s * 1.45)), CornerRadius::same(1), white);
+        }
+        BrandKind::Gemma => {
+            // 4-point Gemini/Gemma sparkle star
+            let pts = vec![
+                c + egui::vec2(0.0, -s * 1.05),
+                c + egui::vec2(s * 0.30, -s * 0.30),
+                c + egui::vec2(s * 1.05, 0.0),
+                c + egui::vec2(s * 0.30, s * 0.30),
+                c + egui::vec2(0.0, s * 1.05),
+                c + egui::vec2(-s * 0.30, s * 0.30),
+                c + egui::vec2(-s * 1.05, 0.0),
+                c + egui::vec2(-s * 0.30, -s * 0.30),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, white, Stroke::NONE));
+        }
+        BrandKind::HuggingFace => {
+            // Smiling Hugging Face badge emblem
+            let dark = Color32::from_rgb(0x42, 0x20, 0x06);
+            painter.circle_filled(c + egui::vec2(-s * 0.36, -s * 0.18), s * 0.15, dark);
+            painter.circle_filled(c + egui::vec2(s * 0.36, -s * 0.18), s * 0.15, dark);
+            painter.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-s * 0.48, s * 0.22),
+                    c + egui::vec2(0.0, s * 0.62),
+                    c + egui::vec2(s * 0.48, s * 0.22),
+                ],
+                Stroke::new(1.7_f32, dark),
+            ));
+        }
+        BrandKind::Image => {
+            // Framed mountain/sun image icon
+            let fr = Rect::from_center_size(c, egui::vec2(s * 1.75, s * 1.45));
+            painter.rect_stroke(fr, CornerRadius::same(2), Stroke::new(1.5_f32, white), egui::StrokeKind::Inside);
+            painter.circle_filled(fr.min + egui::vec2(fr.width() * 0.30, fr.height() * 0.34), s * 0.20, white);
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(fr.left() + 2.0, fr.bottom() - 2.0),
+                    egui::pos2(fr.center().x, fr.top() + fr.height() * 0.42),
+                    egui::pos2(fr.right() - 2.0, fr.bottom() - 2.0),
+                ],
+                Stroke::new(1.5_f32, white),
+            ));
+        }
+        BrandKind::Video => {
+            // Crisp play triangle
+            let pts = vec![
+                c + egui::vec2(-s * 0.45, -s * 0.68),
+                c + egui::vec2(s * 0.72, 0.0),
+                c + egui::vec2(-s * 0.45, s * 0.68),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, white, Stroke::NONE));
+        }
+        BrandKind::Model3d => {
+            // Isometric 3D cube wireframe
+            let top = vec![c + egui::vec2(0.0, -s * 0.92), c + egui::vec2(s * 0.85, -s * 0.44), c, c + egui::vec2(-s * 0.85, -s * 0.44)];
+            painter.add(egui::Shape::convex_polygon(top, Color32::from_rgba_unmultiplied(255, 255, 255, 90), Stroke::new(1.3_f32, white)));
+            let left = vec![c + egui::vec2(-s * 0.85, -s * 0.44), c, c + egui::vec2(0.0, s * 0.92), c + egui::vec2(-s * 0.85, s * 0.44)];
+            painter.add(egui::Shape::convex_polygon(left, Color32::from_rgba_unmultiplied(255, 255, 255, 40), Stroke::new(1.3_f32, white)));
+            let right = vec![c, c + egui::vec2(s * 0.85, -s * 0.44), c + egui::vec2(s * 0.85, s * 0.44), c + egui::vec2(0.0, s * 0.92)];
+            painter.add(egui::Shape::convex_polygon(right, Color32::from_rgba_unmultiplied(255, 255, 255, 160), Stroke::new(1.3_f32, white)));
+        }
+        BrandKind::Unsloth | BrandKind::DefaultAi => {
+            let font_sz = (rect.height() * 0.38).clamp(9.0, 15.0);
+            painter.text(c, egui::Align2::CENTER_CENTER, fallback, theme::ui_font(font_sz), white);
+        }
+    }
 }
 
 /// Renders the Model Library browse list (one clean full-width row per model — never clips).
@@ -1411,7 +1559,7 @@ pub fn render_center_browse_grid(
     }
 
     if hub.hf_searching {
-        ui.ctx().request_repaint_after(Duration::from_millis(60));
+        ui.ctx().request_repaint_after(Duration::from_millis(80));
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(16.0).color(preset.accent_color()));
@@ -1543,9 +1691,14 @@ pub fn render_center_browse_grid(
             ui.painter().rect_stroke(
                 card.response.rect,
                 CornerRadius::same(13),
-                Stroke::new(1.0_f32, preset.accent_color().gamma_multiply(0.55)),
+                Stroke::new(1.0_f32, theme::PURPLE().gamma_multiply(0.55)),
                 egui::StrokeKind::Inside,
             );
+            let bar = Rect::from_min_size(
+                egui::pos2(card.response.rect.left() + 1.0, card.response.rect.top() + 12.0),
+                egui::vec2(3.0, (card.response.rect.height() - 24.0).max(16.0)),
+            );
+            ui.painter().rect_filled(bar, CornerRadius::same(2), theme::PURPLE());
         }
     }
 }
@@ -1565,6 +1718,19 @@ pub fn render_hf_left_sidebar(
 
     let mut trigger_search = false;
     ui.spacing_mut().item_spacing.y = 6.0;
+
+    // Hugging Face Hub brand badge header
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (hf_r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
+        paint_org_avatar(ui.painter(), hf_r, "huggingface/hub");
+        ui.label(
+            RichText::new("Hugging Face Hub")
+                .font(theme::ui_font(11.5))
+                .strong()
+                .color(theme::TEXT_PRIMARY()),
+        );
+    });
 
     // Minimal search bar (recessed fill, whisper hairline, crisp action pill)
     egui::Frame::new()
@@ -1701,7 +1867,7 @@ pub fn render_hf_left_sidebar(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             if hub.hf_searching {
-                ui.ctx().request_repaint_after(Duration::from_millis(60));
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(11.0).color(preset.purple_color()));
                     ui.label(RichText::new("Searching Hugging Face…").font(theme::ui_font(11.0)).color(theme::TEXT_MUTED()));
@@ -1775,11 +1941,17 @@ pub fn render_hf_left_sidebar(
                         });
                     });
                 let resp = card.response.interact(Sense::click());
-                if !is_sel && resp.hovered() {
+                if is_sel {
+                    let bar = Rect::from_min_size(
+                        egui::pos2(card.response.rect.left() + 1.0, card.response.rect.top() + 9.0),
+                        egui::vec2(3.0, (card.response.rect.height() - 18.0).max(12.0)),
+                    );
+                    ui.painter().rect_filled(bar, CornerRadius::same(2), theme::PURPLE());
+                } else if resp.hovered() {
                     ui.painter().rect_filled(
                         card.response.rect,
                         CornerRadius::same(10),
-                        theme::GLASS_FILL_HOVER().gamma_multiply(0.70),
+                        theme::GLASS_FILL_HOVER().gamma_multiply(0.75),
                     );
                 }
                 if resp.hovered() {
@@ -2110,7 +2282,7 @@ fn render_top_bar(
                             });
                         });
                     if loading {
-                        ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        ui.ctx().request_repaint_after(Duration::from_millis(80));
                     }
                 });
             });
@@ -2417,7 +2589,7 @@ fn render_result_list_pane(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if hub.hf_searching {
-                        ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        ui.ctx().request_repaint_after(Duration::from_millis(80));
                         ui.add_space(16.0);
                         ui.vertical_centered(|ui| {
                             ui.label(
@@ -2584,7 +2756,7 @@ fn render_repo_detail_pane(
             ui.set_min_height((pane_h - 28.0).max(160.0));
 
             if let Some(ref loading_id) = hub.hf_loading_repo {
-                ui.ctx().request_repaint_after(Duration::from_millis(60));
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
                     draw_icon(ui, Icon::Cpu, 28.0, preset.purple_color());
@@ -2649,8 +2821,10 @@ fn render_repo_detail_pane(
                             ui.set_width(ui.available_width());
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
-                                // Top meta + action buttons
+                                // Top meta + brand logo + action buttons
                                 ui.horizontal(|ui| {
+                                    let (logo_r, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                                    paint_org_avatar(ui.painter(), logo_r, &detail.id);
                                     if !publisher.is_empty() {
                                         chip(ui, publisher, preset.purple_color());
                                     }
@@ -3211,7 +3385,7 @@ fn hub_hero(
                 let mut ic = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(orb.center(), egui::vec2(22.0, 22.0))));
                 draw_icon(&mut ic, Icon::Cpu, 22.0, dot);
                 if loading {
-                    ui.ctx().request_repaint_after(Duration::from_millis(40));
+                    ui.ctx().request_repaint_after(Duration::from_millis(80));
                 }
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -3399,6 +3573,7 @@ fn hub_performance(hub: &mut HubState, ui: &mut Ui, preset: ThemePreset) {
             }
             if resp.on_hover_text("MoE experts used per token: fewer = faster, slightly less accurate").clicked() {
                 hub.cfg_speed = idx;
+                hub.cfg_hw_dirty = true;
             }
         }
     });
@@ -3416,13 +3591,18 @@ fn hub_performance(hub: &mut HubState, ui: &mut Ui, preset: ThemePreset) {
                 for (v, l) in [(4096u32, "4k"), (8192, "8k"), (16384, "16k"), (32768, "32k"), (65536, "64k"), (131072, "128k")] {
                     if hub_seg_pill(ui, l, hub.cfg_max_seq == v, preset).clicked() {
                         hub.cfg_max_seq = v;
+                        hub.cfg_hw_dirty = true;
                     }
                 }
                 ui.add_space(10.0);
                 ui.label(RichText::new("CPU threads").font(theme::ui_font(10.5)).color(theme::TEXT_DIM()));
                 for t in [4u32, 6, 8, 12] {
-                    if hub_seg_pill(ui, &t.to_string(), hub.cfg_threads == t, preset).clicked() {
+                    if hub_seg_pill(ui, &t.to_string(), hub.cfg_threads == t, preset)
+                        .on_hover_text("Match physical CPU cores (6 on Ryzen 5 4600H); too many threads slows decode via spin contention")
+                        .clicked()
+                    {
                         hub.cfg_threads = t;
+                        hub.cfg_hw_dirty = true;
                     }
                 }
                 ui.add_space(10.0);
@@ -3436,9 +3616,98 @@ fn hub_performance(hub: &mut HubState, ui: &mut Ui, preset: ThemePreset) {
                 .clicked()
                 {
                     hub.cfg_cuda = !hub.cfg_cuda;
+                    hub.cfg_hw_dirty = true;
                 }
             });
-            ui.label(RichText::new("Settings apply the next time a model is loaded.").font(theme::ui_font(9.5)).color(theme::TEXT_DIM()));
+            ui.label(RichText::new("Hardware settings apply the next time a model is loaded.").font(theme::ui_font(9.5)).color(theme::TEXT_DIM()));
+        });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("SAMPLING & CREATIVITY").font(theme::ui_font(10.5)).strong().color(theme::TEXT_MUTED()));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (lbl, temp, rep, pres, last_n) in [
+                ("Reset", 0.0_f32, 1.05_f32, 0.0_f32, 64u32),
+                ("Creative", 0.85, 1.08, 0.15, 128),
+                ("Balanced", 0.40, 1.05, 0.05, 96),
+                ("Coding", 0.0, 1.02, 0.0, 64),
+            ] {
+                let active = lbl != "Reset" && (hub.cfg_temperature - temp).abs() < 0.02;
+                if hub_seg_pill(ui, lbl, active, preset).clicked() {
+                    hub.cfg_temperature = temp;
+                    hub.cfg_repeat_penalty = rep;
+                    hub.cfg_presence_penalty = pres;
+                    hub.cfg_repeat_last_n = last_n;
+                    hub.cfg_sampling_dirty = true;
+                }
+            }
+        });
+    });
+    egui::Frame::new()
+        .fill(theme::DARK_CODE_BOX())
+        .stroke(Stroke::new(0.6_f32, theme::GLASS_BORDER()))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Temperature").font(theme::ui_font(11.0)).strong().color(theme::TEXT_BODY()));
+                ui.add_space(6.0);
+                let sl = ui.add(
+                    egui::Slider::new(&mut hub.cfg_temperature, 0.0..=1.5)
+                        .step_by(0.05)
+                        .fixed_decimals(2),
+                );
+                if sl.changed() {
+                    changed = true;
+                }
+                let hint = if hub.cfg_temperature <= 0.05 {
+                    "Exact / deterministic"
+                } else if hub.cfg_temperature < 0.55 {
+                    "Focused & steady"
+                } else if hub.cfg_temperature < 0.95 {
+                    "Balanced & creative"
+                } else {
+                    "High variation"
+                };
+                ui.label(RichText::new(hint).font(theme::ui_font(10.0)).color(theme::TEXT_MUTED()));
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Repeat penalty").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
+                    if ui.add(egui::Slider::new(&mut hub.cfg_repeat_penalty, 1.0..=1.5).step_by(0.01).fixed_decimals(2)).changed() {
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Presence penalty").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
+                    if ui.add(egui::Slider::new(&mut hub.cfg_presence_penalty, 0.0..=1.0).step_by(0.05).fixed_decimals(2)).changed() {
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Repeat window").font(theme::ui_font(10.5)).color(theme::TEXT_MUTED()));
+                    if ui.add(egui::Slider::new(&mut hub.cfg_repeat_last_n, 0..=512).step_by(16.0)).changed() {
+                        changed = true;
+                    }
+                });
+            });
+
+            ui.label(
+                RichText::new("Applies immediately to every new message in Chat.")
+                    .font(theme::ui_font(9.5))
+                    .color(theme::TEXT_DIM()),
+            );
+
+            if changed {
+                hub.cfg_sampling_dirty = true;
+            }
         });
 }
 

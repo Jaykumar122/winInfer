@@ -56,11 +56,24 @@ impl EngineConfig {
                 args.push("--mtp".into());
                 args.push(mtp.clone());
                 args.push("--mtp-drafts".into());
-                args.push("2".into());
+                args.push("3".into());
             }
         }
+        // Avoid hard SetThreadAffinityMask pinning on Windows desktops so OS/IDE/background
+        // threads never trigger spin-barrier convoy stalls during prefill or decode.
+        args.push("--no-pin".into());
         args.push("--threads".into());
         args.push(self.threads.max(1).to_string());
+        // Leave logical headroom for the 2-thread GpuMoeOffload staging pipeline during prefill
+        // (8 threads beat 12 threads on a 6C/12T CPU by avoiding contention with NT staging).
+        let logical_cpus = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(self.threads.max(1));
+        if logical_cpus >= 10 && self.threads <= 8 {
+            let pf_threads = (logical_cpus.saturating_sub(4)).max(self.threads.max(1)).min(8);
+            args.push("--prefill-threads".into());
+            args.push(pf_threads.to_string());
+        }
         args.push("--max-seq".into());
         args.push(self.max_seq.max(256).to_string());
         if !self.enable_cuda {
@@ -112,7 +125,7 @@ struct SharedInner {
     config: EngineConfig,
     engine: Option<RunningEngine>,
     logs: VecDeque<String>,
-    subscribers: Vec<Sender<String>>,
+    subscribers: Vec<Sender<Arc<str>>>,
     active_download: Option<DownloadProgress>,
 }
 
@@ -137,8 +150,11 @@ fn push_log(inner: &mut SharedInner, line: impl Into<String>) {
 }
 
 fn broadcast_event(inner: &mut SharedInner, payload: &str) {
-    let owned = payload.to_string();
-    inner.subscribers.retain(|tx| tx.send(owned.clone()).is_ok());
+    if inner.subscribers.is_empty() {
+        return;
+    }
+    let shared: Arc<str> = Arc::from(payload);
+    inner.subscribers.retain(|tx| tx.send(Arc::clone(&shared)).is_ok());
 }
 
 fn status_json(inner: &SharedInner, caps: &EngineCaps) -> Value {
@@ -356,7 +372,7 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
         cmd.env_remove("WININFER_GPU_CHAIN_E2");
     }
     // Pure-CPU prefetch and MoE scheduling optimizations stay enabled in both CUDA and CPU-only modes.
-    cmd.env("WININFER_PREFETCH_V3_C058", "nta256");
+    cmd.env("WININFER_PREFETCH_V3_C058", "off");
     cmd.env("WININFER_Q8_PREFETCH_C058", "nta256");
     cmd.env("WININFER_HC_PREFETCH_C059", "nta512");
     cmd.env("WININFER_ENABLE_MOE_DYNAMIC_SCHED_C048", "1");
@@ -805,7 +821,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<HostState>) {
     }
 
     if method == "GET" && path == "/control/events" {
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<Arc<str>>();
         let initial = {
             let mut inner = state.inner.lock().unwrap();
             inner.subscribers.push(tx);
@@ -1485,6 +1501,7 @@ fn main() {
     );
 
     for incoming in listener.incoming().flatten() {
+        let _ = incoming.set_nodelay(true);
         let st = Arc::clone(&state);
         thread::spawn(move || handle_client(incoming, st));
     }

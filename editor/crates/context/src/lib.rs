@@ -6,7 +6,9 @@ use llm::ChatMessage;
 pub const DEFAULT_TOKEN_BUDGET: usize = 12_000;
 
 pub fn estimate_tokens(text: &str) -> usize {
-    text.len().div_ceil(4)
+    // ~2.5 bytes per token. Source code runs near 2.7 on Qwen4, so a 4-byte estimate packed
+    // prompts past the engine's context window.
+    (text.len() * 2).div_ceil(5)
 }
 
 #[derive(Debug, Clone)]

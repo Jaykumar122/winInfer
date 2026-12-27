@@ -253,46 +253,46 @@ pub const FOCUS_OK_DOT: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
 
 // ── Premium Carbon & Emerald (Default) Palette ─────────────────────────────
 palette! {
-    BG_BASE = Color32::from_rgb(0x0A, 0x0A, 0x0C);
+    BG_BASE = Color32::from_rgb(0x0F, 0x11, 0x15);
     PURPLE = Color32::from_rgb(0x34, 0xD3, 0x99);
-    GLASS_FILL = Color32::from_rgb(0x16, 0x16, 0x1A);
-    GLASS_FILL_ACTIVE = Color32::from_rgb(0x15, 0x26, 0x22);
-    GLASS_FILL_HOVER = Color32::from_rgb(0x1F, 0x1F, 0x24);
-    GLASS_FILL_SELECTED = Color32::from_rgb(0x18, 0x2E, 0x28);
-    GLASS_FILL_STRONG = Color32::from_rgb(0x1B, 0x1B, 0x20);
-    GLASS_BORDER = Color32::from_rgb(0x27, 0x27, 0x2A);
-    GLASS_BORDER_BRIGHT = Color32::from_rgb(0x3A, 0x3A, 0x40);
-    DARK_PANEL_FILL = Color32::from_rgb(0x11, 0x11, 0x14);
-    DARK_CODE_BOX = Color32::from_rgb(0x0E, 0x0E, 0x11);
-    DARK_RESOURCE_BG = Color32::from_rgb(0x0E, 0x0E, 0x11);
-    DARK_PANEL_SOLID = Color32::from_rgb(0x11, 0x11, 0x14);
-    DARK_TAB_INACTIVE = Color32::from_rgb(0x0E, 0x0E, 0x11);
-    DARK_BORDER = Color32::from_rgb(0x27, 0x27, 0x2A);
-    DIVIDER_SUBTLE = Color32::from_rgb(0x27, 0x27, 0x2A);
-    KEY_BADGE_BG = Color32::from_rgb(0x27, 0x27, 0x2A);
-    MINIMAP_BG = Color32::from_rgb(0x0E, 0x0E, 0x11);
-    SCROLL_THUMB = Color32::from_rgb(0x3F, 0x3F, 0x46);
-    TEXT_PRIMARY = Color32::from_rgb(0xF4, 0xF4, 0xF5);
-    TEXT_BODY = Color32::from_rgb(0xD4, 0xD4, 0xD8);
-    TEXT_TREE = Color32::from_rgb(0xC4, 0xC4, 0xCC);
-    TEXT_MUTED = Color32::from_rgb(0xA1, 0xA1, 0xAA);
-    TEXT_DIM = Color32::from_rgb(0x71, 0x71, 0x7A);
-    LINE_GUTTER_TEXT = Color32::from_rgb(0x52, 0x52, 0x5B);
+    GLASS_FILL = Color32::from_rgb(0x1C, 0x20, 0x29);
+    GLASS_FILL_ACTIVE = Color32::from_rgb(0x18, 0x2C, 0x27);
+    GLASS_FILL_HOVER = Color32::from_rgb(0x28, 0x2D, 0x3B);
+    GLASS_FILL_SELECTED = Color32::from_rgb(0x1B, 0x36, 0x2E);
+    GLASS_FILL_STRONG = Color32::from_rgb(0x23, 0x28, 0x34);
+    GLASS_BORDER = Color32::from_rgb(0x2E, 0x34, 0x44);
+    GLASS_BORDER_BRIGHT = Color32::from_rgb(0x41, 0x4A, 0x60);
+    DARK_PANEL_FILL = Color32::from_rgb(0x15, 0x18, 0x1F);
+    DARK_CODE_BOX = Color32::from_rgb(0x12, 0x15, 0x1C);
+    DARK_RESOURCE_BG = Color32::from_rgb(0x12, 0x15, 0x1C);
+    DARK_PANEL_SOLID = Color32::from_rgb(0x15, 0x18, 0x1F);
+    DARK_TAB_INACTIVE = Color32::from_rgb(0x12, 0x15, 0x1C);
+    DARK_BORDER = Color32::from_rgb(0x2E, 0x34, 0x44);
+    DIVIDER_SUBTLE = Color32::from_rgb(0x2E, 0x34, 0x44);
+    KEY_BADGE_BG = Color32::from_rgb(0x2C, 0x32, 0x42);
+    MINIMAP_BG = Color32::from_rgb(0x12, 0x15, 0x1C);
+    SCROLL_THUMB = Color32::from_rgb(0x4A, 0x55, 0x6C);
+    TEXT_PRIMARY = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+    TEXT_BODY = Color32::from_rgb(0xE2, 0xE8, 0xF0);
+    TEXT_TREE = Color32::from_rgb(0xD2, 0xDA, 0xE6);
+    TEXT_MUTED = Color32::from_rgb(0xB0, 0xBA, 0xC9);
+    TEXT_DIM = Color32::from_rgb(0x8B, 0x96, 0xA8);
+    LINE_GUTTER_TEXT = Color32::from_rgb(0x6B, 0x76, 0x8A);
     ACCENT_PILL_BG = Color32::from_rgb(0x04, 0x78, 0x57);
     ACCENT_PILL_TEXT = Color32::from_rgb(0xFF, 0xFF, 0xFF);
     SUCCESS = Color32::from_rgb(0x34, 0xD3, 0x99);
     REMOVED = Color32::from_rgb(0xF8, 0x71, 0x71);
     WARNING = Color32::from_rgb(0xFB, 0xBF, 0x24);
-    SELECTION_BG = Color32::from_rgb(0x18, 0x2E, 0x28);
+    SELECTION_BG = Color32::from_rgb(0x1B, 0x36, 0x2E);
     SYN_KEYWORD = Color32::from_rgb(0x6E, 0xE7, 0xB7);
     SYN_FUNCTION = Color32::from_rgb(0x93, 0xC5, 0xFD);
     SYN_TYPE = Color32::from_rgb(0x5E, 0xEA, 0xD4);
     SYN_STRING = Color32::from_rgb(0xFD, 0xE6, 0x8A);
-    SYN_COMMENT = Color32::from_rgb(0x71, 0x71, 0x7A);
+    SYN_COMMENT = Color32::from_rgb(0x8B, 0x96, 0xA8);
     SYN_NUMBER = Color32::from_rgb(0xFD, 0xBA, 0x74);
-    RAIL_BG = Color32::from_rgb(0x11, 0x11, 0x14);
+    RAIL_BG = Color32::from_rgb(0x15, 0x18, 0x1F);
     RUN_BG = Color32::from_rgb(0x04, 0x78, 0x57);
-    REVIEW_BG = Color32::from_rgb(0x1B, 0x1B, 0x20);
+    REVIEW_BG = Color32::from_rgb(0x23, 0x28, 0x34);
     BLUE = Color32::from_rgb(0x2D, 0xD4, 0xBF);
 }
 
@@ -462,17 +462,17 @@ impl ThemePreset {
     pub fn palette(self) -> (Color32, Color32, Color32) {
         match self {
             Self::Twilight => (
-                Color32::from_rgb(0x0A, 0x0A, 0x0C),
+                Color32::from_rgb(0x0F, 0x11, 0x15),
                 Color32::from_rgb(0x04, 0x78, 0x57),
                 Color32::from_rgb(0x2D, 0xD4, 0xBF),
             ),
             Self::Lagoon => (
-                Color32::from_rgb(0x0C, 0x0B, 0x0A),
+                Color32::from_rgb(0x11, 0x10, 0x0E),
                 Color32::from_rgb(0xB4, 0x53, 0x09),
                 Color32::from_rgb(0xF5, 0x9E, 0x0B),
             ),
             Self::Rosewood => (
-                Color32::from_rgb(0x0D, 0x0A, 0x0C),
+                Color32::from_rgb(0x13, 0x0F, 0x12),
                 Color32::from_rgb(0x9F, 0x12, 0x39),
                 Color32::from_rgb(0xFB, 0x71, 0x85),
             ),
@@ -481,17 +481,17 @@ impl ThemePreset {
 
     pub fn panel_color(self) -> Color32 {
         match self {
-            Self::Twilight => Color32::from_rgb(0x11, 0x11, 0x14),
-            Self::Lagoon => Color32::from_rgb(0x14, 0x12, 0x10),
-            Self::Rosewood => Color32::from_rgb(0x15, 0x10, 0x13),
+            Self::Twilight => Color32::from_rgb(0x15, 0x18, 0x1F),
+            Self::Lagoon => Color32::from_rgb(0x18, 0x15, 0x12),
+            Self::Rosewood => Color32::from_rgb(0x1A, 0x14, 0x18),
         }
     }
 
     pub fn border_color(self) -> Color32 {
         match self {
-            Self::Twilight => Color32::from_rgb(0x27, 0x27, 0x2A),
-            Self::Lagoon => Color32::from_rgb(0x2E, 0x29, 0x24),
-            Self::Rosewood => Color32::from_rgb(0x31, 0x24, 0x2A),
+            Self::Twilight => Color32::from_rgb(0x2E, 0x34, 0x44),
+            Self::Lagoon => Color32::from_rgb(0x35, 0x2F, 0x29),
+            Self::Rosewood => Color32::from_rgb(0x39, 0x2A, 0x31),
         }
     }
 
@@ -650,14 +650,14 @@ pub fn apply_theme_custom(
     set_slot(Slot::SELECTION_BG, wash_sel);
 
     if light {
-        set_slot(Slot::KEY_BADGE_BG, Color32::from_rgb(0xE4, 0xE4, 0xE7));
-        set_slot(Slot::SCROLL_THUMB, Color32::from_rgb(0xC4, 0xC4, 0xCC));
-        set_slot(Slot::TEXT_PRIMARY, Color32::from_rgb(0x18, 0x18, 0x1B));
-        set_slot(Slot::TEXT_BODY, Color32::from_rgb(0x27, 0x27, 0x2A));
-        set_slot(Slot::TEXT_TREE, Color32::from_rgb(0x3F, 0x3F, 0x46));
-        set_slot(Slot::TEXT_MUTED, Color32::from_rgb(0x52, 0x52, 0x5B));
-        set_slot(Slot::TEXT_DIM, Color32::from_rgb(0x71, 0x71, 0x7A));
-        set_slot(Slot::LINE_GUTTER_TEXT, Color32::from_rgb(0x8E, 0x8E, 0x96));
+        set_slot(Slot::KEY_BADGE_BG, Color32::from_rgb(0xE4, 0xE7, 0xEC));
+        set_slot(Slot::SCROLL_THUMB, Color32::from_rgb(0xC2, 0xC9, 0xD4));
+        set_slot(Slot::TEXT_PRIMARY, Color32::from_rgb(0x1E, 0x29, 0x3B));
+        set_slot(Slot::TEXT_BODY, Color32::from_rgb(0x33, 0x41, 0x55));
+        set_slot(Slot::TEXT_TREE, Color32::from_rgb(0x47, 0x55, 0x69));
+        set_slot(Slot::TEXT_MUTED, Color32::from_rgb(0x52, 0x60, 0x72));
+        set_slot(Slot::TEXT_DIM, Color32::from_rgb(0x64, 0x74, 0x8B));
+        set_slot(Slot::LINE_GUTTER_TEXT, Color32::from_rgb(0x8E, 0x99, 0xA8));
         set_slot(Slot::ACCENT_PILL_TEXT, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         set_slot(Slot::SUCCESS, Color32::from_rgb(0x15, 0x80, 0x3D));
         set_slot(Slot::REMOVED, Color32::from_rgb(0xB9, 0x1C, 0x1C));
@@ -666,17 +666,17 @@ pub fn apply_theme_custom(
         set_slot(Slot::SYN_FUNCTION, Color32::from_rgb(0x0F, 0x76, 0x6E));
         set_slot(Slot::SYN_TYPE, Color32::from_rgb(0x11, 0x5E, 0x59));
         set_slot(Slot::SYN_STRING, Color32::from_rgb(0x92, 0x40, 0x0E));
-        set_slot(Slot::SYN_COMMENT, Color32::from_rgb(0x71, 0x71, 0x7A));
+        set_slot(Slot::SYN_COMMENT, Color32::from_rgb(0x64, 0x74, 0x8B));
         set_slot(Slot::SYN_NUMBER, Color32::from_rgb(0xC2, 0x41, 0x0C));
     } else {
-        set_slot(Slot::KEY_BADGE_BG, Color32::from_rgb(0x27, 0x27, 0x2A));
-        set_slot(Slot::SCROLL_THUMB, Color32::from_rgb(0x3F, 0x3F, 0x46));
-        set_slot(Slot::TEXT_PRIMARY, Color32::from_rgb(0xF4, 0xF4, 0xF5));
-        set_slot(Slot::TEXT_BODY, Color32::from_rgb(0xD4, 0xD4, 0xD8));
-        set_slot(Slot::TEXT_TREE, Color32::from_rgb(0xC4, 0xC4, 0xCC));
-        set_slot(Slot::TEXT_MUTED, Color32::from_rgb(0xA1, 0xA1, 0xAA));
-        set_slot(Slot::TEXT_DIM, Color32::from_rgb(0x71, 0x71, 0x7A));
-        set_slot(Slot::LINE_GUTTER_TEXT, Color32::from_rgb(0x52, 0x52, 0x5B));
+        set_slot(Slot::KEY_BADGE_BG, Color32::from_rgb(0x2C, 0x32, 0x42));
+        set_slot(Slot::SCROLL_THUMB, Color32::from_rgb(0x4A, 0x55, 0x6C));
+        set_slot(Slot::TEXT_PRIMARY, Color32::from_rgb(0xF8, 0xFA, 0xFC));
+        set_slot(Slot::TEXT_BODY, Color32::from_rgb(0xE2, 0xE8, 0xF0));
+        set_slot(Slot::TEXT_TREE, Color32::from_rgb(0xD2, 0xDA, 0xE6));
+        set_slot(Slot::TEXT_MUTED, Color32::from_rgb(0xB0, 0xBA, 0xC9));
+        set_slot(Slot::TEXT_DIM, Color32::from_rgb(0x8B, 0x96, 0xA8));
+        set_slot(Slot::LINE_GUTTER_TEXT, Color32::from_rgb(0x6B, 0x76, 0x8A));
         set_slot(Slot::ACCENT_PILL_TEXT, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         set_slot(Slot::SUCCESS, Color32::from_rgb(0x34, 0xD3, 0x99));
         set_slot(Slot::REMOVED, Color32::from_rgb(0xF8, 0x71, 0x71));
@@ -685,7 +685,7 @@ pub fn apply_theme_custom(
         set_slot(Slot::SYN_FUNCTION, Color32::from_rgb(0x93, 0xC5, 0xFD));
         set_slot(Slot::SYN_TYPE, Color32::from_rgb(0x5E, 0xEA, 0xD4));
         set_slot(Slot::SYN_STRING, Color32::from_rgb(0xFD, 0xE6, 0x8A));
-        set_slot(Slot::SYN_COMMENT, Color32::from_rgb(0x71, 0x71, 0x7A));
+        set_slot(Slot::SYN_COMMENT, Color32::from_rgb(0x8B, 0x96, 0xA8));
         set_slot(Slot::SYN_NUMBER, Color32::from_rgb(0xFD, 0xBA, 0x74));
     }
 
@@ -738,6 +738,26 @@ pub fn apply_theme_custom(
     ctx.set_theme(active_egui_theme);
     ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
     ctx.set_visuals_of(egui::Theme::Light, visuals);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.window_margin = Margin::same(14);
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 6.0,
+            handle_min_length: 28.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 2.0,
+            foreground_color: false,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.14,
+            dormant_handle_opacity: 0.22,
+            active_handle_opacity: 0.55,
+            interact_handle_opacity: 0.85,
+            ..Default::default()
+        };
+    });
 }
 
 pub fn specular_top() -> Color32 {
@@ -772,19 +792,26 @@ pub fn hairline_bright() -> Color32 {
     }
 }
 
-/// Paints silky translucent lavender-blue ribbon waves across the top hero (matches studio mockups).
+/// Paints silky translucent theme-tinted ribbon waves and a soft central halo across the hero.
 pub fn paint_hero_ribbons(painter: &egui::Painter, rect: Rect, accent: Color32, secondary: Color32) {
-    let a = if is_light() { 1.0_f32 } else { 0.80_f32 };
+    let a = if is_light() { 1.0_f32 } else { 0.85_f32 };
     let w = rect.width();
-    let h = rect.height().min(420.0);
+    let h = rect.height().min(460.0);
     let y0 = rect.top();
-    let steps = 40usize;
+    let steps = 48usize;
+
+    // Soft central ambient glow behind the hero emblem & headline
+    let halo_c = egui::pos2(rect.center().x, y0 + h * 0.42);
+    let halo_r = w.min(h).max(240.0) * 0.70;
+    for (k, op) in [(1.0_f32, 0.020_f32), (0.68, 0.028), (0.42, 0.036)] {
+        painter.circle_filled(halo_c, halo_r * k, secondary.gamma_multiply(op * a));
+    }
 
     let bands: [(f32, f32, f32, f32, Color32, f32); 4] = [
-        (0.46, -0.34, 0.22, 52.0, accent, 0.052),
-        (0.32, 0.26, -0.18, 42.0, secondary, 0.044),
-        (0.56, -0.22, 0.32, 34.0, accent, 0.036),
-        (0.40, 0.14, -0.14, 18.0, secondary, 0.055),
+        (0.46, -0.34, 0.22, 58.0, accent, 0.068),
+        (0.30, 0.26, -0.18, 46.0, secondary, 0.056),
+        (0.58, -0.22, 0.32, 38.0, accent, 0.048),
+        (0.40, 0.14, -0.14, 22.0, secondary, 0.072),
     ];
 
     for (base_yf, amp1, amp2, half_t, col, op) in bands {
@@ -795,11 +822,11 @@ pub fn paint_hero_ribbons(painter: &egui::Painter, rect: Rect, accent: Color32, 
             let x = rect.left() + t * w;
             let wave = (t * std::f32::consts::PI * 1.45 - 0.5).sin() * amp1
                 + (t * std::f32::consts::PI * 2.6 + 0.8).cos() * amp2 * 0.45;
-            let taper = (t * std::f32::consts::PI).sin().clamp(0.12, 1.0);
+            let taper = (t * std::f32::consts::PI).sin().clamp(0.10, 1.0);
             let cy = y0 + h * (base_yf + wave * 0.42);
             let thick = half_t * (0.40 + 0.60 * taper);
             let c_top = col.gamma_multiply(op * taper * a);
-            let c_bot = col.gamma_multiply(op * 0.25 * taper * a);
+            let c_bot = col.gamma_multiply(op * 0.18 * taper * a);
             let top = egui::pos2(x, cy - thick);
             let bot = egui::pos2(x, cy + thick);
             top_pts.push(top);
@@ -812,13 +839,13 @@ pub fn paint_hero_ribbons(painter: &egui::Painter, rect: Rect, accent: Color32, 
             }
         }
         painter.add(egui::Shape::mesh(mesh));
-        painter.add(egui::Shape::line(top_pts, Stroke::new(1.0_f32, col.gamma_multiply(op * 1.35 * a))));
+        painter.add(egui::Shape::line(top_pts, Stroke::new(1.1_f32, col.gamma_multiply(op * 1.45 * a))));
     }
 }
 
 /// Paints a soft, multi-layer ambient aurora wash behind a canvas (subtle modern depth).
 pub fn paint_ambient_aura(painter: &egui::Painter, rect: Rect, accent: Color32, secondary: Color32) {
-    let alpha_scale = if is_light() { 0.42_f32 } else { 1.0_f32 };
+    let alpha_scale = if is_light() { 0.20_f32 } else { 0.85_f32 };
     let r1 = rect.width().min(rect.height()).max(260.0) * 0.58;
     let c1 = egui::pos2(rect.center().x - rect.width() * 0.16, rect.top() + rect.height() * 0.18);
     let c2 = egui::pos2(rect.center().x + rect.width() * 0.18, rect.top() + rect.height() * 0.24);
@@ -828,13 +855,15 @@ pub fn paint_ambient_aura(painter: &egui::Painter, rect: Rect, accent: Color32, 
     }
 }
 
-/// Loads crisp native Windows 11 variable fonts (Segoe UI Variable + Cascadia Mono) with fallbacks.
+/// Loads crisp static Regular Windows UI font (`segoeui.ttf`) + `CascadiaMono.ttf`.
+/// Prefers static `segoeui.ttf` over `SegUIVar.ttf` because egui's rasterizer renders
+/// variable fonts at an overly heavy/dark weight.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let ui_path = if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
-        r"C:\Windows\Fonts\SegUIVar.ttf"
-    } else {
+    let ui_path = if std::path::Path::new(r"C:\Windows\Fonts\segoeui.ttf").exists() {
         r"C:\Windows\Fonts\segoeui.ttf"
+    } else {
+        r"C:\Windows\Fonts\SegUIVar.ttf"
     };
     if let Ok(bytes) = std::fs::read(ui_path) {
         fonts
