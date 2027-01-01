@@ -204,6 +204,36 @@ impl HostBackend {
         }
     }
 
+    /// Ask the host to read `prompt` into the session cache without generating. Blocks until done.
+    pub fn warm(&self, session: &str, prompt: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "session": session, "prompt": prompt }).to_string();
+        let mut stream =
+            TcpStream::connect(&self.addr).map_err(|e| format!("connect error: {e}"))?;
+        let auth = self
+            .bearer_token
+            .as_deref()
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "POST /v1/warm HTTP/1.1\r\nHost: {}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| format!("write error: {e}"))?;
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| format!("read error: {e}"))?;
+        let ok = resp.lines().next().is_some_and(|l| l.contains("200"));
+        if ok && resp.contains("warm_done") {
+            Ok(())
+        } else {
+            Err("warm-up failed".to_string())
+        }
+    }
+
     pub fn cancel(&self, id: &str) -> Result<(), String> {
         let mut stream =
             TcpStream::connect(&self.addr).map_err(|e| format!("connect error: {e}"))?;
