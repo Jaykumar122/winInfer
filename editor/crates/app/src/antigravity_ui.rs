@@ -7,7 +7,7 @@
 //! - Spacious centered main canvas with prominent **Model Load** stage and multi-modal studios
 //! - Optional right contextual drawer (`Code`, `Changes`, `Files`, `Console`) closed by default
 
-use crate::agent::{apply_permission_decision, hunk_totals, PermissionDecision, StepState};
+use crate::agent::{apply_permission_decision, hunk_totals, PermissionDecision};
 use crate::icons::{draw_icon, icon_button, paint_icon, paint_wininfer_logo, Icon};
 use crate::models_ui::{self, HfModality};
 use crate::{
@@ -82,7 +82,6 @@ pub struct UiState {
     pub saved_chats: Vec<SavedChat>,
     pub show_quick_open: bool,
     pub quick_open_query: String,
-    pub show_themes_popover: bool,
     pub show_skills_popover: bool,
     pub snap_hook_installed: bool,
 
@@ -109,7 +108,6 @@ pub struct UiState {
     pub vid_fps: u32,
     pub vid_motion: usize,
     pub vid_strength: f32,
-    pub vid_seed: String,
     pub vid_endpoint: String,
     pub vid_notice: String,
 
@@ -119,7 +117,6 @@ pub struct UiState {
     pub d3_style: usize,
     pub d3_poly: usize,
     pub d3_format: usize,
-    pub d3_seed: String,
     pub d3_endpoint: String,
     pub d3_notice: String,
 
@@ -159,7 +156,7 @@ impl Default for UiState {
             mode: AppMode::Chat,
             sidebar_open: true,
             sidebar_w: theme::LEFT_SIDEBAR_W,
-            sidebar_tab: SidebarTab::HuggingFace,
+            sidebar_tab: SidebarTab::Chats,
             hf_modality: HfModality::All,
             viewing_hf_repo: false,
 
@@ -171,7 +168,6 @@ impl Default for UiState {
             saved_chats: Vec::new(),
             show_quick_open: false,
             quick_open_query: String::new(),
-            show_themes_popover: false,
             show_skills_popover: false,
             snap_hook_installed: false,
 
@@ -195,7 +191,6 @@ impl Default for UiState {
             vid_fps: 24,
             vid_motion: 0,
             vid_strength: 0.65,
-            vid_seed: "random".to_string(),
             vid_endpoint: "http://127.0.0.1:8188".to_string(),
             vid_notice: String::new(),
 
@@ -204,7 +199,6 @@ impl Default for UiState {
             d3_style: 0,
             d3_poly: 1,
             d3_format: 0,
-            d3_seed: "random".to_string(),
             d3_endpoint: "http://127.0.0.1:8080".to_string(),
             d3_notice: String::new(),
 
@@ -904,30 +898,28 @@ pub(crate) fn start_new_chat_pub(app: &mut AppState) {
     start_new_chat(app);
 }
 
+/// A conversation's name in the Chats list: the first line of its first typed message.
+pub(crate) fn chat_title(history: &[ChatEntry]) -> String {
+    history
+        .iter()
+        .find(|e| e.role == "user" && !chat_view::is_internal_message(&e.content))
+        .map(|e| truncate_chars(e.content.lines().next().unwrap_or("Conversation"), 32))
+        .unwrap_or_else(|| "Conversation".to_string())
+}
+
 fn start_new_chat(app: &mut AppState) {
-    if !app.chat_history.is_empty() {
-        let title = app
-            .chat_history
-            .iter()
-            .find(|e| e.role == "user" && !chat_view::is_internal_message(&e.content))
-            .map(|e| truncate_chars(e.content.lines().next().unwrap_or("Conversation"), 32))
-            .unwrap_or_else(|| "Conversation".to_string());
-        app.ui.saved_chats.insert(
-            0,
-            SavedChat {
-                title,
-                messages: std::mem::take(&mut app.chat_history),
-                changed_files: std::mem::take(&mut app.agent_changed_files),
-            },
-        );
-        if app.ui.saved_chats.len() > 25 {
-            app.ui.saved_chats.truncate(25);
-        }
+    let busy = app.active_stream_rx.is_some()
+        || app.agent_command_capture.is_some()
+        || app.permission.is_some()
+        || !app.agent_call_queue.is_empty();
+    if busy {
+        app.cancel_agent();
     }
-    app.cancel_agent();
+    app.archive_current_chat();
+    app.agent_status = crate::agent::AgentStatus::Done;
+    app.status_msg = "New chat".to_string();
     app.agent_fresh = true;
     app.agent_task.clear();
-    app.plan_steps.clear();
     app.pending_hunks.clear();
     app.agent_tool_calls = 0;
     app.agent_workspace_changed = false;
@@ -935,6 +927,7 @@ fn start_new_chat(app: &mut AppState) {
     app.ui.editing_text.clear();
     app.ui.mode = AppMode::Chat;
     app.ui.viewing_hf_repo = false;
+    app.persist_chats();
 }
 
 fn render_left_sidebar(app: &mut AppState, ui: &mut Ui, _ctx: &egui::Context) {
@@ -978,8 +971,8 @@ fn render_left_sidebar(app: &mut AppState, ui: &mut Ui, _ctx: &egui::Context) {
     );
     let half = sw_r.width() * 0.5;
     for (idx, (tab, ic, lbl)) in [
-        (SidebarTab::HuggingFace, Icon::Globe, "Hugging Face"),
         (SidebarTab::Chats, Icon::MessageSquare, "Chats"),
+        (SidebarTab::HuggingFace, Icon::Globe, "Hugging Face"),
     ]
     .into_iter()
     .enumerate()
@@ -1310,21 +1303,19 @@ fn render_chats_sidebar(app: &mut AppState, ui: &mut Ui) {
         }
         if let Some(i) = del_idx {
             app.ui.saved_chats.remove(i);
+            app.chats_dirty = true;
         } else if let Some(i) = load_idx {
             let picked = app.ui.saved_chats.remove(i);
             let old = std::mem::replace(&mut app.chat_history, picked.messages);
             let old_files = std::mem::replace(&mut app.agent_changed_files, picked.changed_files);
             if !old.is_empty() {
-                let title = old
-                    .iter()
-                    .find(|e| e.role == "user" && !chat_view::is_internal_message(&e.content))
-                    .map(|e| truncate_chars(e.content.lines().next().unwrap_or("Conversation"), 32))
-                    .unwrap_or_else(|| "Conversation".to_string());
+                let title = chat_title(&old);
                 app.ui.saved_chats.insert(0, SavedChat { title, messages: old, changed_files: old_files });
             }
             app.agent_fresh = app.chat_history.is_empty();
             app.ui.mode = AppMode::Chat;
             app.ui.viewing_hf_repo = false;
+            app.chats_dirty = true;
         }
     });
 }
@@ -1381,7 +1372,6 @@ fn render_chat_canvas(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                     } else {
                         ui.add_space(10.0);
                         chat_view::render_conversation(app, ui);
-                        render_plan_steps(app, ui);
                         render_permission_card(app, ui, ctx);
                         render_pending_edits_inline(app, ui);
                         ui.add_space(10.0);
@@ -1568,6 +1558,22 @@ fn render_chat_workspace_bar_inner(app: &mut AppState, ui: &mut Ui) {
         });
 }
 
+/// `text` wrapped to `max_width` and cut to `max_rows` lines, ending with "…" when cut.
+fn limited_galley(
+    ui: &Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::simple(text.to_string(), font, color, max_width);
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = Some('…');
+    ui.fonts(|f| f.layout_job(job))
+}
+
 fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
     let preset = app.theme_preset;
     let avail_h = ui.available_height().max(320.0);
@@ -1713,8 +1719,10 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
 
     let total_w = ui.available_width();
     let gap = 12.0_f32;
-    let card_w = ((total_w - gap) * 0.5).max(190.0);
-    for row in starters.chunks(2) {
+    // One column when the canvas is narrow (e.g. with the drawer open).
+    let columns = if total_w < 560.0 { 1 } else { 2 };
+    let card_w = if columns == 2 { ((total_w - gap) * 0.5).max(190.0) } else { total_w };
+    for row in starters.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for &(ic, ic_col, title, desc, action_key) in row {
@@ -1750,21 +1758,18 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
                 }
                 paint_starter_art(ui.painter(), icon_box, ic, ic_col);
 
-                // Title + description
+                // Title + description, clipped to the card so narrow windows stay tidy
                 let text_x = icon_box.right() + 14.0;
                 let text_w = (rect.right() - text_x - 28.0).max(80.0);
-                ui.painter().text(
-                    egui::pos2(text_x, rect.top() + 23.0),
-                    egui::Align2::LEFT_TOP,
-                    title,
-                    theme::ui_font(13.2),
-                    theme::TEXT_PRIMARY(),
-                );
-                let desc_galley = ui.painter().layout(
-                    desc.to_string(),
+                let title_galley = limited_galley(ui, title, theme::ui_font(13.2), theme::TEXT_PRIMARY(), text_w, 1);
+                ui.painter().galley(egui::pos2(text_x, rect.top() + 23.0), title_galley, theme::TEXT_PRIMARY());
+                let desc_galley = limited_galley(
+                    ui,
+                    desc,
                     theme::ui_font(11.0),
                     lerp_color(theme::TEXT_MUTED(), theme::TEXT_BODY(), hov * 0.65),
                     text_w,
+                    3,
                 );
                 ui.painter().galley(egui::pos2(text_x, rect.top() + 44.0), desc_galley, theme::TEXT_MUTED());
 
@@ -1865,53 +1870,10 @@ fn render_welcome_stage(app: &mut AppState, ui: &mut Ui) {
                 app.chat_history = saved.messages;
                 app.agent_changed_files = saved.changed_files;
                 app.agent_fresh = false;
+                app.chats_dirty = true;
             }
         }
     });
-}
-
-fn render_plan_steps(app: &AppState, ui: &mut Ui) {
-    if app.plan_steps.is_empty() {
-        return;
-    }
-    ui.add_space(6.0);
-    let scount = app.plan_steps.len();
-    for (si, step) in app.plan_steps.iter().enumerate() {
-        let last_step = si + 1 == scount;
-        ui.horizontal_top(|ui| {
-            let (ir, _) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), Sense::hover());
-            let dc = egui::pos2(ir.center().x, ir.top() + 8.0);
-            if !last_step {
-                ui.painter().line_segment(
-                    [egui::pos2(dc.x, dc.y + 9.0), egui::pos2(dc.x, ir.bottom() + 14.0)],
-                    Stroke::new(1.0_f32, theme::timeline_line()),
-                );
-            }
-            match step.state {
-                StepState::Done => {
-                    ui.painter().circle_filled(dc, 7.0, theme::FOCUS_OK_DOT);
-                    paint_icon(ui.painter(), Rect::from_center_size(dc, egui::vec2(9.5, 9.5)), Icon::Check, theme::SUCCESS_DARK_TEXT);
-                }
-                StepState::Running => {
-                    ui.painter().circle_filled(dc, 7.0, theme::WARNING());
-                    paint_icon(
-                        ui.painter(),
-                        Rect::from_center_size(dc, egui::vec2(9.5, 9.5)),
-                        if app.permission.is_some() { Icon::Pause } else { Icon::Loader },
-                        theme::FOCUS_ACCEPT_FG,
-                    );
-                }
-                StepState::Pending => {
-                    ui.painter().circle_stroke(dc, 6.5, Stroke::new(1.0_f32, theme::timeline_line()));
-                }
-            }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(&step.title).font(theme::ui_font(12.0)).color(if step.state == StepState::Pending { theme::TEXT_MUTED() } else { theme::TEXT_PRIMARY() }));
-                ui.label(RichText::new(&step.tool_detail).font(theme::code_font(10.0)).color(if step.state == StepState::Running { theme::WARNING() } else { theme::TEXT_MUTED() }));
-            });
-        });
-    }
 }
 
 fn render_permission_card(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
@@ -2135,6 +2097,13 @@ fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focu
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // Lower-priority controls give way as the column narrows (e.g. with the drawer
+                // open), so the row never runs past the composer.
+                let row_w = ui.available_width();
+                let show_all_toggles = row_w >= 600.0;
+                let show_full_toggle = row_w >= 440.0;
+                let show_model_combo = row_w >= 440.0;
+                let compact_skills = row_w < 520.0;
 
                 // Build / Plan sleek segmented pill (white elevated thumb in Light mode!)
                 egui::Frame::new()
@@ -2169,53 +2138,17 @@ fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focu
                         });
                     });
 
-                // Workspace folder selector pill right inside Chat composer (just like Antigravity!)
-                let comp_folder = if app.has_folder {
-                    app.root
-                        .file_name()
-                        .map(|n| truncate_chars(&n.to_string_lossy(), 13))
-                        .unwrap_or_else(|| "Folder".to_string())
-                } else {
-                    "Folder".to_string()
-                };
-                let folder_tip = if app.has_folder {
-                    format!("AI writes code in:\n{}\nClick to change folder", app.root.display())
-                } else {
-                    "Choose the folder where the AI writes and edits code".to_string()
-                };
-                let f_resp = egui::Frame::new()
-                    .fill(if app.has_folder { theme::GLASS_FILL_SELECTED() } else { theme::DARK_CODE_BOX() })
-                    .stroke(Stroke::new(0.6_f32, if app.has_folder { preset.accent_color().gamma_multiply(0.35) } else { theme::GLASS_BORDER() }))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            draw_icon(ui, Icon::Folder, 11.5, if app.has_folder { theme::PURPLE() } else { theme::TEXT_MUTED() });
-                            ui.label(RichText::new(comp_folder).font(theme::ui_font(10.5)).color(if app.has_folder { theme::TEXT_PRIMARY() } else { theme::TEXT_MUTED() }));
-                        });
-                    })
-                    .response
-                    .interact(Sense::click());
-                if f_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if f_resp.on_hover_text(folder_tip).clicked() {
-                    if let Some(dir) = win32_snap::pick_folder("Choose AI Workspace Folder") {
-                        app.open_project_folder(dir);
-                    }
-                }
-
-                // Inline Skills picker pill right next to the folder pill
+                // Inline Skills picker pill (the workspace folder is chosen in the strip above)
                 let active_skill_count = app
                     .skills
                     .iter()
                     .filter(|s| s.always || app.enabled_skills.contains(&s.id))
                     .count();
-                let sk_lbl = if active_skill_count > 0 {
-                    format!("Skills · {active_skill_count}")
-                } else {
-                    "Skills".to_string()
+                let sk_lbl = match (active_skill_count, compact_skills) {
+                    (0, true) => String::new(),
+                    (n, true) => n.to_string(),
+                    (0, false) => "Skills".to_string(),
+                    (n, false) => format!("Skills · {n}"),
                 };
                 let sk_open = app.ui.show_skills_popover;
                 let sk_on = sk_open || active_skill_count > 0;
@@ -2237,7 +2170,9 @@ fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focu
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             draw_icon(ui, Icon::Sparkles, 11.5, if sk_on { preset.purple_color() } else { theme::TEXT_MUTED() });
-                            ui.label(RichText::new(sk_lbl).font(theme::ui_font(10.5)).color(if sk_on { theme::TEXT_PRIMARY() } else { theme::TEXT_MUTED() }));
+                            if !sk_lbl.is_empty() {
+                                ui.label(RichText::new(sk_lbl).font(theme::ui_font(10.5)).color(if sk_on { theme::TEXT_PRIMARY() } else { theme::TEXT_MUTED() }));
+                            }
                         });
                     })
                     .response
@@ -2252,13 +2187,13 @@ fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focu
                 }
 
                 // Quiet toggle chips: Full | Ctx | Think
-                let compact_bar = ui.available_width() < 420.0;
                 for (lbl, active, tip, target) in [
-                    ("Full", app.full_access, "Full workspace access: execute writes, edits & commands without prompting", 0u8),
-                    ("Ctx", app.attach_file_ctx, "Attach open file and workspace map", 1u8),
-                    ("Think", app.think_mode, "Enable <think> reasoning preamble (off = faster direct output)", 2u8),
+                    ("Full", app.full_access, "Full access: the agent writes files and runs commands without asking.\nOff: every file change waits for your review.", 0u8),
+                    ("Ctx", app.attach_file_ctx, "Always send the file open in the editor with your message", 1u8),
+                    ("Think", app.think_mode, "Let the model reason before answering (slower; off = direct answers)", 2u8),
                 ] {
-                    if compact_bar && target != 0 {
+                    let visible = if target == 0 { show_full_toggle } else { show_all_toggles };
+                    if !visible {
                         continue;
                     }
                     if ui
@@ -2303,40 +2238,42 @@ fn render_composer_body(app: &mut AppState, ui: &mut Ui, chat_id: egui::Id, focu
                     truncate_chars(&app.selected_model, 14)
                 };
                 let combo_w = if ui.available_width() < 260.0 { 92.0 } else { 116.0 };
-                egui::ComboBox::from_id_salt("ag_composer_model")
-                    .selected_text(RichText::new(short_model).font(theme::ui_font(10.5)))
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        let locals = app.hub.local_models.clone();
-                        for m in locals.iter().filter(|x| x.role == "model" || x.role == "shard") {
-                            if m.compat == "unsupported" {
-                                ui.add_enabled(false, egui::Button::new(truncate_chars(&m.id, 28)));
-                                continue;
+                if show_model_combo {
+                    egui::ComboBox::from_id_salt("ag_composer_model")
+                        .selected_text(RichText::new(short_model).font(theme::ui_font(10.5)))
+                        .width(combo_w)
+                        .show_ui(ui, |ui| {
+                            let locals = app.hub.local_models.clone();
+                            for m in locals.iter().filter(|x| x.role == "model" || x.role == "shard") {
+                                if m.compat == "unsupported" {
+                                    ui.add_enabled(false, egui::Button::new(truncate_chars(&m.id, 28)));
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_value(&mut app.selected_model, m.id.clone(), format!("{} [{}]", truncate_chars(&m.id, 28), m.fit))
+                                    .clicked()
+                                {
+                                    app.hub.load_local(m);
+                                }
                             }
-                            if ui
-                                .selectable_value(&mut app.selected_model, m.id.clone(), format!("{} [{}]", truncate_chars(&m.id, 28), m.fit))
-                                .clicked()
-                            {
-                                app.hub.load_local(m);
+                            ui.separator();
+                            if m_ready {
+                                if ui.button("Unload current model").clicked() {
+                                    app.hub.post_control("/control/stop", serde_json::json!({}));
+                                }
+                            } else if m_loading {
+                                if ui.button("Stop loading").clicked() {
+                                    app.hub.post_control("/control/stop", serde_json::json!({}));
+                                }
+                            } else if ui.button("Load selected model").clicked() {
+                                load_selected_or_first(app);
                             }
-                        }
-                        ui.separator();
-                        if m_ready {
-                            if ui.button("Unload current model").clicked() {
-                                app.hub.post_control("/control/stop", serde_json::json!({}));
+                            if ui.button("Open Model Loader…").clicked() {
+                                app.ui.mode = AppMode::Models;
+                                app.ui.viewing_hf_repo = false;
                             }
-                        } else if m_loading {
-                            if ui.button("Stop loading").clicked() {
-                                app.hub.post_control("/control/stop", serde_json::json!({}));
-                            }
-                        } else if ui.button("Load selected model").clicked() {
-                            load_selected_or_first(app);
-                        }
-                        if ui.button("Open Model Loader…").clicked() {
-                            app.ui.mode = AppMode::Models;
-                            app.ui.viewing_hf_repo = false;
-                        }
-                    });
+                        });
+                }
 
                 // Explicit Load / Unload / Stop button directly in the Chat composer
                 let (lu_lbl, lu_bg, lu_fg, lu_stroke, lu_tip) = if m_ready {
@@ -3652,8 +3589,9 @@ fn render_skills_view(app: &mut AppState, ui: &mut Ui) {
 fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
     let preset = app.theme_preset;
     let total_w = ui.available_width();
-    let col_w = total_w.min(980.0);
-    let pad = ((total_w - col_w) * 0.5).max(20.0);
+    // Leave 24 px on each side (and room for the scroll bar) so cards never run off the window.
+    let col_w = (total_w - 56.0).clamp(320.0, 980.0);
+    let pad = ((total_w - col_w) * 0.5).max(16.0);
     let mut picked_theme = None;
     let mut picked_mode = None;
     let mut custom_changed = false;
@@ -4209,7 +4147,7 @@ fn render_settings_view(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                                             }
                                         });
                                         setting_divider(ui);
-                                        let def_chats = app.settings.get("ui.sidebar_tab") == Some("chats");
+                                        let def_chats = app.settings.get("ui.sidebar_tab") != Some("hf");
                                         setting_row(ui, "Default sidebar view", "Choose which tab opens first when WinInfer launches.", |ui| {
                                             ui.horizontal(|ui| {
                                                 pill_select(ui, "Hugging Face", !def_chats, preset, || {
@@ -5082,11 +5020,18 @@ fn render_drawer_code(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
         if is_html && ui.small_button("Open in Browser ↗").clicked() {
             let _ = Command::new("cmd").args(["/C", "start", "", &path_clone.to_string_lossy()]).spawn();
         }
-        if ui.small_button("Reveal").clicked() {
-            #[cfg(target_os = "windows")]
-            {
-                let _ = Command::new("explorer").arg(format!("/select,{}", path_clone.display())).spawn();
-            }
+        let formattable = path_clone
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("rs") || e.eq_ignore_ascii_case("json"));
+        if formattable && ui.small_button("Format").on_hover_text("Format with rustfmt (Rust) or pretty-print (JSON)").clicked() {
+            app.format_active_file();
+        }
+        if ui.small_button("Reload").on_hover_text("Reload from disk (discards unsaved changes)").clicked() {
+            app.reload_active_file();
+        }
+        if ui.small_button("Reveal").on_hover_text("Show in File Explorer").clicked() {
+            app.reveal_active_in_explorer();
         }
     });
 
@@ -5095,31 +5040,31 @@ fn render_drawer_code(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
     let wrap = app.word_wrap;
     let tab = &mut app.tabs[idx];
     let lang = tab.lang;
+    let mut cache = tab.cached_galley.take();
     let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
-        let mut job = LayoutJob::default();
-        if wrap {
-            job.wrap.max_width = wrap_width;
-        }
-        let doc = highlight_document(lang, text);
-        for (line_idx, line) in text.split('\n').enumerate() {
-            if line_idx > 0 {
-                job.append("\n", 0.0, TextFormat::simple(theme::code_font(code_sz), theme::TEXT_BODY()));
+        // Re-highlighting a large file on every frame is slow; lay it out again only when the
+        // text, font, wrapping or theme changed.
+        let key = {
+            let mut k = crate::fast_hash_str(text);
+            for part in [
+                u64::from(code_sz.to_bits()),
+                if wrap { u64::from(wrap_width.to_bits()) } else { 0 },
+                u64::from(u32::from_le_bytes(theme::TEXT_BODY().to_array())),
+                u64::from(u32::from_le_bytes(theme::token_color(syntax::TokenKind::Keyword).to_array())),
+            ] {
+                k = (k ^ part).wrapping_mul(0x0100_0000_01b3);
             }
-            if let Some(spans) = doc.get(line_idx) {
-                for span in spans {
-                    if let Some(slice) = line.get(span.start..span.end) {
-                        job.append(
-                            slice,
-                            0.0,
-                            TextFormat::simple(theme::code_font(code_sz), theme::token_color(span.kind)),
-                        );
-                    }
-                }
-            } else {
-                job.append(line, 0.0, TextFormat::simple(theme::code_font(code_sz), theme::TEXT_BODY()));
+            k
+        };
+        if let Some((cached_key, galley)) = cache.as_ref() {
+            if *cached_key == key {
+                return galley.clone();
             }
         }
-        ui.fonts(|f| f.layout_job(job))
+        let job = code_layout_job(lang, text, code_sz, wrap.then_some(wrap_width));
+        let galley = ui.fonts(|f| f.layout_job(job));
+        cache = Some((key, galley.clone()));
+        galley
     };
 
     egui::Frame::new()
@@ -5147,6 +5092,41 @@ fn render_drawer_code(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
                     }
                 });
         });
+    tab.cached_galley = cache;
+}
+
+/// Syntax-coloured layout of `text`. Every byte of `text` is in the job (text between highlighted
+/// tokens keeps the default colour), so what is drawn matches the buffer and the cursor.
+fn code_layout_job(lang: syntax::Language, text: &str, size: f32, wrap_width: Option<f32>) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    if let Some(width) = wrap_width {
+        job.wrap.max_width = width;
+    }
+    let font = theme::code_font(size);
+    let plain = TextFormat::simple(font.clone(), theme::TEXT_BODY());
+    let doc = highlight_document(lang, text);
+    for (line_idx, line) in text.split('\n').enumerate() {
+        if line_idx > 0 {
+            job.append("\n", 0.0, plain.clone());
+        }
+        let mut pos = 0usize;
+        for span in doc.get(line_idx).map(Vec::as_slice).unwrap_or(&[]) {
+            let start = span.start.max(pos).min(line.len());
+            let end = span.end.min(line.len());
+            if end <= start || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+                continue;
+            }
+            if start > pos {
+                job.append(&line[pos..start], 0.0, plain.clone());
+            }
+            job.append(&line[start..end], 0.0, TextFormat::simple(font.clone(), theme::token_color(span.kind)));
+            pos = end;
+        }
+        if pos < line.len() {
+            job.append(&line[pos..], 0.0, plain.clone());
+        }
+    }
+    job
 }
 
 fn render_drawer_changes(app: &mut AppState, ui: &mut Ui) {
@@ -5250,36 +5230,39 @@ fn render_drawer_changes(app: &mut AppState, ui: &mut Ui) {
 }
 
 fn render_drawer_files(app: &mut AppState, ui: &mut Ui, ctx: &egui::Context) {
+    // Buttons are placed first from the right, so the filter box takes exactly what is left.
     ui.horizontal(|ui| {
-        ui.add(
-            TextEdit::singleline(&mut app.ui.file_filter)
-                .hint_text("Filter files…")
-                .desired_width((ui.available_width() - 80.0).max(80.0)),
-        );
-        if icon_button(ui, Icon::FileText, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
-            .on_hover_text("New File")
-            .clicked()
-        {
-            app.new_entry_kind = Some(false);
-            app.new_entry_parent = None;
-            app.new_entry_name.clear();
-        }
-        if icon_button(ui, Icon::FolderPlus, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
-            .on_hover_text("New Folder")
-            .clicked()
-        {
-            app.new_entry_kind = Some(true);
-            app.new_entry_parent = None;
-            app.new_entry_name.clear();
-        }
-        if icon_button(ui, Icon::Folder, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
-            .on_hover_text("Open Folder")
-            .clicked()
-        {
-            if let Some(dir) = win32_snap::pick_folder("Open Workspace Folder") {
-                app.open_project_folder(dir);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, Icon::Folder, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
+                .on_hover_text("Open Folder")
+                .clicked()
+            {
+                if let Some(dir) = win32_snap::pick_folder("Open Workspace Folder") {
+                    app.open_project_folder(dir);
+                }
             }
-        }
+            if icon_button(ui, Icon::FolderPlus, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
+                .on_hover_text("New Folder")
+                .clicked()
+            {
+                app.new_entry_kind = Some(true);
+                app.new_entry_parent = None;
+                app.new_entry_name.clear();
+            }
+            if icon_button(ui, Icon::FileText, 22.0, 12.0, theme::GLASS_FILL(), theme::GLASS_FILL_HOVER(), Stroke::NONE, theme::TEXT_PRIMARY(), 5.0)
+                .on_hover_text("New File")
+                .clicked()
+            {
+                app.new_entry_kind = Some(false);
+                app.new_entry_parent = None;
+                app.new_entry_name.clear();
+            }
+            ui.add(
+                TextEdit::singleline(&mut app.ui.file_filter)
+                    .hint_text("Filter files…")
+                    .desired_width(f32::INFINITY),
+            );
+        });
     });
 
     if !app.has_folder {
@@ -5699,7 +5682,7 @@ mod tests {
         let ui = UiState::default();
         assert_eq!(ui.mode, AppMode::Chat);
         assert!(ui.sidebar_open);
-        assert_eq!(ui.sidebar_tab, SidebarTab::HuggingFace);
+        assert_eq!(ui.sidebar_tab, SidebarTab::Chats);
         assert!(!ui.drawer_open);
     }
 }
