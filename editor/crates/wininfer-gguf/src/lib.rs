@@ -1,4 +1,4 @@
-//! Read-only GGUF inspector crate copied from `rust_backend` (untouched).
+//! Read-only GGUF file parser.
 
 pub mod gguf;
 pub mod mmap;
