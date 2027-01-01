@@ -139,7 +139,6 @@ See [verified performance and app footprint](docs/verified_performance.md) for m
 ctest --test-dir build/release --output-on-failure
 cargo test --manifest-path editor/Cargo.toml --workspace
 cargo clippy --manifest-path editor/Cargo.toml --workspace --all-targets -- -D warnings
-cargo test --manifest-path rust_backend/Cargo.toml
 ```
 
 ## Project map
@@ -148,6 +147,5 @@ cargo test --manifest-path rust_backend/Cargo.toml
 | --- | --- |
 | `source/` | C++20 runtime, tokenizer, CUDA kernels, CLI, tests, and benchmarks |
 | `editor/` | Desktop app, local model host, and supporting crates ([guide](editor/README.md)) |
-| `rust_backend/` | Standalone Rust GGUF, quantization, and KV-cache code (not used by the app) |
 | `tools/` | Generator for the tokenizer's Unicode tables |
 | `docs/` | Performance notes |
