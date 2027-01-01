@@ -1,4 +1,5 @@
-//! Agent state, diff-review hunks, permissions, checkpoints, and `AgentBackend` trait.
+//! Agent state, model reply parsing (tool calls, file blocks, edits), diff-review hunks and
+//! permissions.
 //! Strictly decoupled from egui so all state transitions are unit-testable.
 
 const MAX_TOOL_COMMAND_BYTES: usize = 4096;
@@ -9,33 +10,6 @@ pub enum AgentStatus {
     Waiting,
     Done,
     Paused,
-    Fixing,
-}
-
-impl AgentStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Working => "Working",
-            Self::Waiting => "Waiting",
-            Self::Done => "Done",
-            Self::Paused => "Paused",
-            Self::Fixing => "Fixing",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepState {
-    Done,
-    Running,
-    Pending,
-}
-
-#[derive(Debug, Clone)]
-pub struct PlanStep {
-    pub title: String,
-    pub tool_detail: String,
-    pub state: StepState,
 }
 
 #[derive(Debug, Clone)]
@@ -63,10 +37,16 @@ pub struct PermissionRequest {
     pub reason: String,
 }
 
+/// Edits to one file: (lines to find, lines to put there).
+pub type Hunks = Vec<(Vec<String>, Vec<String>)>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentToolCall {
-    ReadFile { path: String },
+    /// `start_line` is 1-based; large files are returned a page at a time.
+    ReadFile { path: String, start_line: usize },
     CreateFile { path: String, content: String },
+    /// Replace exact line blocks.
+    EditFile { path: String, hunks: Hunks },
     CreateDir { path: String },
     RenameFile { from: String, to: String },
     DeleteFile { path: String },
@@ -110,6 +90,10 @@ const KNOWN_TOOLS: &[&str] = &[
     "write_file",
     "write_to_file",
     "save_file",
+    "edit_file",
+    "edit",
+    "replace_in_file",
+    "str_replace",
     "create_dir",
     "mkdir",
     "rename_file",
@@ -189,19 +173,77 @@ fn first_known_json(s: &str) -> Option<(usize, usize, serde_json::Value)> {
 #[derive(Clone, Copy)]
 enum Marker {
     WriteFile,
+    Edit,
+    Tag,
     ToolCall,
     Function,
+}
+
+/// First `<tool_name ...` shorthand. Read-only tools only: a tag quoted in an explanation must
+/// never change or delete anything.
+fn find_tool_tag(s: &str) -> Option<usize> {
+    const READ_ONLY: [&str; 4] = ["read_file", "search_workspace", "git_status", "git_diff"];
+    s.match_indices('<').map(|(i, _)| i).find(|&i| {
+        READ_ONLY.iter().any(|name| {
+            s[i + 1..].strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '/', '>']))
+        })
+    })
 }
 
 fn next_marker(s: &str) -> Option<(usize, Marker)> {
     [
         ("<write_file ", Marker::WriteFile),
+        ("<edit ", Marker::Edit),
+        ("<wininfer_edit ", Marker::Edit),
         ("<tool_call>", Marker::ToolCall),
         ("<function=", Marker::Function),
     ]
     .iter()
     .filter_map(|(tag, kind)| s.find(tag).map(|i| (i, *kind)))
+    .chain(find_tool_tag(s).map(|i| (i, Marker::Tag)))
     .min_by_key(|(i, _)| *i)
+}
+
+/// Leading `key="value"` pairs of `s`, and what follows them.
+fn read_attributes(mut s: &str) -> (serde_json::Map<String, serde_json::Value>, &str) {
+    let mut args = serde_json::Map::new();
+    loop {
+        s = s.trim_start();
+        let attribute = s.split_once('=').and_then(|(key, value)| {
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let (text, after) = value[1..].split_once(quote)?;
+            let key = key.trim();
+            let is_name = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            is_name.then_some((key, text, after))
+        });
+        let Some((key, text, after)) = attribute else {
+            return (args, s);
+        };
+        args.insert(key.to_string(), serde_json::Value::String(text.to_string()));
+        s = after;
+    }
+}
+
+/// `<read_file path="a.py" />`: the XML shorthand some replies use instead of a tool call.
+fn parse_tag_call_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
+    let name: String = s[1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+    let (args, rest) = read_attributes(&s[1 + name.len()..]);
+    let closing = format!("</{name}>");
+    let after = rest.strip_prefix("/>").or_else(|| {
+        let body = rest.strip_prefix('>')?;
+        let trimmed = body.trim_start();
+        // `<read_file path="a.py"></read_file>`, or an opening tag that ends the reply: the model
+        // stopped to wait for the result.
+        trimmed
+            .strip_prefix(closing.as_str())
+            .or_else(|| trimmed.is_empty().then_some(trimmed))
+    });
+    let Some(after) = after else {
+        // Not a tag call after all: carry on after the `<`.
+        return Ok((None, 1));
+    };
+    let value = serde_json::json!({"name": name, "arguments": args});
+    Ok((call_from_value(&value).ok(), s.len() - after.len()))
 }
 
 fn strip_one_newline(v: &str) -> &str {
@@ -321,6 +363,67 @@ fn parse_write_file_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String
     ))
 }
 
+/// `<edit path="...">` SEARCH/REPLACE block at the start of `s`.
+fn parse_edit_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
+    let close = if s.starts_with("<edit") { "</edit>" } else { "</wininfer_edit>" };
+    let Some(end) = s.find(close) else {
+        // A tag merely mentioned in prose has no SEARCH marker and is not a block.
+        if !s.contains("<<<<<<<") {
+            return Ok((None, "<edit".len()));
+        }
+        return Err(format!("Incomplete edit block; reply was cut off before {close}"));
+    };
+    let used = end + close.len();
+    // One block may hold several SEARCH/REPLACE pairs for the same file.
+    let found = crate::edits::parse_edit_hunks(&s[..used], None);
+    let call = found.first().map(|first| AgentToolCall::EditFile {
+        path: first.file_rel.clone(),
+        hunks: found
+            .iter()
+            .map(|h| (h.removed_lines.clone(), h.added_lines.clone()))
+            .collect(),
+    });
+    Ok((call, used))
+}
+
+/// The hunks of an `edit_file` call: `search`/`replace` arguments, or a `blocks` list of them.
+fn edit_hunks(args: &serde_json::Map<String, serde_json::Value>) -> Result<Hunks, String> {
+    let lines = |text: &str| -> Vec<String> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        text.strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r').to_string())
+            .collect()
+    };
+    let pick = |map: &serde_json::Map<String, serde_json::Value>, keys: &[&str]| {
+        keys.iter().find_map(|k| map.get(*k).and_then(serde_json::Value::as_str)).map(str::to_string)
+    };
+    const SEARCH: &[&str] = &["search", "old", "old_string", "old_str", "old_text"];
+    const REPLACE: &[&str] = &["replace", "new", "new_string", "new_str", "new_text"];
+    let listed = match args.get("blocks").or_else(|| args.get("edits")) {
+        Some(serde_json::Value::String(json)) => serde_json::from_str::<serde_json::Value>(json).ok(),
+        other => other.cloned(),
+    };
+    let maps: Vec<&serde_json::Map<String, serde_json::Value>> = match &listed {
+        Some(serde_json::Value::Array(items)) => items.iter().filter_map(serde_json::Value::as_object).collect(),
+        _ => vec![args],
+    };
+    let mut hunks = Vec::new();
+    for map in maps {
+        match (pick(map, SEARCH), pick(map, REPLACE)) {
+            (Some(search), Some(replace)) if !search.is_empty() => hunks.push((lines(&search), lines(&replace))),
+            _ => return Err("Tool `edit_file` requires a non-empty `search` and a `replace`".to_string()),
+        }
+    }
+    if hunks.is_empty() {
+        return Err("Tool `edit_file` requires a `search` and a `replace`".to_string());
+    }
+    Ok(hunks)
+}
+
 /// Qwen-native XML tool call at the start of `s`:
 /// `<function=NAME><parameter=KEY>VALUE</parameter>...</function>`.
 fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> {
@@ -329,6 +432,12 @@ fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> 
         return Err("Incomplete tool call; reply was cut off inside <function=...>".to_string());
     };
     let header = after[..gt].trim();
+    // `<function=create_dir path="docs" />` is complete as it stands, with no body to look for.
+    if let Some(open) = header.strip_suffix('/') {
+        let (name, attrs) = open.split_once(char::is_whitespace).unwrap_or((open, ""));
+        let value = serde_json::json!({"name": name.trim(), "arguments": read_attributes(attrs).0});
+        return Ok((Some(call_from_value(&value)?), "<function=".len() + gt + 1));
+    }
     let (name_raw, attrs) = header
         .split_once(char::is_whitespace)
         .unwrap_or((header, ""));
@@ -351,10 +460,14 @@ fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> 
                 .ok_or_else(|| {
                     "Incomplete <write_file> block; reply was cut off before </write_file>".to_string()
                 })?;
-            let content = body_all[..end]
+            let mut raw = &body_all[..end];
+            if let Some(stripped) = raw.trim_end().strip_suffix("</parameter>") {
+                raw = stripped;
+            }
+            let content = raw
                 .strip_prefix("\r\n")
-                .or_else(|| body_all[..end].strip_prefix('\n'))
-                .unwrap_or(&body_all[..end])
+                .or_else(|| raw.strip_prefix('\n'))
+                .unwrap_or(raw)
                 .to_string();
             // Swallow any run of closing tags (`</write_file></function></tool_call>` ...).
             let mut used = body_start + end;
@@ -373,7 +486,7 @@ fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> 
             return Ok((Some(call_from_value(&value)?), used));
         }
     }
-    let (body, consumed, closed) = match body_all.find("</function>") {
+    let (body, mut consumed, closed) = match body_all.find("</function>") {
         Some(end) => (&body_all[..end], body_start + end + "</function>".len(), true),
         None => (body_all, s.len(), false),
     };
@@ -386,19 +499,41 @@ fn parse_function_at(s: &str) -> Result<(Option<AgentToolCall>, usize), String> 
         };
         let key = after_p[..pgt].trim().trim_matches('"').trim_matches('\'').to_string();
         let value_all = &after_p[pgt + 1..];
-        let Some(vend) = value_all.find("</parameter>") else {
-            return Err(format!(
-                "Incomplete tool call; reply was cut off inside parameter `{key}` of `{name}`"
-            ));
+        // Models often close a file body with `</write_file>` instead of `</parameter>`.
+        let (value, used) = match value_all.find("</parameter>") {
+            Some(v) => (strip_one_newline(&value_all[..v]), v + "</parameter>".len()),
+            None => {
+                let raw_close = matches!(key.as_str(), "content" | "contents")
+                    .then(|| find_write_file_close(value_all))
+                    .flatten();
+                let Some((v, used)) = raw_close else {
+                    return Err(format!(
+                        "Incomplete tool call; reply was cut off inside parameter `{key}` of `{name}`"
+                    ));
+                };
+                // As in a raw <write_file> block, the file keeps its final newline.
+                let body = &value_all[..v];
+                (body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(body), used)
+            }
         };
-        let value = strip_one_newline(&value_all[..vend]);
         let json_value = match (key.as_str(), value.trim()) {
             ("regex", "true") => serde_json::Value::Bool(true),
             ("regex", "false") => serde_json::Value::Bool(false),
             _ => serde_json::Value::String(value.to_string()),
         };
         args.insert(key, json_value);
-        rest = &value_all[vend + "</parameter>".len()..];
+        rest = &value_all[used..];
+        if !closed {
+            // Without `</function>`, the call ends after its last parameter.
+            consumed = s.len() - rest.len();
+        }
+    }
+    if closed && args.is_empty() && resolve_tool_name(&name) == Some("run_command") {
+        let command = body.trim();
+        let command = command.strip_suffix("</parameter>").unwrap_or(command).trim();
+        if !command.is_empty() && !command.starts_with('<') {
+            args.insert("command".to_string(), serde_json::Value::String(command.to_string()));
+        }
     }
     if !closed && args.is_empty() {
         return Err(format!("Incomplete tool call; reply was cut off inside `{name}`"));
@@ -469,6 +604,8 @@ pub fn parse_tool_calls(response: &str) -> Result<Vec<AgentToolCall>, String> {
         let at = pos + rel;
         let parsed = match kind {
             Marker::WriteFile => parse_write_file_at(&text[at..]),
+            Marker::Edit => parse_edit_at(&text[at..]),
+            Marker::Tag => parse_tag_call_at(&text[at..]),
             Marker::ToolCall => parse_tool_call_at(&text[at..]),
             Marker::Function => parse_function_at(&text[at..]),
         };
@@ -512,6 +649,7 @@ pub fn parse_tool_calls(response: &str) -> Result<Vec<AgentToolCall>, String> {
 }
 
 /// First workspace action in a model reply (see [`parse_tool_calls`]).
+#[cfg(test)]
 pub fn parse_tool_call(response: &str) -> Result<Option<AgentToolCall>, String> {
     Ok(parse_tool_calls(response)?.into_iter().next())
 }
@@ -536,6 +674,15 @@ fn call_from_value(value: &serde_json::Value) -> Result<AgentToolCall, String> {
     let call = match name {
         "read_file" => AgentToolCall::ReadFile {
             path: any_arg(PATH_KEYS)?,
+            start_line: ["start_line", "offset", "line"]
+                .iter()
+                .find_map(|k| args.get(*k))
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+                .map_or(1, |n| n.max(1) as usize),
+        },
+        "edit_file" | "edit" | "replace_in_file" | "str_replace" => AgentToolCall::EditFile {
+            path: any_arg(PATH_KEYS)?,
+            hunks: edit_hunks(args)?,
         },
         "create_file" | "write_file" | "write_to_file" | "save_file" => AgentToolCall::CreateFile {
             path: any_arg(PATH_KEYS)?,
@@ -584,7 +731,7 @@ fn call_from_value(value: &serde_json::Value) -> Result<AgentToolCall, String> {
         "git_commit" => {
             let message = any_arg(&["message"])?;
             if message.trim().is_empty() || message.len() > 200 {
-                return Err("Commit message must contain 1â€“200 bytes".to_string());
+                return Err("Commit message must contain 1-200 bytes".to_string());
             }
             AgentToolCall::GitCommit { message }
         }
@@ -824,7 +971,8 @@ fn push_text(parts: &mut Vec<ReplyPart>, s: &str) {
 
 /// `<edit path="...">` SEARCH/REPLACE block at the start of `s`: (part, bytes used).
 fn edit_part_at(s: &str) -> (ReplyPart, usize) {
-    let Some(end) = s.find("</edit>") else {
+    let close = if s.starts_with("<edit") { "</edit>" } else { "</wininfer_edit>" };
+    let Some(end) = s.find(close) else {
         return (partial_part(s).with_tool("edit"), s.len());
     };
     let body = &s[..end];
@@ -845,7 +993,7 @@ fn edit_part_at(s: &str) -> (ReplyPart, usize) {
             added += 1;
         }
     }
-    (ReplyPart::Edit { path, added, removed }, end + "</edit>".len())
+    (ReplyPart::Edit { path, added, removed }, end + close.len())
 }
 
 impl ReplyPart {
@@ -918,28 +1066,22 @@ fn split_actions(text: &str, parts: &mut Vec<ReplyPart>) {
     let mut saw_marker = false;
     loop {
         let tail = &text[pos..];
-        let edit_at = tail.find("<edit ");
-        let marker = next_marker(tail);
-        let next = match (marker, edit_at) {
-            (Some((m, _)), Some(e)) if e < m => Some((e, None)),
-            (Some((m, k)), _) => Some((m, Some(k))),
-            (None, Some(e)) => Some((e, None)),
-            (None, None) => None,
-        };
-        let Some((rel, kind)) = next else {
+        let Some((rel, kind)) = next_marker(tail) else {
             break;
         };
         saw_marker = true;
         push_text(parts, &tail[..rel]);
         let block = &tail[rel..];
-        let Some(kind) = kind else {
-            let (part, used) = edit_part_at(block);
-            parts.push(part);
-            pos += rel + used.max(1);
-            continue;
-        };
         let parsed = match kind {
+            // Edit blocks are shown with their line counts rather than as a generic action.
+            Marker::Edit => {
+                let (part, used) = edit_part_at(block);
+                parts.push(part);
+                pos += rel + used.max(1);
+                continue;
+            }
             Marker::WriteFile => parse_write_file_at(block),
+            Marker::Tag => parse_tag_call_at(block),
             Marker::ToolCall => parse_tool_call_at(block),
             Marker::Function => parse_function_at(block),
         };
@@ -973,129 +1115,6 @@ fn split_actions(text: &str, parts: &mut Vec<ReplyPart>) {
         rest = &rest[end..];
     }
     push_text(parts, rest);
-}
-
-#[derive(Debug, Clone)]
-pub struct Checkpoint {
-    #[allow(dead_code)]
-    pub id: usize,
-    pub label: String,
-    pub timestamp: String,
-    pub snapshot_hunks: Vec<PendingHunk>,
-    pub status: AgentStatus,
-}
-
-#[derive(Debug, Clone)]
-pub struct AgentSession {
-    pub name: String,
-    pub worktree: String,
-    pub status: AgentStatus,
-}
-
-#[derive(Debug, Clone)]
-pub struct ContextItem {
-    pub rel_path: String,
-    pub tokens: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct ProblemItem {
-    pub file_rel: String,
-    pub line: usize,
-    pub message: String,
-}
-
-/// Abstract agent execution backend.
-/// TODO(real-backend): wire to `wininfer-host` tool-calling & git worktree/snapshot ops.
-pub trait AgentBackend {
-    #[allow(dead_code)]
-    fn plan(&self, task: &str) -> Vec<PlanStep>;
-    #[allow(dead_code)]
-    fn apply_edit(&self, file_rel: &str, hunks: &mut Vec<PendingHunk>);
-    #[allow(dead_code)]
-    fn run_command(&self, cmd: &str) -> String;
-    #[allow(dead_code)]
-    fn checkpoint(&self, label: &str, hunks: &[PendingHunk], status: AgentStatus) -> Checkpoint;
-    fn restore(&self, cp: &Checkpoint) -> (Vec<PendingHunk>, AgentStatus);
-}
-
-#[derive(Default)]
-pub struct MockAgentBackend {
-    #[allow(dead_code)]
-    next_cp_id: std::cell::Cell<usize>,
-}
-
-impl AgentBackend for MockAgentBackend {
-    fn plan(&self, task: &str) -> Vec<PlanStep> {
-        vec![
-            PlanStep {
-                title: "Read active file and inspect API".to_string(),
-                tool_detail: "read 2 files".to_string(),
-                state: StepState::Done,
-            },
-            PlanStep {
-                title: if task.to_ascii_lowercase().contains("guard") {
-                    "Add empty-model guard".to_string()
-                } else {
-                    let s: String = task.chars().take(36).collect();
-                    format!("Apply edit: {s}")
-                },
-                tool_detail: "edit lib.rs +4 -1".to_string(),
-                state: StepState::Done,
-            },
-            PlanStep {
-                title: "Add unit test coverage".to_string(),
-                tool_detail: "edit tests.rs +12".to_string(),
-                state: StepState::Done,
-            },
-            PlanStep {
-                title: "Run cargo test".to_string(),
-                tool_detail: "needs approval".to_string(),
-                state: StepState::Running,
-            },
-            PlanStep {
-                title: "Summarize diff & report".to_string(),
-                tool_detail: "pending approval".to_string(),
-                state: StepState::Pending,
-            },
-        ]
-    }
-
-    fn apply_edit(&self, file_rel: &str, hunks: &mut Vec<PendingHunk>) {
-        let id = hunks.iter().map(|h| h.id).max().unwrap_or(0) + 1;
-        hunks.push(PendingHunk {
-            id,
-            file_rel: file_rel.to_string(),
-            start_line: 6,
-            removed_lines: vec!["log::info!(\"loaded\");".to_string()],
-            added_lines: vec![
-                "if m.is_empty() {".to_string(),
-                "    return Err(Error::Empty);".to_string(),
-                "}".to_string(),
-                "log::info!(\"loaded {}\", m.name());".to_string(),
-            ],
-        });
-    }
-
-    fn run_command(&self, cmd: &str) -> String {
-        format!("$ {cmd}\n[mock] queued for execution in workspace\n")
-    }
-
-    fn checkpoint(&self, label: &str, hunks: &[PendingHunk], status: AgentStatus) -> Checkpoint {
-        let id = self.next_cp_id.get() + 1;
-        self.next_cp_id.set(id);
-        Checkpoint {
-            id,
-            label: label.to_string(),
-            timestamp: "just now".to_string(),
-            snapshot_hunks: hunks.to_vec(),
-            status,
-        }
-    }
-
-    fn restore(&self, cp: &Checkpoint) -> (Vec<PendingHunk>, AgentStatus) {
-        (cp.snapshot_hunks.clone(), cp.status)
-    }
 }
 
 pub fn hunk_totals(hunks: &[PendingHunk]) -> (usize, usize, usize) {
@@ -1132,13 +1151,33 @@ pub fn apply_permission_decision(decision: PermissionDecision) -> (bool, AgentSt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repairs_tool_calls_seen_from_the_local_model() {
+        let reply = "<tool_call>\n<function=write_file path=\"calc.py\">\nprint(1)\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(
+            super::parse_tool_calls(reply).unwrap(),
+            vec![super::AgentToolCall::CreateFile { path: "calc.py".into(), content: "print(1)\n".into() }]
+        );
+        let reply = "<tool_call>\n<function=run_command>\ngit commit -m \"x\"\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(
+            super::parse_tool_calls(reply).unwrap(),
+            vec![super::AgentToolCall::RunCommand { command: "git commit -m \"x\"".into() }]
+        );
+    }
+
     use super::*;
 
     #[test]
     fn accept_reject_hunk_updates_totals() {
-        let backend = MockAgentBackend::default();
-        let mut hunks = Vec::new();
-        backend.apply_edit("crates/llm/src/lib.rs", &mut hunks);
+        let mut hunks = vec![PendingHunk {
+            id: 1,
+            file_rel: "crates/llm/src/lib.rs".to_string(),
+            start_line: 6,
+            removed_lines: vec!["log::info!(\"loaded\");".to_string()],
+            added_lines: ["if m.is_empty() {", "    return Err(Error::Empty);", "}", "log::info!(\"loaded\");"]
+                .map(String::from)
+                .to_vec(),
+        }];
         assert_eq!(hunk_totals(&hunks), (1, 4, 1));
         assert!(resolve_hunk(&mut hunks, 1).is_some());
         assert_eq!(hunk_totals(&hunks), (0, 0, 0));
@@ -1160,7 +1199,8 @@ mod tests {
         assert_eq!(
             parse_tool_call(r#"Need context. <tool_call>{"name":"read_file","arguments":{"path":"src/lib.rs"}}</tool_call>"#).unwrap(),
             Some(AgentToolCall::ReadFile {
-                path: "src/lib.rs".to_string()
+                path: "src/lib.rs".to_string(),
+                start_line: 1
             })
         );
         assert!(
@@ -1275,7 +1315,7 @@ mod tests {
 
     #[test]
     fn parses_tool_call_with_mismatched_closing_tag() {
-        let resp = "<write_æ–‡ä»¶>\n</write_æ–‡ä»¶>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"pagoda-garden.html\",\"content\":\"<h1>Hi</h1>\"}}</code></invoke>";
+        let resp = "<write_\u{6587}\u{4ef6}>\n</write_\u{6587}\u{4ef6}>\n<tool_call>{\"name\":\"create_file\",\"arguments\":{\"path\":\"pagoda-garden.html\",\"content\":\"<h1>Hi</h1>\"}}</code></invoke>";
         assert_eq!(
             parse_tool_call(resp).unwrap(),
             Some(AgentToolCall::CreateFile {
@@ -1351,6 +1391,54 @@ mod tests {
             }]
         );
         assert!(parse_tool_calls("<tool_call>\n<function=write_file path=\"a.py\">\nprint(").is_err());
+    }
+
+    #[test]
+    fn parses_edits_as_actions_in_every_form_the_model_uses() {
+        let edit = AgentToolCall::EditFile {
+            path: "a.py".into(),
+            hunks: vec![(vec!["x = 1".to_string()], vec!["x = 2".to_string()])],
+        };
+        let block = "<edit path=\"a.py\">\n<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n</edit>";
+        let xml = "<tool_call>\n<function=edit>\n<parameter=path>\na.py\n</parameter>\n<parameter=search>\nx = 1\n</parameter>\n<parameter=replace>\nx = 2\n</parameter>\n</function>\n</tool_call>";
+        let listed = "<tool_call>\n<function=edit_file>\n<parameter=path>\na.py\n</parameter>\n<parameter=blocks>\n[{\"search\": \"x = 1\", \"replace\": \"x = 2\"}]\n</parameter>\n</function>\n</tool_call>";
+        for reply in [block, xml, listed] {
+            assert_eq!(parse_tool_calls(reply).unwrap(), vec![edit.clone()], "{reply}");
+        }
+        // A tag mentioned in prose is not an action; a cut-off block asks for the rest.
+        assert_eq!(parse_tool_calls("Use an <edit path=\"a\"> block.").unwrap(), vec![]);
+        assert!(parse_tool_calls("<edit path=\"a.py\">\n<<<<<<< SEARCH\nx").unwrap_err().starts_with("Incomplete"));
+        assert_eq!(
+            parse_tool_call("<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n</parameter>\n<parameter=start_line>\n120\n</parameter>\n</function>\n</tool_call>").unwrap(),
+            Some(AgentToolCall::ReadFile { path: "a.py".into(), start_line: 120 })
+        );
+    }
+
+    #[test]
+    fn accepts_other_tag_shapes_captured_from_the_local_model() {
+        // A file parameter closed with </write_file>, followed by chatter.
+        let reply = "<tool_call>\n<function=write_file>\n<parameter=path>\nsnake.html\n</parameter>\n<parameter=content>\n<html>\n</html>\n</write_file></write_file>\nsnake.html written.</write_file>";
+        assert_eq!(
+            parse_tool_calls(reply).unwrap(),
+            vec![AgentToolCall::CreateFile { path: "snake.html".into(), content: "<html>\n</html>\n".into() }]
+        );
+        assert_eq!(
+            parse_tool_calls("<read_file path=\"inventory.py\" />").unwrap(),
+            vec![AgentToolCall::ReadFile { path: "inventory.py".into(), start_line: 1 }]
+        );
+        assert_eq!(parse_tool_calls("<git_status/>").unwrap(), vec![AgentToolCall::GitStatus]);
+        // HTML in prose is not a tool call, and the shorthand never deletes.
+        assert_eq!(parse_tool_calls("Use <br /> and <read_file path> in docs.").unwrap(), vec![]);
+        assert_eq!(parse_tool_calls("e.g. <delete_file path=\"a.py\" />").unwrap(), vec![]);
+        // A self-closing call must not swallow the block after it.
+        let reply = "<tool_call>\n<function=create_dir path=\"tests\" />\n<tool_call>\n<function=write_file path=\"fib.py\">\nx = 1\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(
+            parse_tool_calls(reply).unwrap(),
+            vec![
+                AgentToolCall::CreateDir { path: "tests".into() },
+                AgentToolCall::CreateFile { path: "fib.py".into(), content: "x = 1\n".into() },
+            ]
+        );
     }
 
     #[test]
@@ -1444,16 +1532,38 @@ mod tests {
         // Never write a cut-off block.
         assert!(fenced_files_from_reply("make hello.py", "```python\nprint(").is_empty());
     }
+
     #[test]
-    fn checkpoint_save_and_restore() {
-        let backend = MockAgentBackend::default();
-        let mut hunks = Vec::new();
-        backend.apply_edit("lib.rs", &mut hunks);
-        let cp = backend.checkpoint("After guard edit", &hunks, AgentStatus::Waiting);
-        hunks.clear();
-        assert!(hunks.is_empty());
-        let (restored, st) = backend.restore(&cp);
-        assert_eq!(restored.len(), 1);
-        assert_eq!(st, AgentStatus::Waiting);
+    fn opening_tag_that_ends_the_reply_is_a_read_request() {
+        // Captured from Qwen4: the model stops right after the opening tag to wait for the file.
+        let reply = "The file was created, but I should verify it.\n\n<read_file path=\"index.html\" start_line=\"480\">";
+        assert_eq!(
+            parse_tool_calls(reply).unwrap(),
+            vec![AgentToolCall::ReadFile { path: "index.html".into(), start_line: 480 }]
+        );
+        assert_eq!(parse_tool_calls("<read_file path=\"a.py\">\n</read_file>").unwrap().len(), 1);
+        assert_eq!(parse_tool_calls("Checking.\n<git_status>").unwrap(), vec![AgentToolCall::GitStatus]);
+        // In the middle of prose it is only a mention.
+        assert!(parse_tool_calls("Use <read_file path=\"a.py\"> to read, then edit it.").unwrap().is_empty());
     }
+
+    #[test]
+    fn one_edit_block_may_hold_several_replacements() {
+        let reply = "<edit path=\"a.py\">\n<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n<<<<<<< SEARCH\ny = 1\n=======\ny = 3\n>>>>>>> REPLACE\n</edit>";
+        assert_eq!(
+            parse_tool_calls(reply).unwrap(),
+            vec![AgentToolCall::EditFile {
+                path: "a.py".into(),
+                hunks: vec![
+                    (vec!["x = 1".to_string()], vec!["x = 2".to_string()]),
+                    (vec!["y = 1".to_string()], vec!["y = 3".to_string()]),
+                ],
+            }]
+        );
+        assert!(matches!(
+            split_reply(reply).as_slice(),
+            [ReplyPart::Edit { added: 2, removed: 2, .. }]
+        ));
+    }
+
 }
