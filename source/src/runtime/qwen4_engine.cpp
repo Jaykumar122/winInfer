@@ -4208,8 +4208,10 @@ Result<std::string> Qwen4Engine::generate(
                     if (!dst.is_ok()) return dst;
                 }
                 if (track_mtp_prefill) {
+                    // A one-token chunk runs through forward_token, which leaves its state in
+                    // streams_ (streams_batch_ may not even be allocated yet).
                     std::memcpy(mtp_prefill_h_hist_.data() + idx * hc_dim,
-                                streams_batch_.data(),
+                                chunk == 1u ? streams_.data() : streams_batch_.data(),
                                 static_cast<size_t>(chunk) * hc_dim * sizeof(f32));
                 }
                 idx += chunk;
@@ -4669,6 +4671,9 @@ Result<std::string> Qwen4Engine::generate(
             batch_tokens.push_back(cur_tok);
             for (u32 d : draft_tokens) batch_tokens.push_back(d);
             const u64 hist_base = token_history_.size();
+            // Size the buffer before the pass writes into it: growing it afterwards would zero the
+            // newest rows (argmax of an all-zero row is token 0, "!").
+            mtp_verify_logits_.resize(static_cast<size_t>(m_drafts + 1u) * vocab);
             Status st = forward_tokens_batch(
                 batch_tokens.data(), 1u + m_drafts, pos, true, mtp_verify_logits_.data(), true);
             if (!st.is_ok()) return st;
@@ -4682,7 +4687,6 @@ Result<std::string> Qwen4Engine::generate(
 
             // Note: verify_step(..., greedy=true) uses argmax directly on logits (order-preserving with softmax).
             // Apply repetition/presence penalties consistently so MTP never bypasses anti-repetition.
-            mtp_verify_logits_.resize(static_cast<size_t>(m_drafts + 1u) * vocab);
             if (sampling.repeat_penalty != 1.0f || sampling.presence_penalty != 0.0f) {
                 for (u32 row = 0; row <= m_drafts; ++row) {
                     samp.apply_penalties(
