@@ -170,42 +170,32 @@ struct RawEdit {
     added: Vec<String>,
 }
 
-fn parse_block_inner(inner: &str) -> Option<(Vec<String>, Vec<String>)> {
+/// Every `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` pair in one edit block, in order.
+fn parse_block_inner(inner: &str) -> Vec<(Vec<String>, Vec<String>)> {
     let lines: Vec<&str> = inner.lines().collect();
-    let mut search_start = None;
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim().starts_with("<<<<<<<") {
-            search_start = Some(i + 1);
+    let owned = |range: &[&str]| -> Vec<String> {
+        range.iter().map(|s| s.trim_end_matches('\r').to_string()).collect()
+    };
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let Some(open) = (i..lines.len()).find(|&k| lines[k].trim().starts_with("<<<<<<<")) else {
             break;
-        }
-    }
-    let search_start = search_start?;
-    let mut divider = None;
-    for (i, line) in lines.iter().enumerate().skip(search_start) {
-        let t = line.trim();
-        if t.len() >= 7 && t.chars().all(|c| c == '=') {
-            divider = Some(i);
+        };
+        let search_start = open + 1;
+        let Some(divider) = (search_start..lines.len()).find(|&k| {
+            let t = lines[k].trim();
+            t.len() >= 7 && t.chars().all(|c| c == '=')
+        }) else {
             break;
-        }
-    }
-    let divider = divider?;
-    let mut end = None;
-    for (i, line) in lines.iter().enumerate().skip(divider + 1) {
-        if line.trim().starts_with(">>>>>>>") {
-            end = Some(i);
+        };
+        let Some(end) = (divider + 1..lines.len()).find(|&k| lines[k].trim().starts_with(">>>>>>>")) else {
             break;
-        }
+        };
+        pairs.push((owned(&lines[search_start..divider]), owned(&lines[divider + 1..end])));
+        i = end + 1;
     }
-    let end = end?;
-    let removed = lines[search_start..divider]
-        .iter()
-        .map(|s| s.trim_end_matches('\r').to_string())
-        .collect();
-    let added = lines[divider + 1..end]
-        .iter()
-        .map(|s| s.trim_end_matches('\r').to_string())
-        .collect();
-    Some((removed, added))
+    pairs
 }
 
 fn parse_raw_edits(text: &str) -> Vec<RawEdit> {
@@ -250,12 +240,10 @@ fn parse_raw_edits(text: &str) -> Vec<RawEdit> {
         };
         if let Some(raw_path) = extract_attr(tag_text, &["path", "file", "file_path", "filename"])
         {
-            if let Some((removed, added)) =
-                parse_block_inner(&text[content_start..content_end])
-            {
-                if let Ok(path) = sanitize_rel_path(&raw_path) {
+            if let Ok(path) = sanitize_rel_path(&raw_path) {
+                for (removed, added) in parse_block_inner(&text[content_start..content_end]) {
                     out.push(RawEdit {
-                        path,
+                        path: path.clone(),
                         removed,
                         added,
                     });
@@ -289,6 +277,35 @@ pub fn parse_edit_hunks(text: &str, workspace_root: Option<&Path>) -> Vec<Pendin
                 start_line,
                 removed_lines: raw.removed,
                 added_lines: raw.added,
+            }
+        })
+        .collect()
+}
+
+/// Models often drop the indentation from a SEARCH block and its replacement. When the match had
+/// to ignore it, the same shift goes onto the replacement.
+fn reindent(added: Vec<String>, searched: &[String], found: &[String]) -> Vec<String> {
+    let first = |lines: &[String]| lines.iter().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
+    let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_string();
+    let (had, found_first) = (indent(&first(searched)), first(found));
+    let want = indent(&found_first);
+    let defines = |l: &str| ["def ", "async def ", "class ", "@"].iter().any(|k| l.starts_with(k));
+    // A new definition written after a statement belongs outside that statement's block, and so
+    // does everything that follows it.
+    let in_body = !defines(found_first.trim_start());
+    let mut outside = false;
+    added
+        .into_iter()
+        .map(|line| {
+            outside |= in_body && defines(&line);
+            if line.trim().is_empty() || outside {
+                line
+            } else if let Some(extra) = want.strip_prefix(had.as_str()) {
+                format!("{extra}{line}")
+            } else if let Some(extra) = had.strip_prefix(want.as_str()) {
+                line.strip_prefix(extra).map_or_else(|| line.clone(), str::to_string)
+            } else {
+                line
             }
         })
         .collect()
@@ -337,6 +354,7 @@ pub fn apply_hunk_text(content: &str, hunk: &PendingHunk) -> Result<String, Stri
                 removed.len()
             )
         })?;
+    let added = reindent(added, &removed, &lines[idx..idx + span_len]);
     let keep_trailing_nl = content.is_empty() || content.ends_with('\n');
     let mut new_lines: Vec<String> = Vec::with_capacity(lines.len() - span_len + added.len());
     new_lines.extend_from_slice(&lines[..idx]);
@@ -414,6 +432,24 @@ mod tests {
         let out = apply_hunk_text(content, &hunks[0]).unwrap();
         assert!(out.contains("def mul(a, b):"), "got:\n{out}");
         assert!(out.contains("def add(a, b):"), "got:\n{out}");
+    }
+
+    #[test]
+    fn edit_without_indentation_keeps_the_files_indentation() {
+        let lines = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        let hunk = |search: &str, replace: &str| PendingHunk {
+            id: 0,
+            file_rel: "a.py".into(),
+            start_line: 1,
+            removed_lines: lines(search),
+            added_lines: lines(replace),
+        };
+        let content = "def average(xs):\n    return sum(xs) / 2\n";
+        let out = apply_hunk_text(content, &hunk("return sum(xs) / 2", "n = len(xs)\nreturn sum(xs) / n")).unwrap();
+        assert_eq!(out, "def average(xs):\n    n = len(xs)\n    return sum(xs) / n\n");
+        // A function added after a statement stays at the top level.
+        let out = apply_hunk_text(content, &hunk("return sum(xs) / 2", "return sum(xs) / 2\n\ndef one():\n    return 1")).unwrap();
+        assert!(out.contains("    return sum(xs) / 2\n\ndef one():\n    return 1\n"), "{out}");
     }
 
     #[test]
