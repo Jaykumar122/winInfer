@@ -32,11 +32,15 @@ editor/.extensions.state
 editor/.ide-settings
 editor/.recent-projects
 editor/extensions/
+# Private conversations and copies of files the agent replaced
+editor/chats.json
+editor/chats.json.tmp
+editor/backups/
 
 # Downloaded model repositories, campaign artifacts, benchmarks, and reports
-models/
+/models/
 artifacts/
-benchmarks/
+/benchmarks/
 reports/
 manifests/
 docs/shots/
@@ -44,3 +48,5 @@ docs/shots/
 # Generated campaign prompts and top-level report exports
 artifacts/campaign_*/prompt_*.txt
 /WININFER_CAMPAIGN_*_FINAL_REPORT.md
+# Demo page the local agent generated while being tested
+editor/voxel-pagoda-garden.html
