@@ -295,6 +295,19 @@ fn query_engine_caps(cli_path: &str) -> EngineCaps {
     EngineCaps::default()
 }
 
+/// Reaps an engine that closed its output by itself and says how it ended.
+fn describe_exit(mut child: Child) -> String {
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    match child.wait().ok().and_then(|s| s.code()) {
+        Some(code) => format!("The model engine exited unexpectedly (exit code 0x{:08X}).", code as u32),
+        None => "The model engine exited unexpectedly.".to_string(),
+    }
+}
+
 fn stop_engine_locked(state: &Arc<HostState>) {
     let eng_opt = {
         let mut inner = state.inner.lock().unwrap();
@@ -490,23 +503,21 @@ fn start_engine(state: &Arc<HostState>, override_cfg: Option<EngineConfig>) -> R
             raw_line.clear();
             let line = match reader.read_until(b'\n', &mut raw_line) {
                 Ok(0) => {
-                    if let Some(tx) = active_tx_reader.lock().unwrap().take() {
-                        let _ = tx.send(json!({"event": "error", "message": "engine EOF"}));
-                    }
-                    let mut child_to_kill = None;
-                    {
+                    // A requested stop takes the engine before shutting it down, so finding it
+                    // here means it exited on its own.
+                    // Bind first: the lock must be released before the block below takes it again.
+                    let own_exit = st_reader.inner.lock().unwrap().engine.take();
+                    let crashed = own_exit.map(|eng| {
+                        let message = describe_exit(eng.child);
                         let mut inner = st_reader.inner.lock().unwrap();
-                        if inner.state != EngineState::Stopped {
-                            inner.state = EngineState::Stopped;
-                            push_log(&mut inner, "[host] engine stdout closed — cleaning up engine process");
-                        }
-                        if let Some(eng) = inner.engine.take() {
-                            child_to_kill = Some(eng.child);
-                        }
-                    }
-                    if let Some(mut c) = child_to_kill {
-                        let _ = c.kill();
-                        let _ = c.wait();
+                        inner.state = EngineState::Error;
+                        inner.last_error = Some(message.clone());
+                        push_log(&mut inner, format!("[host] {message}"));
+                        message
+                    });
+                    if let Some(tx) = active_tx_reader.lock().unwrap().take() {
+                        let message = crashed.as_deref().unwrap_or("engine stopped");
+                        let _ = tx.send(json!({"event": "error", "message": message}));
                     }
                     notify_status(&st_reader);
                     break;
@@ -1529,6 +1540,38 @@ mod tests {
             .unwrap_or(0);
         let body_part = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         (code, body_part.to_string())
+    }
+
+    #[test]
+    fn engine_that_dies_on_its_own_is_reported_as_an_error() {
+        let cli = r"D:\WinInfer\build\release\wininfer_cli.exe";
+        if !PathBuf::from(cli).exists() {
+            return;
+        }
+        let cfg = EngineConfig {
+            cli_path: cli.to_string(),
+            mock: true,
+            shards: Vec::new(),
+            mtp: None,
+            threads: 2,
+            max_seq: 4096,
+            enable_cuda: false,
+            moe_topk: None,
+            moe_topk_profile: None,
+        };
+        let state = build_state(cfg, "t".into(), PathBuf::from(r"D:\WinInfer\models"), query_engine_caps(cli));
+        start_engine(&state, None).unwrap();
+        let pid = state.inner.lock().unwrap().engine.as_ref().unwrap().child.id();
+        // Kill it behind the host's back, as a crash would.
+        let killed = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap();
+        assert!(killed.status.success());
+        let start = Instant::now();
+        while state.inner.lock().unwrap().state != EngineState::Error && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.state, EngineState::Error);
+        assert!(inner.last_error.as_deref().unwrap_or("").contains("exited unexpectedly"), "{:?}", inner.last_error);
     }
 
     #[test]
