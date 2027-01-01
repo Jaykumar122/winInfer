@@ -23,6 +23,14 @@ pub struct PackInput {
     pub repo_map: Vec<String>,
     pub pinned_files: Vec<FileSnippet>,
     pub history: Vec<ChatMessage>,
+    /// Shorter stand-ins for `history` entries (same indexes; may be empty), used oldest first
+    /// before any message is dropped.
+    pub history_compact: Vec<Option<String>>,
+    /// The oldest `compacted_before` history messages are sent shortened and the oldest
+    /// `dropped_before` are left out, as in the previous request of this chat (0 for a new chat).
+    /// Earlier choices are kept so the start of the prompt does not change between requests.
+    pub compacted_before: usize,
+    pub dropped_before: usize,
     pub current_file: Option<FileSnippet>,
     pub question: String,
     pub token_budget: usize,
@@ -33,7 +41,14 @@ pub struct PackedContext {
     pub messages: Vec<ChatMessage>,
     pub estimated_tokens: usize,
     pub truncated: bool,
+    /// Values to pass as `compacted_before` / `dropped_before` with the next request.
+    pub compacted_before: usize,
+    pub dropped_before: usize,
 }
+
+/// When history must shrink, it shrinks to this share of the room it has, so the next few
+/// requests fit without changing the start of the prompt again.
+const SHRINK_TARGET_PERCENT: usize = 60;
 
 pub fn pack_context(input: &PackInput) -> PackedContext {
     let budget = input.token_budget.max(256);
@@ -87,20 +102,45 @@ pub fn pack_context(input: &PackInput) -> PackedContext {
     let tail_tokens = estimate_tokens(&tail_content);
     let max_history_tokens = budget.saturating_sub(used + tail_tokens);
 
-    let mut kept_history = Vec::new();
-    let mut hist_used = 0usize;
-    for msg in input.history.iter().rev() {
-        let t = estimate_tokens(&msg.content) + 4;
-        if hist_used + t <= max_history_tokens {
-            kept_history.push(msg.clone());
-            hist_used += t;
-        } else {
+    let cost = |m: &ChatMessage| estimate_tokens(&m.content) + 4;
+    let mut history = input.history.clone();
+    let n = history.len();
+    let mut compacted = input.compacted_before.min(n);
+    let mut dropped = input.dropped_before.min(n);
+    let shorten = |history: &mut Vec<ChatMessage>, i: usize| -> bool {
+        match input.history_compact.get(i).and_then(Option::as_ref) {
+            Some(short) if *short != history[i].content => {
+                history[i].content = short.clone();
+                true
+            }
+            _ => false,
+        }
+    };
+    for i in 0..compacted {
+        truncated |= shorten(&mut history, i);
+    }
+    let mut total: usize = history[dropped..].iter().map(cost).sum();
+    if total > max_history_tokens {
+        // Shrink well below the limit in one step rather than a little on every request.
+        let target = max_history_tokens * SHRINK_TARGET_PERCENT / 100;
+        while total > target && compacted < n {
+            if compacted >= dropped {
+                let before = cost(&history[compacted]);
+                if shorten(&mut history, compacted) {
+                    total = total - before + cost(&history[compacted]);
+                    truncated = true;
+                }
+            }
+            compacted += 1;
+        }
+        while total > target && dropped < n {
+            total -= cost(&history[dropped]);
+            dropped += 1;
             truncated = true;
-            break;
         }
     }
-    kept_history.reverse();
-    messages.extend(kept_history);
+    let hist_used = total;
+    messages.extend(history.drain(dropped..));
 
     messages.push(ChatMessage::user(tail_content));
     let total = used + hist_used + tail_tokens;
@@ -109,6 +149,8 @@ pub fn pack_context(input: &PackInput) -> PackedContext {
         messages,
         estimated_tokens: total,
         truncated,
+        compacted_before: compacted,
+        dropped_before: dropped,
     }
 }
 
@@ -129,6 +171,9 @@ mod tests {
                 ChatMessage::user("first q"),
                 ChatMessage::assistant("first a"),
             ],
+            history_compact: vec![],
+            compacted_before: 0,
+            dropped_before: 0,
             current_file: Some(FileSnippet {
                 rel_path: "src/main.rs".into(),
                 content: "fn main() {}".into(),
@@ -158,6 +203,9 @@ mod tests {
                 ChatMessage::user("a".repeat(800)),
                 ChatMessage::assistant("b".repeat(800)),
             ],
+            history_compact: vec![],
+            compacted_before: 0,
+            dropped_before: 0,
             current_file: None,
             question: "short question".into(),
             token_budget: 256,
@@ -170,6 +218,69 @@ mod tests {
             .unwrap()
             .content
             .contains("short question"));
+    }
+
+    #[test]
+    fn shortens_old_messages_before_dropping_them() {
+        let input = PackInput {
+            system_prompt: "sys".into(),
+            repo_map: vec![],
+            pinned_files: vec![],
+            history: vec![
+                ChatMessage::user("make big.py"),
+                ChatMessage::assistant("a".repeat(2000)),
+                ChatMessage::user("ok"),
+            ],
+            history_compact: vec![None, Some("(wrote big.py)".into()), None],
+            compacted_before: 0,
+            dropped_before: 0,
+            current_file: None,
+            question: "next".into(),
+            token_budget: 256,
+        };
+        let packed = pack_context(&input);
+        let texts: Vec<&str> = packed.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["sys", "make big.py", "(wrote big.py)", "ok", "next"]);
+    }
+
+    #[test]
+    fn prompt_start_stays_the_same_while_the_chat_grows() {
+        // An agent loop: every step adds a bulky reply and a tool result.
+        let mut history = vec![ChatMessage::user("build it")];
+        let mut compact = vec![None];
+        let (mut compacted_before, mut dropped_before) = (0, 0);
+        let mut previous: Option<Vec<ChatMessage>> = None;
+        let mut prefix_changes = 0;
+        for step in 0..12 {
+            history.push(ChatMessage::assistant(format!("step {step} {}", "x".repeat(600))));
+            compact.push(Some(format!("(step {step} shortened)")));
+            history.push(ChatMessage::user(format!("result {step} {}", "y".repeat(300))));
+            compact.push(Some(format!("(result {step} shortened)")));
+            let packed = pack_context(&PackInput {
+                system_prompt: "sys".into(),
+                repo_map: vec![],
+                pinned_files: vec![],
+                history: history.clone(),
+                history_compact: compact.clone(),
+                compacted_before,
+                dropped_before,
+                current_file: None,
+                question: "go on".into(),
+                token_budget: 1_500,
+            });
+            assert!(packed.estimated_tokens <= 1_500, "step {step}: {}", packed.estimated_tokens);
+            (compacted_before, dropped_before) = (packed.compacted_before, packed.dropped_before);
+            let msgs = packed.messages[..packed.messages.len() - 1].to_vec();
+            if let Some(prev) = &previous {
+                // The previous request (minus its final question) must still be the start.
+                if msgs.len() < prev.len() || msgs[..prev.len()] != prev[..] {
+                    prefix_changes += 1;
+                }
+            }
+            previous = Some(msgs);
+        }
+        // Shrinking happens in a few large steps, not on every request.
+        assert!(prefix_changes <= 4, "prompt start changed {prefix_changes} times in 12 steps");
     }
 
     #[test]
@@ -188,6 +299,9 @@ mod tests {
                 },
             ],
             history: vec![ChatMessage::user("hi"), ChatMessage::assistant("hello")],
+            history_compact: vec![],
+            compacted_before: 0,
+            dropped_before: 0,
             current_file: Some(FileSnippet {
                 rel_path: "main.rs".into(),
                 content: "fn main() {}".into(),
@@ -212,6 +326,9 @@ mod tests {
                 content: "[package]".into(),
             }],
             history: vec![ChatMessage::user("q1"), ChatMessage::assistant("a1")],
+            history_compact: vec![],
+            compacted_before: 0,
+            dropped_before: 0,
             current_file: Some(FileSnippet {
                 rel_path: "src/lib.rs".into(),
                 content: "pub fn v1() {}".into(),
