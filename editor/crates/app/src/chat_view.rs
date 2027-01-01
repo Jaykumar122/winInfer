@@ -26,7 +26,7 @@ pub(crate) enum Item {
     Text(String),
     Thought { text: String, done: bool },
     Tool { call: AgentToolCall, result: Option<ToolResult> },
-    Edit { path: String, added: usize, removed: usize },
+    Edit { path: String, added: usize, removed: usize, result: Option<ToolResult> },
     Partial { tool: String, path: Option<String>, bytes: usize },
     Notice { text: String, ok: bool },
 }
@@ -35,6 +35,9 @@ pub(crate) enum Item {
 pub(crate) struct AgentTurn {
     pub items: Vec<Item>,
     pub tok_s: f64,
+    pub read_tokens: u64,
+    pub reused_tokens: u64,
+    pub ttft_ms: f64,
     pub tokens: u64,
     pub truncated: bool,
     pub cancelled: bool,
@@ -69,6 +72,46 @@ fn result_bodies(content: &str) -> Vec<String> {
         .collect()
 }
 
+/// A shorter stand-in for a history message, used only when the chat no longer fits the model's
+/// context: bulky file contents and tool output go, what was done stays.
+pub(crate) fn compact_for_history(role: &str, content: &str) -> Option<String> {
+    const SMALL: usize = 1500;
+    if role == "user" {
+        // For typed messages the content lacks the attached file and skill text that were sent.
+        return Some(if is_internal_message(content) {
+            crate::shorten_middle(content, SMALL / 2)
+        } else {
+            content.to_string()
+        });
+    }
+    if content.len() <= SMALL {
+        return None;
+    }
+    // Hidden reasoning is the first thing to go.
+    let visible = crate::agent::strip_reasoning(content);
+    let visible = visible.trim();
+    if visible.is_empty() {
+        return Some("(No answer: the previous reply ran out of room while reasoning.)".to_string());
+    }
+    let done: Vec<String> = crate::agent::parse_tool_calls(content)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|call| match call {
+            AgentToolCall::CreateFile { path, content } => {
+                Some(format!("wrote {path} ({} lines)", content.lines().count()))
+            }
+            AgentToolCall::EditFile { path, .. } => Some(format!("edited {path}")),
+            AgentToolCall::RunCommand { command } => Some(format!("ran `{}`", truncate_chars(command, 120))),
+            _ => None,
+        })
+        .collect();
+    Some(if done.is_empty() {
+        crate::shorten_middle(visible, SMALL)
+    } else {
+        format!("(Earlier reply shortened to save space: I {}. read_file shows current contents.)", done.join(", "))
+    })
+}
+
 /// Whether an IDE action result reports success.
 pub(crate) fn result_ok(text: &str) -> bool {
     let t = text.trim_start();
@@ -81,6 +124,12 @@ pub(crate) fn result_ok(text: &str) -> bool {
     ]
     .iter()
     .any(|p| t.starts_with(p))
+    {
+        return false;
+    }
+    // The file was saved but does not parse.
+    if (t.starts_with("Created file") || t.starts_with("Applied edit"))
+        && t.lines().any(|l| l.starts_with("Syntax check failed"))
     {
         return false;
     }
@@ -131,7 +180,7 @@ fn attach_results(turn: &mut AgentTurn, results: Vec<String>) {
     for r in results {
         let ok = result_ok(&r);
         let slot = turn.items.iter_mut().find_map(|it| match it {
-            Item::Tool { result, .. } if result.is_none() => Some(result),
+            Item::Tool { result, .. } | Item::Edit { result, .. } if result.is_none() => Some(result),
             _ => None,
         });
         match slot {
@@ -172,6 +221,11 @@ pub(crate) fn build_turns(history: &[ChatEntry]) -> Vec<Turn> {
         if let Some(st) = &e.stats {
             t.tokens += st.completion_tokens;
             t.tok_s = st.decode_tok_s;
+            t.read_tokens += st.prefill_tokens;
+            t.reused_tokens += st.reused_tokens;
+            if t.ttft_ms <= 0.0 {
+                t.ttft_ms = st.ttft_ms;
+            }
             t.truncated = st.truncated_by_context;
         }
         match e.finish_reason.as_deref() {
@@ -185,12 +239,25 @@ pub(crate) fn build_turns(history: &[ChatEntry]) -> Vec<Turn> {
                 ReplyPart::Text(s) => push_text_with_notices(&mut t.items, &s),
                 ReplyPart::Thought { text, done } => t.items.push(Item::Thought { text, done }),
                 ReplyPart::Action(call) => t.items.push(Item::Tool { call, result: None }),
-                ReplyPart::Edit { path, added, removed } => t.items.push(Item::Edit { path, added, removed }),
+                ReplyPart::Edit { path, added, removed } => {
+                    t.items.push(Item::Edit { path, added, removed, result: None })
+                }
                 ReplyPart::Partial { tool, path, bytes } => t.items.push(Item::Partial { tool, path, bytes }),
             }
         }
     }
     turns
+}
+
+fn speed_line(t: &AgentTurn) -> String {
+    let mut line = format!("{:.1} tok/s \u{00b7} {} tokens", t.tok_s, t.tokens);
+    if t.ttft_ms > 0.0 {
+        line.push_str(&format!(" \u{00b7} first token {:.1} s", t.ttft_ms / 1000.0));
+    }
+    if t.read_tokens + t.reused_tokens > 0 {
+        line.push_str(&format!(" \u{00b7} read {}, cached {}", t.read_tokens, t.reused_tokens));
+    }
+    line
 }
 
 fn is_tool_item(it: &Item) -> bool {
@@ -312,10 +379,7 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
                 app.open_code_drawer();
             }
         }
-        Some(UiAction::Continue) => {
-            app.chat_input = "Continue from exactly where you stopped.".to_string();
-            app.send_chat();
-        }
+        Some(UiAction::Continue) => app.continue_reply(),
         Some(UiAction::StartEdit { turn_idx, text }) => {
             app.ui.editing_turn = Some(turn_idx);
             app.ui.editing_text = text;
@@ -330,7 +394,6 @@ pub(crate) fn render_conversation(app: &mut AppState, ui: &mut Ui) {
             app.ui.editing_text.clear();
             if !trimmed.is_empty() && history_idx < app.chat_history.len() {
                 app.chat_history.truncate(history_idx);
-                app.plan_steps.clear();
                 app.pending_hunks.clear();
                 app.chat_input = trimmed;
                 app.send_chat();
@@ -561,7 +624,7 @@ fn agent_turn(ui: &mut Ui, ctx: &TurnCtx, t: &AgentTurn, action: &mut Option<UiA
             }
             if t.tokens > 0 {
                 ui.label(
-                    RichText::new(format!("{:.1} tok/s \u{00b7} {} tokens", t.tok_s, t.tokens))
+                    RichText::new(speed_line(t))
                         .font(theme::code_font(9.5))
                         .color(theme::TEXT_DIM()),
                 );
@@ -668,7 +731,8 @@ fn tool_group(
 fn tool_title(call: &AgentToolCall) -> (&'static str, Icon, Vec<String>) {
     match call {
         AgentToolCall::CreateFile { path, .. } => ("Write File", Icon::FileCode, vec![path.clone()]),
-        AgentToolCall::ReadFile { path } => ("Read File", Icon::FileText, vec![path.clone()]),
+        AgentToolCall::ReadFile { path, .. } => ("Read File", Icon::FileText, vec![path.clone()]),
+        AgentToolCall::EditFile { path, .. } => ("Edit File", Icon::FileCode, vec![path.clone()]),
         AgentToolCall::CreateDir { path } => ("Create Folder", Icon::FolderPlus, vec![path.clone()]),
         AgentToolCall::RenameFile { from, to } => ("Rename", Icon::Files, vec![from.clone(), to.clone()]),
         AgentToolCall::DeleteFile { path } => ("Delete", Icon::Trash, vec![path.clone()]),
@@ -794,7 +858,10 @@ fn tool_card(
                     let running = pending && ctx.active;
                     let file_like = matches!(
                         call,
-                        AgentToolCall::CreateFile { .. } | AgentToolCall::ReadFile { .. } | AgentToolCall::RenameFile { .. }
+                        AgentToolCall::CreateFile { .. }
+                            | AgentToolCall::EditFile { .. }
+                            | AgentToolCall::ReadFile { .. }
+                            | AgentToolCall::RenameFile { .. }
                     );
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -857,6 +924,12 @@ fn tool_card(
                             if let Some(r) = result.as_ref().filter(|r| !r.ok) {
                                 error_line(ui, &r.text);
                             }
+                            if let Some(note) = result
+                                .as_ref()
+                                .and_then(|r| r.text.lines().find(|l| l.starts_with("The previous version is saved in ")))
+                            {
+                                ui.label(RichText::new(note).font(theme::ui_font(10.5)).color(theme::TEXT_DIM()));
+                            }
                             if toggle_row(ui, id.with("details"), false, "Details", false) {
                                 code_box(ui, id.with("body"), &head_lines(content, 120), theme::TEXT_BODY(), 220.0);
                             }
@@ -874,10 +947,11 @@ fn tool_card(
                         }
                     }
                 }
-                Item::Edit { path, added, removed } => {
+                Item::Edit { path, added, removed, result } => {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_icon(ui, Icon::FileCode, 13.0, ctx.accent);
+                        let failed = result.as_ref().is_some_and(|r| !r.ok);
+                        draw_icon(ui, Icon::FileCode, 13.0, if failed { theme::REMOVED() } else { ctx.accent });
                         ui.label(RichText::new("Edit File").font(theme::ui_font(12.0)).strong().color(theme::TEXT_PRIMARY()));
                         if file_chip(ui, path, !ctx.streaming) {
                             *action = Some(UiAction::OpenFile(path.clone()));
@@ -885,6 +959,9 @@ fn tool_card(
                         ui.label(RichText::new(format!("+{added}")).font(theme::code_font(10.5)).color(theme::SUCCESS()));
                         ui.label(RichText::new(format!("-{removed}")).font(theme::code_font(10.5)).color(theme::REMOVED()));
                     });
+                    if let Some(r) = result.as_ref().filter(|r| !r.ok) {
+                        error_line(ui, &r.text);
+                    }
                 }
                 Item::Partial { tool, path, bytes } => {
                     let live = ctx.streaming && is_final;
@@ -1190,9 +1267,7 @@ pub(crate) fn render_session_header(app: &mut AppState, ui: &mut Ui) {
         });
     });
     if new_chat {
-        app.agent_fresh = true;
-        app.chat_history.clear();
-        app.agent_changed_files.clear();
+        crate::antigravity_ui::start_new_chat_pub(app);
     }
     ui.add_space(6.0);
 }
@@ -1202,12 +1277,22 @@ mod tests {
     use super::*;
 
     fn entry(role: &str, content: &str) -> ChatEntry {
-        ChatEntry {
-            role: role.to_string(),
-            content: content.to_string(),
-            stats: None,
-            finish_reason: Some("stop".to_string()),
-        }
+        ChatEntry { finish_reason: Some("stop".to_string()), ..ChatEntry::new(role, content) }
+    }
+
+    #[test]
+    fn compact_history_drops_bulk_but_keeps_what_happened() {
+        let big = "x = 1\n".repeat(600);
+        let reply = format!("<write_file path=\"big.py\">\n{big}</write_file>");
+        let short = compact_for_history("assistant", &reply).unwrap();
+        assert!(short.contains("big.py") && short.contains("600 lines") && short.len() < 300, "{short}");
+        assert_eq!(compact_for_history("assistant", "Done."), None);
+
+        let result = format!("[IDE action result \u{2014} info]\nFile: a.py\n{big}\n\nContinue the original task from this.");
+        let short = compact_for_history("user", &result).unwrap();
+        assert!(short.starts_with("[IDE action result") && short.contains("File: a.py") && short.len() < 1000);
+        // A typed message is kept word for word; only the attached context goes away.
+        assert_eq!(compact_for_history("user", "fix it").as_deref(), Some("fix it"));
     }
 
     #[test]
