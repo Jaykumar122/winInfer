@@ -549,6 +549,26 @@ void test_bpe_tokenizer() {
     WININFER_CHECK(chat == "<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n");
 }
 
+// Text must be split like the model's pretokenize_regex before BPE: "_T" stays together, a run of
+// spaces gives its last space to what follows, and digits are never merged.
+void test_bpe_pretokenizer_split() {
+    using namespace wininfer;
+    using namespace wininfer::tokenizer;
+
+    const std::string sp = "\xC4\xA0";  // byte-level symbol for ' ' (U+0120)
+    const std::vector<std::string> tokens = {
+        "A", "_", "T", "1", "2", "=", sp, "'", "s",  // 0..8
+        "_T", sp + "=", "12", "'s"                   // 9..12
+    };
+    const std::vector<std::string> merges = {"_ T", sp + " =", "1 2", "' s"};
+    auto res = BpeTokenizer::from_vocab(tokens, merges, std::vector<i32>(tokens.size(), 1));
+    WININFER_CHECK(res.is_ok());
+    const BpeTokenizer& tok = res.value();
+
+    WININFER_CHECK((tok.encode("A_T  =12") == std::vector<u32>{0, 9, 6, 10, 3, 4}));
+    WININFER_CHECK((tok.encode("A's") == std::vector<u32>{0, 12}));
+}
+
 void test_sampler() {
     using namespace wininfer;
     using namespace wininfer::sampler;
@@ -1780,6 +1800,7 @@ int main() {
     test_sparse_attention_prefill_batch_parity();
     test_sparse_attention_decode_split_parity();
     test_bpe_tokenizer();
+    test_bpe_pretokenizer_split();
     test_sampler();
     test_real_gguf_shard();
     test_deltanet_mt_parity();
