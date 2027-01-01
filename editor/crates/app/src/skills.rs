@@ -20,7 +20,6 @@ pub struct Skill {
     pub description: String,
     pub body: String,
     pub source: &'static str,
-    pub path: Option<PathBuf>,
     pub always: bool,
 }
 
@@ -35,7 +34,6 @@ fn builtin_skills() -> Vec<Skill> {
             description: "Creates and edits workspace files directly with complete, runnable code (auto-on for create/make/fix tasks).".to_string(),
             body: "1. Act in this reply: start by writing the files, do not describe what you would do. The workspace folder already exists; do not create it.\n2. Put every new or fully rewritten file in its own raw block: <write_file path=\"relative/path.ext\"> then the full file, then </write_file>. No markdown fences, no JSON, no escaping.\n3. For a project with several files, write all of them in this reply, one block each, in dependency order (e.g. index.html, style.css, app.js).\n4. Write the whole file: every import, function and closing tag. No placeholders such as \"...\" or \"rest of code here\".\n5. Match the file names, language and framework the user asked for. Default to plain HTML/CSS/JS for web pages and Python for scripts when unspecified.\n6. To change part of an existing file, read it first if it is not in context, then use an <edit> SEARCH/REPLACE block.\n7. After the IDE reports the result, reply with one short line listing the files written.".to_string(),
             source: "built-in",
-            path: None,
             always: false,
         },
         Skill {
@@ -44,7 +42,6 @@ fn builtin_skills() -> Vec<Skill> {
             description: "Concise, direct code changes with minimal prose (faster replies).".to_string(),
             body: "Respond concisely. Lead directly with the minimal code change or edit block, skip redundant narration, and keep explanations to 1-3 short bullets.".to_string(),
             source: "built-in",
-            path: None,
             always: false,
         },
         Skill {
@@ -53,7 +50,6 @@ fn builtin_skills() -> Vec<Skill> {
             description: "Reproduce first, isolate the exact defect, apply the minimal fix, and verify.".to_string(),
             body: "Follow root-cause debugging: reproduce the failure, inspect logs/code to pinpoint the exact cause, make the smallest clean fix, and run targeted verification tests.".to_string(),
             source: "built-in",
-            path: None,
             always: false,
         },
         Skill {
@@ -62,7 +58,6 @@ fn builtin_skills() -> Vec<Skill> {
             description: "Profile-first optimization: compute vs bandwidth roofline, parity checks, no regressions.".to_string(),
             body: "Optimize systematically: measure stage timings before editing, compare against compute and memory-bandwidth rooflines, check numerical parity and output coherence after every kernel change, and revert any change that regresses measured throughput.".to_string(),
             source: "built-in",
-            path: None,
             always: false,
         },
     ]
@@ -92,7 +87,7 @@ pub fn slugify_id(raw: &str) -> String {
 }
 
 /// Parses optional YAML frontmatter (`--- ... ---`) for `name`, `description`, and `always`.
-pub fn parse_skill_markdown(fallback_id: &str, raw: &str, source: &'static str, path: Option<PathBuf>) -> Skill {
+pub fn parse_skill_markdown(fallback_id: &str, raw: &str, source: &'static str) -> Skill {
     let trimmed = raw.trim_start_matches('\u{feff}');
     let mut name = fallback_id.to_string();
     let mut description = String::new();
@@ -137,7 +132,6 @@ pub fn parse_skill_markdown(fallback_id: &str, raw: &str, source: &'static str, 
         description,
         body: body.trim().to_string(),
         source,
-        path,
         always,
     }
 }
@@ -152,14 +146,14 @@ fn scan_skill_dir(dir: &Path, source: &'static str, out: &mut Vec<Skill>) {
         if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             if let Ok(raw) = fs::read_to_string(&p) {
                 let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("skill").to_string();
-                out.push(parse_skill_markdown(&stem, &raw, source, Some(p)));
+                out.push(parse_skill_markdown(&stem, &raw, source));
             }
         } else if p.is_dir() {
             let sm = p.join("SKILL.md");
             if sm.is_file() {
                 if let Ok(raw) = fs::read_to_string(&sm) {
                     let stem = p.file_name().and_then(|s| s.to_str()).unwrap_or("skill").to_string();
-                    out.push(parse_skill_markdown(&stem, &raw, source, Some(sm)));
+                    out.push(parse_skill_markdown(&stem, &raw, source));
                 }
             }
         }
@@ -248,10 +242,22 @@ pub fn extract_slash_skills(question: &str, skills: &[Skill]) -> (Vec<String>, S
 }
 
 pub fn format_active_skills(skills: &[Skill], enabled: &HashSet<String>, extra_ids: &[String]) -> String {
+    render_skills(skills.iter().filter(|s| {
+        s.always || enabled.contains(&s.id) || extra_ids.iter().any(|x| x == &s.id)
+    }))
+}
+
+/// Skills requested for this turn only, i.e. those not already in the system prompt.
+pub fn format_turn_skills(skills: &[Skill], enabled: &HashSet<String>, extra_ids: &[String]) -> String {
+    render_skills(skills.iter().filter(|s| {
+        !s.always && !enabled.contains(&s.id) && extra_ids.iter().any(|x| x == &s.id)
+    }))
+}
+
+fn render_skills<'a>(skills: impl Iterator<Item = &'a Skill>) -> String {
     let mut out = String::new();
     for s in skills {
-        let active = s.always || enabled.contains(&s.id) || extra_ids.iter().any(|x| x == &s.id);
-        if !active || s.body.is_empty() {
+        if s.body.is_empty() {
             continue;
         }
         let body: String = s.body.chars().take(2000).collect();
@@ -267,7 +273,7 @@ mod tests {
     #[test]
     fn parses_frontmatter_and_body() {
         let raw = "---\nname: Rust Review\ndescription: Strict clippy review\nalways: true\n---\n\nCheck lifetimes.";
-        let s = parse_skill_markdown("fallback", raw, "workspace", None);
+        let s = parse_skill_markdown("fallback", raw, "workspace");
         assert_eq!(s.id, "rust-review");
         assert_eq!(s.name, "Rust Review");
         assert_eq!(s.description, "Strict clippy review");
