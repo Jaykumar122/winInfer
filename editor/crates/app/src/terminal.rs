@@ -47,33 +47,6 @@ fn rgb_u32(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Sets one of the 16 ANSI colors (index 0..16).
-pub fn set_ansi_color(idx: usize, c: Color32) {
-    if idx < 16 {
-        ANSI[idx].store(
-            ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32,
-            Ordering::Relaxed,
-        );
-    }
-}
-
-/// Overrides terminal background/foreground (None = follow the UI theme).
-pub fn set_term_colors(bg: Option<Color32>, fg: Option<Color32>) {
-    let enc = |c: Option<Color32>| {
-        c.map(|c| 0xFF00_0000 | ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32)
-            .unwrap_or(0)
-    };
-    TERM_BG.store(enc(bg), Ordering::Relaxed);
-    TERM_FG.store(enc(fg), Ordering::Relaxed);
-}
-
-pub fn reset_terminal_palette() {
-    for (i, v) in DEFAULT_ANSI.iter().enumerate() {
-        ANSI[i].store(*v, Ordering::Relaxed);
-    }
-    set_term_colors(None, None);
-}
-
 pub fn term_bg() -> Color32 {
     match TERM_BG.load(Ordering::Relaxed) {
         0 => theme::DARK_PANEL_FILL(),
@@ -206,7 +179,6 @@ type SharedParser = Arc<Mutex<vt100::Parser<TermCallbacks>>>;
 pub struct TermSession {
     #[allow(dead_code)]
     pub id: usize,
-    pub profile: ShellProfile,
     parser: SharedParser,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     /// Input typed before ConPTY finished its startup handshake (it drops earlier input).
@@ -309,7 +281,6 @@ impl TermSession {
         }
         Ok(Self {
             id,
-            profile,
             parser,
             writer,
             pending,
@@ -322,25 +293,6 @@ impl TermSession {
             sel: None,
             selecting: false,
         })
-    }
-
-    pub fn title(&self) -> String {
-        let p = self.parser.lock().unwrap();
-        let base = p
-            .callbacks()
-            .title
-            .clone()
-            .map(|t| {
-                // Shorten long path titles to their final component.
-                let t = t.trim_end_matches(['\\', '/']).to_string();
-                t.rsplit(['\\', '/']).next().unwrap_or(&t).to_string()
-            })
-            .unwrap_or_else(|| self.profile.name.clone());
-        if self.exit_code.is_some() {
-            format!("{base} (exited)")
-        } else {
-            base
-        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -521,15 +473,6 @@ impl TerminalManager {
 
     pub fn active_mut(&mut self) -> Option<&mut TermSession> {
         self.sessions.get_mut(self.active)
-    }
-
-    pub fn close(&mut self, idx: usize) {
-        if idx < self.sessions.len() {
-            self.sessions.remove(idx);
-            if self.active >= self.sessions.len() {
-                self.active = self.sessions.len().saturating_sub(1);
-            }
-        }
     }
 
     pub fn close_all(&mut self) {
