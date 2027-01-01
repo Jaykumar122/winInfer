@@ -399,26 +399,6 @@ pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
     imp::pick_folder(title)
 }
 
-#[cfg(windows)]
-pub fn pick_file(title: &str) -> Option<std::path::PathBuf> {
-    imp::file_dialog(title, false, false, None)
-}
-
-#[cfg(windows)]
-pub fn save_file_dialog(title: &str, default_name: &str) -> Option<std::path::PathBuf> {
-    imp::file_dialog(title, true, false, Some(default_name))
-}
-
-#[cfg(not(windows))]
-pub fn pick_file(_title: &str) -> Option<std::path::PathBuf> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn save_file_dialog(_title: &str, _default_name: &str) -> Option<std::path::PathBuf> {
-    None
-}
-
 #[cfg(not(windows))]
 pub fn install(_window_title: &str) {}
 
