@@ -223,14 +223,6 @@ pub fn win_ctrl_active() -> Color32 {
     }
 }
 
-pub fn timeline_line() -> Color32 {
-    if is_light() {
-        Color32::from_rgb(0xCB, 0xD5, 0xE1)
-    } else {
-        TIMELINE_LINE
-    }
-}
-
 pub fn removed_line_bg() -> Color32 {
     if is_light() {
         Color32::from_rgb(0xFE, 0xE2, 0xE2)
@@ -246,10 +238,8 @@ pub const REMOVED_STRIPE: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 pub const REMOVED_LINE_BG: Color32 = Color32::from_rgb(0x2E, 0x19, 0x1C);
 pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xE0, 0x4A, 0x4F);
 
-pub const TIMELINE_LINE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x3D);
 #[allow(dead_code)]
 pub const FOCUS_ACCEPT_FG: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x12);
-pub const FOCUS_OK_DOT: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
 
 // ── Premium Carbon & Emerald (Default) Palette ─────────────────────────────
 palette! {
@@ -300,7 +290,6 @@ palette! {
 pub const RADIUS_PANEL: u8 = 12;
 #[allow(dead_code)]
 pub const RADIUS_FOCUS_CARD: u8 = 16;
-pub const RADIUS_PILL: u8 = 10;
 pub const RADIUS_CHIP: u8 = 8;
 pub const TITLE_BAR_H: f32 = 52.0;
 pub const LEFT_SIDEBAR_W: f32 = 280.0;
