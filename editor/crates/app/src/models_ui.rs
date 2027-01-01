@@ -204,6 +204,7 @@ impl Drop for HubState {
 
 impl HubState {
     pub fn new(host_addr: String, host_token: String, open_tab: bool) -> Self {
+        let saved = crate::settings::Settings::load();
         let (tx, rx) = mpsc::channel();
         let mut st = Self {
             host_addr,
@@ -238,29 +239,29 @@ impl HubState {
             cfg_max_seq: 32768,
             cfg_cuda: true,
             cfg_speed: 2, // Default Turbo (uniform top-5): ~18.3 tok/s code, ~14.2 tok/s prose @ 16k ctx
-            cfg_temperature: crate::settings::Settings::load()
+            cfg_temperature: saved
                 .get("hub.cfg_temperature")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|v| v.clamp(0.0, 1.5))
                 .unwrap_or(0.0),
-            cfg_repeat_penalty: crate::settings::Settings::load()
+            cfg_repeat_penalty: saved
                 .get("hub.cfg_repeat_penalty")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|v| v.clamp(1.0, 1.5))
                 .unwrap_or(1.05),
-            cfg_presence_penalty: crate::settings::Settings::load()
+            cfg_presence_penalty: saved
                 .get("hub.cfg_presence_penalty")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|v| v.clamp(0.0, 1.0))
                 .unwrap_or(0.0),
-            cfg_repeat_last_n: crate::settings::Settings::load()
+            cfg_repeat_last_n: saved
                 .get("hub.cfg_repeat_last_n")
                 .and_then(|v| v.parse::<u32>().ok())
                 .map(|v| v.clamp(0, 512))
                 .unwrap_or(64),
             cfg_sampling_dirty: false,
             cfg_hw_dirty: false,
-            models_dir: crate::settings::Settings::load()
+            models_dir: saved
                 .get("hub.models_dir")
                 .map(str::to_string)
                 .unwrap_or_else(|| r"D:\WinInfer\models".to_string()),
@@ -270,7 +271,7 @@ impl HubState {
             last_poll: Instant::now() - Duration::from_secs(10),
             spawned_host: None,
             models_retry_at: Instant::now(),
-            host_token_file: PathBuf::from(r"D:\WinInfer\editor\.host-token"),
+            host_token_file: crate::settings::ide_home().join(".host-token"),
         };
         if std::env::var("WININFER_NO_HOST_AUTOSTART").as_deref() != Ok("1") {
             st.ensure_host_running();
@@ -341,12 +342,17 @@ impl HubState {
             }
             return;
         }
-        let host_exe = [
-            PathBuf::from(r"D:\WinInfer\editor\target\release\wininfer-host.exe"),
-            PathBuf::from(r"D:\WinInfer\editor\target\debug\wininfer-host.exe"),
-        ]
-        .into_iter()
-        .find(|p| p.exists());
+        // Next to this executable first (an installed copy), then the dev build folders.
+        let beside_ide = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("wininfer-host.exe")));
+        let host_exe = beside_ide
+            .into_iter()
+            .chain([
+                PathBuf::from(r"D:\WinInfer\editor\target\release\wininfer-host.exe"),
+                PathBuf::from(r"D:\WinInfer\editor\target\debug\wininfer-host.exe"),
+            ])
+            .find(|p| p.exists());
         let Some(exe) = host_exe else {
             self.hf_status_msg = "wininfer-host.exe not built yet".to_string();
             return;
@@ -525,24 +531,6 @@ impl HubState {
             "enable_cuda": self.cfg_cuda,
         });
         self.post_control("/control/load", payload);
-    }
-
-    pub fn quick_load_first(&mut self, selected_model: &mut String) {
-        self.ensure_host_running();
-        let target = self
-            .local_models
-            .iter()
-            .find(|m| (m.role == "model" || m.role == "shard") && m.compat != "unsupported")
-            .cloned();
-        if let Some(m) = target {
-            *selected_model = m.id.clone();
-            self.load_local(&m);
-        } else {
-            self.refresh_local_models();
-            self.show_models_tab = true;
-            self.models_tab_focused = true;
-            self.hub_section = HubSection::Discover;
-        }
     }
 
     pub fn load_local(&mut self, model: &LocalModel) {
