@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -74,16 +75,43 @@ std::string make_merge_key(std::string_view a, std::string_view b) {
     return key;
 }
 
-bool is_ascii_letter(u8 c) noexcept {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80u;
+enum class CharClass : u8 { kOther, kLetter, kMark, kNumber, kSpace, kNewline };
+
+struct ClassRange {
+    u32 first;
+    u32 last;
+    CharClass cls;
+};
+
+constexpr ClassRange kClassRanges[] = {
+#include "unicode_categories.inc"
+};
+
+CharClass classify(u32 cp) noexcept {
+    if (cp == '\r' || cp == '\n') return CharClass::kNewline;
+    if ((cp >= 0x09u && cp <= 0x0Cu) || cp == 0x20u || cp == 0x85u || cp == 0xA0u || cp == 0x1680u ||
+        (cp >= 0x2000u && cp <= 0x200Au) || cp == 0x2028u || cp == 0x2029u || cp == 0x202Fu ||
+        cp == 0x205Fu || cp == 0x3000u) {
+        return CharClass::kSpace;
+    }
+    const auto* it = std::upper_bound(std::begin(kClassRanges), std::end(kClassRanges), cp,
+                                      [](u32 v, const ClassRange& r) { return v < r.first; });
+    if (it == std::begin(kClassRanges) || cp > (it - 1)->last) return CharClass::kOther;
+    return (it - 1)->cls;
 }
 
-bool is_ascii_digit(u8 c) noexcept {
-    return c >= '0' && c <= '9';
-}
-
-bool is_ascii_space_non_nl(u8 c) noexcept {
-    return c == ' ' || c == '\t' || c == '\r';
+// Code points taken by an English contraction ('s, 'T, 're, ...) starting at s[pos], or 0.
+std::size_t contraction_length(std::string_view s, std::size_t pos) noexcept {
+    if (s[pos] != '\'') return 0;
+    for (const std::string_view suffix : {"s", "t", "re", "ve", "m", "ll", "d"}) {
+        if (pos + 1 + suffix.size() > s.size()) continue;
+        bool match = true;
+        for (std::size_t k = 0; k < suffix.size(); ++k) {
+            match = match && std::tolower(static_cast<unsigned char>(s[pos + 1 + k])) == suffix[k];
+        }
+        if (match) return 1 + suffix.size();
+    }
+    return 0;
 }
 
 bool parse_hex_byte_token(std::string_view tok, u8& out_byte) noexcept {
@@ -362,50 +390,63 @@ void BpeTokenizer::bpe_word(std::string_view raw_word, std::vector<u32>& out) co
     }
 }
 
+// Splits like the model's pretokenize_regex (tokenizer_config.json), then runs BPE on each piece:
+// (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|
+// \s*[\r\n]+|\s+(?!\S)|\s+
+// The pieces must match the training split: a different split gives token sequences the model never
+// saw, which shows up as stray spaces in generated code ("SALES_ TAX_RATE").
 void BpeTokenizer::encode_segment(std::string_view segment, std::vector<u32>& out) const {
-    std::size_t i = 0;
-    const std::size_t n = segment.size();
+    std::vector<CharClass> cls;
+    std::vector<std::size_t> at;  // byte offset of each code point, plus the end
+    cls.reserve(segment.size());
+    at.reserve(segment.size() + 1);
+    for (std::size_t pos = 0; pos < segment.size();) {
+        at.push_back(pos);
+        u32 cp = 0;
+        decode_next_utf8(segment, pos, cp);
+        cls.push_back(classify(cp));
+    }
+    at.push_back(segment.size());
 
-    while (i < n) {
-        const std::size_t start = i;
-        const u8 c = static_cast<u8>(segment[i]);
+    const std::size_t n = cls.size();
+    auto is_word = [&](std::size_t i) {
+        return i < n && (cls[i] == CharClass::kLetter || cls[i] == CharClass::kMark);
+    };
+    auto is_other = [&](std::size_t i) { return i < n && cls[i] == CharClass::kOther; };
+    auto is_space = [&](std::size_t i) {
+        return i < n && (cls[i] == CharClass::kSpace || cls[i] == CharClass::kNewline);
+    };
 
-        if (c == '\n') {
-            ++i;
-            while (i < n && segment[i] == '\n') {
-                ++i;
-            }
-        } else if (is_ascii_space_non_nl(c)) {
-            ++i;
-            if (i < n && is_ascii_letter(static_cast<u8>(segment[i]))) {
-                while (i < n && is_ascii_letter(static_cast<u8>(segment[i]))) {
-                    ++i;
+    for (std::size_t i = 0; i < n;) {
+        std::size_t end = i + contraction_length(segment, at[i]);
+        if (end == i) {
+            const bool can_lead = cls[i] != CharClass::kNewline && cls[i] != CharClass::kLetter &&
+                                  cls[i] != CharClass::kNumber;
+            if ((can_lead && is_word(i + 1)) || is_word(i)) {
+                end = i + 1;
+                while (is_word(end)) ++end;
+            } else if (cls[i] == CharClass::kNumber) {
+                end = i + 1;
+            } else if (is_other(i) || (segment[at[i]] == ' ' && is_other(i + 1))) {
+                end = i + 1;
+                while (is_other(end)) ++end;
+                while (end < n && cls[end] == CharClass::kNewline) ++end;
+            } else {  // whitespace
+                std::size_t run = i;
+                std::size_t after_newline = 0;
+                for (; is_space(run); ++run) {
+                    if (cls[run] == CharClass::kNewline) after_newline = run + 1;
                 }
-            } else if (i < n && is_ascii_digit(static_cast<u8>(segment[i]))) {
-                ++i;
-            } else {
-                while (i < n && is_ascii_space_non_nl(static_cast<u8>(segment[i]))) {
-                    ++i;
+                if (after_newline != 0) {
+                    end = after_newline;
+                } else {
+                    // The last space of a run belongs to the word that follows it.
+                    end = (run < n && run - i > 1) ? run - 1 : run;
                 }
-            }
-        } else if (is_ascii_letter(c)) {
-            while (i < n && is_ascii_letter(static_cast<u8>(segment[i]))) {
-                ++i;
-            }
-        } else if (is_ascii_digit(c)) {
-            ++i;
-        } else {
-            ++i;
-            while (i < n) {
-                const u8 nc = static_cast<u8>(segment[i]);
-                if (nc == '\n' || is_ascii_space_non_nl(nc) || is_ascii_letter(nc) || is_ascii_digit(nc)) {
-                    break;
-                }
-                ++i;
             }
         }
-
-        bpe_word(segment.substr(start, i - start), out);
+        bpe_word(segment.substr(at[i], at[end] - at[i]), out);
+        i = end;
     }
 }
 
